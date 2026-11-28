@@ -116,11 +116,11 @@ func Identities(p jcrypto.CryptoProvider, role e2e.Role) (sender, recipient *e2e
 
 // with the sender key at uniform position u and the recipient's key on the
 // side of mass u, n draws all miss with probability 2/((n+1)(n+2)), about
-// 1.2e-7 for 4096; 64 draws missed about once in 2000 calls
-const freshDraws = 1 << 12
+// 1.9e-6 for 1024; 64 draws missed about once in 2000 calls
+const FreshDraws = 1 << 10
 
 func freshIdentity(p jcrypto.CryptoProvider, own, sender e2e.Card) (*e2e.Identity, error) {
-	for range freshDraws {
+	for range FreshDraws {
 		id, err := e2e.NewIdentity(p, own.Mailbox, own.Queue)
 		if err != nil {
 			return nil, err

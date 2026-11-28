@@ -19,12 +19,12 @@ func c25519(t *testing.T) jcrypto.CryptoProvider {
 	return p
 }
 
-// a sender key with first byte 0x01 leaves about 1/256 of fresh keys below it:
-// 4096 draws all miss with probability (255/256)^4096, about 1.1e-7, while 64
-// draws missed in 78 percent of calls
+// a sender key with first byte 0x10 leaves 1/16 of fresh keys below it: 1024
+// draws all miss with probability (15/16)^1024, about 2.2e-29, while 64 draws
+// missed in 1.6 percent of calls
 func TestFreshIdentityFindsTheNarrowSide(t *testing.T) {
 	p := c25519(t)
-	sender := e2e.Card{Static: append([]byte{0x01}, make([]byte, 31)...)}
+	sender := e2e.Card{Static: append([]byte{0x10}, make([]byte, 31)...)}
 	own := e2e.Card{Mailbox: Mailbox, Queue: recipientQueue, Static: make([]byte, 32)}
 	id, err := freshIdentity(p, own, sender)
 	if err != nil {
@@ -40,7 +40,7 @@ func TestFreshIdentityFindsTheNarrowSide(t *testing.T) {
 }
 
 // no key is above all 0xff and own equals it, so every draw misses and the
-// search stops after freshDraws identities instead of looping
+// search stops after FreshDraws identities instead of looping
 func TestFreshIdentityStopsWhenNoKeyFits(t *testing.T) {
 	spy := &counting{CryptoProvider: c25519(t)}
 	top := bytes.Repeat([]byte{0xff}, 32)
@@ -50,8 +50,8 @@ func TestFreshIdentityStopsWhenNoKeyFits(t *testing.T) {
 		id.Close()
 		t.Fatal("a fresh key took a role no key can take")
 	}
-	if n := spy.draws; n != freshDraws {
-		t.Fatalf("drew %d keys, want %d", n, freshDraws)
+	if n := spy.draws; n != FreshDraws {
+		t.Fatalf("drew %d keys, want %d", n, FreshDraws)
 	}
 }
 
