@@ -579,6 +579,7 @@ type denyFixtureDraws struct {
 	next, requests            int
 	issued                    []*secmem.Buffer
 	fallback                  bool
+	wrongSide                 func(public []byte) bool
 	failure                   error
 	failureAt                 int
 	agreements, noiseDH, aead int
@@ -600,6 +601,9 @@ func (d *denyFixtureDraws) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
 		d.issued = append(d.issued, private)
 		return private, bytes.Clone(pair.public), nil
 	}
+	if d.wrongSide != nil && d.next < scenario.FreshDraws {
+		return d.drawWrongSide()
+	}
 	if !d.fallback {
 		return nil, nil, errors.New("deny fixture: unexpected candidate draw")
 	}
@@ -607,6 +611,23 @@ func (d *denyFixtureDraws) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
 		return nil, nil, errors.New("deny fixture: reserved control candidate was rejected")
 	}
 	return d.CryptoProvider.GenerateEphemeral()
+}
+
+// past the prepared pairs a failing control gets real keys on the side that
+// cannot take the role, drawn one at a time so they are never all locked at once
+func (d *denyFixtureDraws) drawWrongSide() (*secmem.Buffer, []byte, error) {
+	for {
+		private, public, err := d.CryptoProvider.GenerateEphemeral()
+		if err != nil {
+			return nil, nil, err
+		}
+		if d.wrongSide(public) {
+			d.next++
+			d.issued = append(d.issued, private)
+			return private, public, nil
+		}
+		private.Release()
+	}
 }
 
 func (d *denyFixtureDraws) Agree(private *secmem.Buffer, public []byte, ctx jcrypto.Context) (*secmem.Buffer, error) {
@@ -790,13 +811,16 @@ func (f *denyVerdictFixture) control(p jcrypto.CryptoProvider, recipient *e2e.Id
 	draws := &denyFixtureDraws{CryptoProvider: p, pairs: record.candidates, fallback: !failing}
 	if failing && f.candidateError != nil {
 		draws.failure, draws.failureAt = f.candidateError, 2
+	} else if failing {
+		takesRole := bytes.Compare(recipient.Card().Static, sender.Static) < 0
+		draws.wrongSide = func(public []byte) bool { return (bytes.Compare(public, sender.Static) < 0) != takesRole }
 	}
 	record.controlDraws = draws
 	run, err := scenario.Control(draws, recipient, sender, lines)
 	record.controlError = err
 	if failing {
 		validError := err != nil && err.Error() == "scenario: no fresh key took the recipient's role"
-		want := 64
+		want := scenario.FreshDraws
 		if f.candidateError != nil {
 			validError, want = errors.Is(err, f.candidateError), 2
 		}

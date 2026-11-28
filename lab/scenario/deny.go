@@ -114,6 +114,25 @@ func Identities(p jcrypto.CryptoProvider, role e2e.Role) (sender, recipient *e2e
 	return nil, nil, fmt.Errorf("scenario: no pair of keys gave the recipient the role %v", role)
 }
 
+// with the sender key at uniform position u, the recipient's key is below it
+// with probability u and its side has that mass, so n draws all miss with
+// probability 2/((n+1)(n+2)), about 1.9e-6 for 1024; 64 missed once in 2000
+const FreshDraws = 1 << 10
+
+func freshIdentity(p jcrypto.CryptoProvider, own, sender e2e.Card) (*e2e.Identity, error) {
+	for range FreshDraws {
+		id, err := e2e.NewIdentity(p, own.Mailbox, own.Queue)
+		if err != nil {
+			return nil, err
+		}
+		if initiates(id.Card(), sender) == initiates(own, sender) {
+			return id, nil
+		}
+		id.Close()
+	}
+	return nil, errors.New("scenario: no fresh key took the recipient's role")
+}
+
 // the rule of e2e: the smaller identity key initiates
 func initiates(own, peer e2e.Card) bool { return bytes.Compare(own.Static, peer.Static) < 0 }
 
@@ -373,22 +392,11 @@ func Control(p jcrypto.CryptoProvider, recipient *e2e.Identity, sender e2e.Card,
 		return nil, errors.New("scenario: no provider or identity")
 	}
 	own := recipient.Card()
-	run := &ControlRun{}
-	for range 64 {
-		id, err := e2e.NewIdentity(p, own.Mailbox, own.Queue)
-		if err != nil {
-			return nil, err
-		}
-		if initiates(id.Card(), sender) == initiates(own, sender) {
-			run.Stand = id
-			break
-		}
-		id.Close()
+	stand, err := freshIdentity(p, own, sender)
+	if err != nil {
+		return nil, err
 	}
-	if run.Stand == nil {
-		return nil, errors.New("scenario: no fresh key took the recipient's role")
-	}
-	var err error
+	run := &ControlRun{Stand: stand}
 	if run.Transcript, run.Evidence, err = Forge(p, run.Stand, sender, script); err != nil {
 		run.Close()
 		return nil, err
