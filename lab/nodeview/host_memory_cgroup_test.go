@@ -338,3 +338,33 @@ func TestHostMemoryCgroupReadOnlyAndReadErrors(t *testing.T) {
 		t.Fatal("aggregate parser mutated source OS text")
 	}
 }
+
+func TestHostMemoryTopologyStable(t *testing.T) {
+	unrelated := "40 19 0:50 / /tmp/runner rw,nosuid - tmpfs tmpfs rw\n"
+	v2 := memoryMountFixture("/", "/aggregate", "cgroup2", "rw")
+	v1 := memoryMountFixture("/", "/sys/fs/cgroup/memory", "cgroup", "rw,memory")
+	for _, test := range []struct {
+		name, controllers, membership, mounts, finalMembership, finalMounts string
+		want                                                                bool
+	}{
+		{"v2-unchanged", "memory 0 3 1\n", "0::/own\n", v2, "0::/own\n", v2, true},
+		{"v2-unrelated-mount-added", "memory 0 3 1\n", "0::/own\n", v2, "0::/own\n", v2 + unrelated, true},
+		{"v2-unrelated-mount-removed", "memory 0 3 1\n", "0::/own\n", unrelated + v2, "0::/own\n", v2, true},
+		{"v2-memory-mount-moved", "memory 0 3 1\n", "0::/own\n", v2, "0::/own\n", memoryMountFixture("/", "/other", "cgroup2", "rw"), false},
+		{"v2-second-memory-mount", "memory 0 3 1\n", "0::/own\n", v2, "0::/own\n", v2 + memoryMountFixture("/", "/second", "cgroup2", "rw"), false},
+		{"v2-moved-cgroup", "memory 0 3 1\n", "0::/own\n", v2, "0::/other\n", v2, false},
+		{"v2-memory-mount-gone", "memory 0 3 1\n", "0::/own\n", v2, "0::/own\n", unrelated, false},
+		{"v2-malformed-final", "memory 0 3 1\n", "0::/own\n", v2, "0::/own\n", v2 + "broken\n", false},
+		{"v1-unrelated-controller-moved", "memory 3 3 1\n", "3:memory:/own\n4:cpu,cpuacct:/a\n", v1, "3:memory:/own\n4:cpu,cpuacct:/b\n", v1, true},
+		{"v1-memory-cgroup-moved", "memory 3 3 1\n", "3:memory:/own\n", v1, "3:memory:/other\n", v1, false},
+		{"disabled-controller-unrelated-mount", "memory 0 3 0\n", "0::/own\n", v2, "0::/own\n", v2 + unrelated, true},
+		{"unresolved-before", "memory 0 3 1\n", "0::/own\n", unrelated, "0::/own\n", unrelated, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := memoryTopologyStable([]byte(test.controllers), []byte(test.membership), []byte(test.mounts), []byte(test.finalMembership), []byte(test.finalMounts))
+			if got != test.want {
+				t.Fatalf("stable = %t, want %t", got, test.want)
+			}
+		})
+	}
+}

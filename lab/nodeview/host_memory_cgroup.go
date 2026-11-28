@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -421,43 +422,69 @@ func memoryRemaining(limit, usage uint64) uint64 {
 	return limit - usage
 }
 
+type memoryTopology struct {
+	direct     bool
+	candidates []memoryCgroup
+}
+
+func resolveMemoryTopology(controllers, membership, mounts []byte) (memoryTopology, error) {
+	controller, err := parseMemoryController(controllers)
+	if err != nil {
+		return memoryTopology{}, ErrUnsupported
+	}
+	v1, v2, err := parseMemoryMembership(membership)
+	if err != nil {
+		return memoryTopology{}, ErrUnsupported
+	}
+	if controller.present && !controller.enabled {
+		if v1.version != 0 || controller.hierarchy != 0 {
+			return memoryTopology{}, ErrUnsupported
+		}
+		return memoryTopology{direct: true}, nil
+	}
+	group := v2
+	if controller.hierarchy != 0 {
+		if v1.version == 0 || v1.hierarchy != controller.hierarchy {
+			return memoryTopology{}, ErrUnsupported
+		}
+		group = v1
+	} else if v1.version != 0 {
+		return memoryTopology{}, ErrUnsupported
+	} else if v2.version == 0 {
+		// an unexposed default hierarchy cannot contain an active non-root memory cgroup
+		return memoryTopology{direct: true}, nil
+	}
+	resolved, err := resolveMemoryMounts(mounts, group)
+	if err != nil {
+		return memoryTopology{}, ErrUnsupported
+	}
+	return memoryTopology{candidates: resolved}, nil
+}
+
+// the result depends only on the resolved memory cgroup, so unrelated mounts may change between reads
+func memoryTopologyStable(controllers, membership, mounts, finalMembership, finalMounts []byte) bool {
+	before, err := resolveMemoryTopology(controllers, membership, mounts)
+	if err != nil {
+		return false
+	}
+	after, err := resolveMemoryTopology(controllers, finalMembership, finalMounts)
+	return err == nil && before.direct == after.direct && slices.Equal(before.candidates, after.candidates)
+}
+
 func availableCgroupMemory(meminfo, controllers, membership, mounts []byte, read func(string) ([]byte, error)) (uint64, error) {
 	available, err := hostMemAvailable(meminfo)
 	if err != nil {
 		return 0, ErrUnsupported
 	}
-	controller, err := parseMemoryController(controllers)
+	topology, err := resolveMemoryTopology(controllers, membership, mounts)
 	if err != nil {
 		return 0, ErrUnsupported
 	}
-	v1, v2, err := parseMemoryMembership(membership)
-	if err != nil {
-		return 0, ErrUnsupported
-	}
-	if controller.present && !controller.enabled {
-		if v1.version != 0 || controller.hierarchy != 0 {
-			return 0, ErrUnsupported
-		}
+	if topology.direct {
 		return available, nil
-	}
-	group := v2
-	if controller.hierarchy != 0 {
-		if v1.version == 0 || v1.hierarchy != controller.hierarchy {
-			return 0, ErrUnsupported
-		}
-		group = v1
-	} else if v1.version != 0 {
-		return 0, ErrUnsupported
-	} else if v2.version == 0 {
-		// an unexposed default hierarchy cannot contain an active non-root memory cgroup
-		return available, nil
-	}
-	resolved, err := resolveMemoryMounts(mounts, group)
-	if err != nil {
-		return 0, ErrUnsupported
 	}
 	found := false
-	for _, candidate := range resolved {
+	for _, candidate := range topology.candidates {
 		if !memoryCgroupRootKnown(candidate, read) {
 			continue
 		}
