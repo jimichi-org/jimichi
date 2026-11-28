@@ -984,6 +984,16 @@ multiplication. The cost is the same as for a check by the tag of a region: one 
   were checked: no network or file I/O, and unsafe only in the fast XOR. Known-answer tests in
   crypto/gost check the standards: VKO against RFC 7836, the KDF against R 50.1.113-2016,
   Kuznyechik-MGM against RFC 9058, Streebog-256 against RFC 6986.
+- The Kuznyechik block cipher (GOST R 34.12-2015) is our own, crypto/gost/internal/kuznyechik;
+  MGM, Streebog and GOST R 34.10 come from gogost. The S and L layers of a round are merged into
+  tables of 16 x 256 entries of 16 bytes (64 KiB), built at start-up from pi and the l
+  coefficients of the standard: a round is 16 table lookups and XORs instead of 16 R steps with
+  GF(2^8) multiplications, as in gogost. The tables are public and hold no key. The key schedule
+  follows the standard and the round keys are kept in its byte order, so K_1 || K_2 is the key
+  itself, as in the gogost struct. Tests check the cipher against the GOST R 34.12-2015 example
+  (appendix A.1: the S, R and L steps, K_1-K_10, encryption and decryption) and against the gogost
+  cipher on 100000 random key and block pairs, and the provider AEAD byte for byte against gogost
+  MGM on the gogost cipher at lengths 0, 1, 15, 16, 17 and 512 bytes.
 - The peer's point is checked before VKO: coordinates below p, the point on the curve and not in
   the subgroup of order 2 or 4. The library does not do this itself, and an off-curve point would
   let a peer draw the node's link or onion key out piece by piece. For mixed points the cofactor
@@ -1044,7 +1054,7 @@ the copies live long:
 | crypto/ecdh | the X25519 scalar, the node's link and onion keys, the client identity key and the DerivePair private key while its public key is computed included, and the shared secret, the static-static one (ss) included, which is the same for every handshake of a pair of static keys before the KDF | until the freed heap memory is reused, which can be after the key itself was released |
 | x/crypto hkdf, crypto/hmac | the HMAC pads (key XOR a constant) holding the PRK, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the ratchet chain keys; the SHA-256 state holding the X25519 shared secret and the second secret of MixKey; the last derived block, mk_n included, and in DerivePair the unclamped private key, equivalent to it | until the heap memory is reused; the provider zeroes its own copy of the PRK unless zeroing is off (-keymem none or a list without zero) |
 | Ed25519 generation and signing | the SHA-512 state with the seed or the nonce prefix, a copy of the scalar in edwards25519 | until the heap memory is reused; generation and signing always wipe their own scalars and digests, -keymem none included |
-| gogost, Kuznyechik | the round keys in the cipher struct, the first two being the key itself | the whole life of the circuit or link; Destroy wipes them unless zeroing is off (-keymem none or a list without zero) |
+| Kuznyechik (crypto/gost/internal/kuznyechik) | the round keys in the cipher struct on the Go heap, the first two being the key itself | the whole life of the circuit or link; Destroy wipes them unless zeroing is off (-keymem none or a list without zero) |
 | gogost, KDF | the HMAC-Streebog pads holding the VKO secret, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the ratchet chain keys, and the DerivePair secret, one state per call; the Streebog message buffer holding the second secret of MixKey; the last block Streebog computed, kept in the working buffer of the hash and in a temporary block after Sum, half of which is the output: a copy of the KEK, of every Agree, MixKey and DeriveKey output and of every DerivePair candidate, the last of which is the private key taken | until the heap memory is reused; the provider assembles the MixKey seed in a secmem buffer and, unless zeroing is off (-keymem none or a list without zero), zeroes the slices the library returns, not the buffers inside it |
 | gogost, GOST R 34.10 and VKO | the scalar as math/big and intermediate points, the node's link and onion keys, the client identity key and the DerivePair private key while its public key is computed included | until the heap memory is reused, which can be after the key itself was released; the provider wipes the number unless zeroing is off (-keymem none or a list without zero), never the copies made inside the computation |
 | x/crypto argon2 (PasswordKey c25519) | the BLAKE2b state with the password and the 64 MiB matrix, derived from the password, never wiped; a block of the matrix checks a password guess for less than the full cost | until the heap memory is reused; with zeroing on, PasswordKey calls debug.FreeOSMemory after the stretch, and the collector returns the freed pages to the kernel, so a process dump no longer holds them. It is a heuristic, not a wipe: physical memory and swap the pages may have reached before are not cleared this way. Locking all memory ([#36](https://github.com/jimichi-org/jimichi/issues/36)) and runtime/secret ([#37](https://github.com/jimichi-org/jimichi/issues/37)) are planned |
@@ -1075,7 +1085,7 @@ Values of the container in the rows of the table:
   candidate, the last of which is the identity key taken.
 - crypto/ecdh and gogost, GOST R 34.10: the scalar of the identity key while DerivePair computes
   the public key, at every opening of a volume.
-- x/crypto chacha20poly1305 and gogost, Kuznyechik: the region key K_b in the cipher struct for
+- x/crypto chacha20poly1305 and Kuznyechik: the region key K_b in the cipher struct for
   one Seal or Open, as the record key mk_n of the end-to-end layer.
 
 The bodies of PUT /vault/init and PUT /vault/unlock on the admin port of the -peer client with
@@ -1111,8 +1121,12 @@ Timing of DerivePair in the GOST suite:
   probability about 2^-62; SetBytes drops a zero top word with the same probability. There is no
   constant-time comparison: gogost's multiplication (double-and-add on math/big) is not constant
   time anyway.
-- Streebog and Kuznyechik in gogost are table-driven: memory accesses depend on the key in every
-  KDF and AEAD call. Like other side channels, this is outside the threat model.
+- gogost's Streebog and Kuznyechik are table-driven: memory accesses depend on the key in every
+  KDF and AEAD call. The table-based Kuznyechik does not change this: the 16 lookups of a round are
+  indexed by the state bytes after the round key is added, and gogost likewise indexed pi and its
+  multiplication table by secret bytes. The cipher is not constant time; constant-time work for the GOST suite is planned
+  ([#79](https://github.com/jimichi-org/jimichi/issues/79)). Like other side channels, this is
+  outside the threat model.
 
 The Go heap does not move objects, but freed memory is not wiped, and goroutine stacks are copied
 when they grow. Locking and MADV_DONTDUMP do not reach these copies: only secmem pages are locked,
