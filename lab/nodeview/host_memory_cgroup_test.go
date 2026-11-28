@@ -358,6 +358,10 @@ func TestHostMemoryTopologyStable(t *testing.T) {
 		{"v1-unrelated-controller-moved", "memory 3 3 1\n", "3:memory:/own\n4:cpu,cpuacct:/a\n", v1, "3:memory:/own\n4:cpu,cpuacct:/b\n", v1, true},
 		{"v1-memory-cgroup-moved", "memory 3 3 1\n", "3:memory:/own\n", v1, "3:memory:/other\n", v1, false},
 		{"disabled-controller-unrelated-mount", "memory 0 3 0\n", "0::/own\n", v2, "0::/own\n", v2 + unrelated, true},
+		{"empty-source-unrelated-mount", "memory 0 3 1\n", "0::/own\n", v2, "0::/own\n", v2 + "41 19 0:51 / /tmp/fuse rw - fuse.x  rw\n", true},
+		{"v1-hierarchy-renumbered", "memory 3 3 1\n", "3:memory:/own\n", v1, "5:memory:/own\n", v1, false},
+		{"v1-mount-lost-memory", "memory 3 3 1\n", "3:memory:/own\n", v1, "3:memory:/own\n", memoryMountFixture("/", "/sys/fs/cgroup/memory", "cgroup", "rw,cpu"), false},
+		{"direct-to-resolved", "memory 0 3 1\n", "", v2, "0::/own\n", v2, false},
 		{"unresolved-before", "memory 0 3 1\n", "0::/own\n", unrelated, "0::/own\n", unrelated, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

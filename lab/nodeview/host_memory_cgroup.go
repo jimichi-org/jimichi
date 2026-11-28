@@ -199,7 +199,7 @@ func resolveMemoryMounts(data []byte, group memoryCgroup) ([]memoryCgroup, error
 				break
 			}
 		}
-		if separator < 6 || len(fields) != separator+4 {
+		if separator < 6 || len(fields) < separator+2 {
 			return nil, ErrUnsupported
 		}
 		for _, numeric := range []string{fields[0], fields[1]} {
@@ -208,6 +208,13 @@ func resolveMemoryMounts(data []byte, group memoryCgroup) ([]memoryCgroup, error
 			}
 		}
 		kind := fields[separator+1]
+		if kind != "cgroup" && kind != "cgroup2" {
+			// an empty source collapses a field of a mount that cannot hold a memory cgroup
+			continue
+		}
+		if len(fields) != separator+4 {
+			return nil, ErrUnsupported
+		}
 		if group.version == 2 && kind != "cgroup2" || group.version == 1 && (kind != "cgroup" || !memoryListContains(fields[separator+3], "memory")) {
 			continue
 		}
