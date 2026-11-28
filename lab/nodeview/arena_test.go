@@ -2,7 +2,7 @@ package nodeview
 
 import (
 	"bytes"
-	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jimichi-org/jimichi/crypto/secmem"
@@ -33,7 +33,7 @@ func TestArenaChunkAddressingKeepsExistingReferences(t *testing.T) {
 	}
 	borrowed := a.bytes(r1)
 	r2, ok := a.copy(bytes.Repeat([]byte{9}, 16))
-	if !ok || r2.offset != 32 || a.used != 48 || a.live != 40 || a.high != 48 || len(a.free) != 1 || a.free[0] != (freeSpan{24, 8}) {
+	if !ok || r2.offset != 32 || a.used != 48 || a.live != 40 || a.high != 48 || !slices.Equal(arenaSpans(a), []freeSpan{{24, 8}}) {
 		t.Fatal("chunk boundary did not retain its occupied padding")
 	}
 	if !a.valid(r1) || !a.valid(r2) || !bytes.Equal(borrowed, first) || !bytes.Equal(a.bytes(r1), first) || a.valid(arenaRef{31, 2}) {
@@ -61,7 +61,7 @@ func TestArenaFreeSpansNeverMergeAcrossChunks(t *testing.T) {
 	}
 	a.erase(&r1)
 	a.erase(&r2)
-	if len(a.free) != 2 || a.free[0] != (freeSpan{0, 32}) || a.free[1] != (freeSpan{32, 32}) || a.live != 0 || a.high != 64 {
+	if !slices.Equal(arenaSpans(a), []freeSpan{{0, 32}, {32, 32}}) || a.live != 0 || a.high != 64 {
 		t.Fatal("noncontiguous chunks became one free span")
 	}
 	if _, ok := a.copy(make([]byte, 40)); ok {
@@ -83,8 +83,8 @@ func TestArenaGrowthRejectsBeforeChangingOwnedState(t *testing.T) {
 		t.Fatal("first copy failed")
 	}
 	borrowed := a.bytes(r)
-	free := append([]freeSpan(nil), a.free...)
-	if _, ok := a.copy(make([]byte, 8)); ok || a.used != 28 || a.live != 28 || a.high != 28 || a.allocated != 32 || a.chunks[1] != nil || budget.used != 32 || budget.high != 32 || !reflect.DeepEqual(a.free, free) {
+	free := arenaSpans(a)
+	if _, ok := a.copy(make([]byte, 8)); ok || a.used != 28 || a.live != 28 || a.high != 28 || a.allocated != 32 || a.chunks[1] != nil || budget.used != 32 || budget.high != 32 || !slices.Equal(arenaSpans(a), free) {
 		t.Fatal("rejected growth allocated, changed extent or released a live charge")
 	}
 	if !bytes.Equal(borrowed, bytes.Repeat([]byte{4}, 28)) || !a.valid(r) {
@@ -198,7 +198,7 @@ func TestArenaEightChunksKeepFullMaximumAndSeparateSpans(t *testing.T) {
 			t.Fatal("chunk erasure left owned bytes")
 		}
 	}
-	if len(a.free) != 8 {
+	if a.free != 8 {
 		t.Fatal("free spans coalesced across separate chunks")
 	}
 	for i := range refs {

@@ -31,10 +31,6 @@ func resetHistoryCollector(c *collector) {
 	*c = collector{arena: a, keys: make(map[*secmem.Buffer]keyTag), bindings: make(map[uint64]uint32), transportIndex: make(map[transportKey][]int), contexts: make(map[[32]byte]*setupView), observerValid: true, now: c.now}
 }
 
-func resetArenaSpans(a *lockedArena) { a.free = a.free[:0] }
-
-func arenaSpans(a *lockedArena) []freeSpan { return slices.Clone(a.free) }
-
 type derivedIndexes struct {
 	transports map[transportKey][]int
 	setups     map[uint32]int

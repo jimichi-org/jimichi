@@ -77,7 +77,7 @@ func decodeWorkload(r *decoder, a *lockedArena) (workloadPlan, error) {
 	if r.end() != nil || w.side >= maxClients || w.topology < 1 || w.topology > 2 || w.topology == 1 && w.sourceLimit != 0 || w.topology == 2 && (w.sourceLimit == 0 || w.sourceLimit > ceiling) {
 		return w, fail(ReasonIPC)
 	}
-	if a == nil || a.buffer == nil || a.maximum != 0 || len(a.free) != 0 || n*payloadBytes > a.buffer.Len()-a.used {
+	if a == nil || a.buffer == nil || a.maximum != 0 || a.free != 0 || n*payloadBytes > a.buffer.Len()-a.used {
 		return w, fail(ReasonLimit)
 	}
 	w.bodies = make([]arenaRef, 0, n)

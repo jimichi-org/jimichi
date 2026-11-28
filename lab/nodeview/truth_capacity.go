@@ -147,7 +147,7 @@ func (t *privateTruth) nextClient(kind uint8, recordBytes, copyBytes int) (clien
 		return t.capacity, fail(ReasonLimit)
 	}
 	if copyBytes > 0 {
-		if t.arena.maximum != 0 || len(t.arena.free) != 0 {
+		if t.arena.maximum != 0 || t.arena.free != 0 {
 			return t.capacity, fail(ReasonContract)
 		}
 		if copyBytes > t.arena.buffer.Len()-t.arena.used {

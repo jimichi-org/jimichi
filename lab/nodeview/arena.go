@@ -8,12 +8,15 @@ type freeSpan struct{ offset, size int }
 type lockedArena struct {
 	buffer           *secmem.Buffer
 	used, live, high int
-	free             []freeSpan
-	freeHigh         int
-	chunks           [8]*secmem.Buffer
-	maximum, chunk   int
-	allocated        int
-	budget           *memoryBudget
+	// creation order decides first fit; a removed span stays as a zero slot until compaction
+	spans          []freeSpan
+	free, freeHigh int
+	widest         []int
+	starts, ends   map[int]int
+	chunks         [8]*secmem.Buffer
+	maximum, chunk int
+	allocated      int
+	budget         *memoryBudget
 }
 
 func newArena(size int) (*lockedArena, error) {
@@ -25,14 +28,14 @@ func newArena(size int) (*lockedArena, error) {
 		b.Release()
 		return nil, fail(ReasonUnsupported)
 	}
-	return &lockedArena{buffer: b, free: make([]freeSpan, 0, 1024)}, nil
+	return &lockedArena{buffer: b, spans: make([]freeSpan, 0, 1024)}, nil
 }
 
 func newBudgetedArena(maximum, chunk int, budget *memoryBudget) (*lockedArena, error) {
 	if maximum <= 0 || chunk <= 0 || chunk > maximum || (maximum-1)/chunk >= 8 || budget == nil {
 		return nil, ErrInvalid
 	}
-	a := &lockedArena{maximum: maximum, chunk: chunk, budget: budget, free: make([]freeSpan, 0, 1024)}
+	a := &lockedArena{maximum: maximum, chunk: chunk, budget: budget, spans: make([]freeSpan, 0, 1024)}
 	if err := a.grow(); err != nil {
 		return nil, err
 	}
@@ -79,19 +82,13 @@ func (a *lockedArena) copyChecked(b []byte) (arenaRef, error) {
 	if a.buffer == nil {
 		return arenaRef{}, attachBound(fail(ReasonLimit), boundDetail{origin: boundArenaUnavailable, unit: boundBytes, need: uint64(len(b))})
 	}
-	for i, s := range a.free {
-		if s.size >= len(b) {
-			r := arenaRef{s.offset, len(b)}
-			a.free[i].offset += len(b)
-			a.free[i].size -= len(b)
-			if a.free[i].size == 0 {
-				a.free = append(a.free[:i], a.free[i+1:]...)
-			}
-			copy(a.bytes(r), b)
-			a.live += len(b)
-			a.high = max(a.high, a.used)
-			return r, nil
-		}
+	if i := a.firstFit(len(b)); i >= 0 {
+		r := arenaRef{a.spans[i].offset, len(b)}
+		a.takeSpan(i, len(b))
+		copy(a.bytes(r), b)
+		a.live += len(b)
+		a.high = max(a.high, a.used)
+		return r, nil
 	}
 	offset := a.used
 	if a.maximum == 0 {
@@ -118,8 +115,7 @@ func (a *lockedArena) copyChecked(b []byte) (arenaRef, error) {
 			}
 		}
 		if offset > a.used {
-			a.free = append(a.free, freeSpan{a.used, offset - a.used})
-			a.freeHigh = max(a.freeHigh, len(a.free))
+			a.pushSpan(freeSpan{a.used, offset - a.used})
 		}
 	}
 	r := arenaRef{offset, len(b)}
@@ -165,27 +161,120 @@ func (a *lockedArena) erase(r *arenaRef) {
 	secmem.Zero(a.bytes(*r))
 	a.live -= r.size
 	span := freeSpan{r.offset, r.size}
-	for i := 0; i < len(a.free); {
-		other := a.free[i]
-		if a.maximum != 0 && other.offset/a.chunk != span.offset/a.chunk {
-			i++
-			continue
-		}
-		if other.offset+other.size == span.offset {
-			span.offset = other.offset
-			span.size += other.size
-		} else if span.offset+span.size == other.offset {
-			span.size += other.size
+	for {
+		if i, ok := a.ends[span.offset]; ok && a.sameChunk(a.spans[i].offset, span.offset) {
+			span = freeSpan{a.spans[i].offset, a.spans[i].size + span.size}
+			a.dropSpan(i)
+		} else if i, ok := a.starts[span.offset+span.size]; ok && a.sameChunk(a.spans[i].offset, span.offset) {
+			span.size += a.spans[i].size
+			a.dropSpan(i)
 		} else {
-			i++
-			continue
+			break
 		}
-		a.free = append(a.free[:i], a.free[i+1:]...)
-		i = 0
 	}
-	a.free = append(a.free, span)
-	a.freeHigh = max(a.freeHigh, len(a.free))
+	a.pushSpan(span)
 	*r = arenaRef{}
+}
+
+func (a *lockedArena) sameChunk(x, y int) bool { return a.maximum == 0 || x/a.chunk == y/a.chunk }
+
+func (a *lockedArena) firstFit(n int) int {
+	if a.free == 0 || a.widest[1] < n {
+		return -1
+	}
+	leaves := len(a.widest) / 2
+	i := 1
+	for i < leaves {
+		i *= 2
+		if a.widest[i] < n {
+			i++
+		}
+	}
+	return i - leaves
+}
+
+func (a *lockedArena) setSpan(i int, s freeSpan) {
+	a.spans[i] = s
+	n := len(a.widest)/2 + i
+	a.widest[n] = s.size
+	for n > 1 {
+		n /= 2
+		a.widest[n] = max(a.widest[2*n], a.widest[2*n+1])
+	}
+}
+
+func (a *lockedArena) pushSpan(s freeSpan) {
+	if len(a.spans) == len(a.widest)/2 {
+		a.compactSpans()
+	}
+	i := len(a.spans)
+	a.spans = a.spans[:i+1]
+	a.setSpan(i, s)
+	a.starts[s.offset] = i
+	a.ends[s.offset+s.size] = i
+	a.free++
+	a.freeHigh = max(a.freeHigh, a.free)
+}
+
+func (a *lockedArena) dropSpan(i int) {
+	s := a.spans[i]
+	delete(a.starts, s.offset)
+	delete(a.ends, s.offset+s.size)
+	a.setSpan(i, freeSpan{})
+	a.free--
+}
+
+func (a *lockedArena) takeSpan(i, n int) {
+	s := a.spans[i]
+	if s.size == n {
+		a.dropSpan(i)
+		return
+	}
+	delete(a.starts, s.offset)
+	a.starts[s.offset+n] = i
+	a.setSpan(i, freeSpan{s.offset + n, s.size - n})
+}
+
+// at least half of the slots are free after compaction, so pushes stay amortized constant
+func (a *lockedArena) compactSpans() {
+	leaves := max(1024, len(a.widest)/2)
+	for leaves < 2*a.free+1 {
+		leaves *= 2
+	}
+	spans := a.spans[:0]
+	if cap(a.spans) < leaves {
+		spans = make([]freeSpan, 0, leaves)
+	}
+	for _, s := range a.spans {
+		if s.size != 0 {
+			spans = append(spans, s)
+		}
+	}
+	if cap(a.spans) < leaves {
+		clear(a.spans[:cap(a.spans)])
+	} else {
+		clear(a.spans[len(spans):])
+	}
+	a.spans = spans
+	if len(a.widest) != 2*leaves {
+		clear(a.widest)
+		a.widest = make([]int, 2*leaves)
+	} else {
+		clear(a.widest)
+	}
+	if a.starts == nil {
+		a.starts, a.ends = make(map[int]int), make(map[int]int)
+	}
+	clear(a.starts)
+	clear(a.ends)
+	for i, s := range spans {
+		a.widest[leaves+i] = s.size
+		a.starts[s.offset] = i
+		a.ends[s.offset+s.size] = i
+	}
+	for n := leaves - 1; n >= 1; n-- {
+		a.widest[n] = max(a.widest[2*n], a.widest[2*n+1])
+	}
 }
 
 func (a *lockedArena) close() {
@@ -204,6 +293,9 @@ func (a *lockedArena) close() {
 		a.allocated = 0
 	}
 	a.buffer = nil
-	clear(a.free[:cap(a.free)])
-	a.free = nil
+	clear(a.spans[:cap(a.spans)])
+	clear(a.widest)
+	clear(a.starts)
+	clear(a.ends)
+	a.spans, a.widest, a.starts, a.ends, a.free = nil, nil, nil, nil, 0
 }

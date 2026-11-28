@@ -332,8 +332,7 @@ func (o *fitCorpusOwner) reset(side uint16, route [3]uint8) error {
 		return fail(ReasonContract)
 	}
 	clear(a.buffer.Bytes())
-	clear(a.free[:cap(a.free)])
-	a.free = a.free[:0]
+	resetArenaSpans(a)
 	a.used, a.live, a.high = 0, 0, 0
 	p.side, p.route, p.generation, p.completeGeneration, p.nextSetupHop, p.err, p.frozen = side, route, 0, 0, 255, ReasonNone, false
 	clear(o.wire.b)
@@ -438,7 +437,7 @@ func (s *fitCorpusBackings) retainCapture(p *privateCapture) {
 	s.packet = p.truth.clientPacket[:cap(p.truth.clientPacket)]
 	s.arenaBuffer = p.truth.arena.buffer
 	s.arenaBytes = s.arenaBuffer.Bytes()
-	s.free = p.truth.arena.free[:cap(p.truth.arena.free)]
+	s.free = p.truth.arena.spans[:cap(p.truth.arena.spans)]
 }
 
 func (s *fitCorpusBackings) poisonUnused() {
