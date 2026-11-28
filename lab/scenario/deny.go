@@ -114,9 +114,9 @@ func Identities(p jcrypto.CryptoProvider, role e2e.Role) (sender, recipient *e2e
 	return nil, nil, fmt.Errorf("scenario: no pair of keys gave the recipient the role %v", role)
 }
 
-// with the sender key at uniform position u and the recipient's key on the
-// side of mass u, n draws all miss with probability 2/((n+1)(n+2)), about
-// 1.9e-6 for 1024; 64 draws missed about once in 2000 calls
+// with the sender key at uniform position u, the recipient's key is below it
+// with probability u and its side has that mass, so n draws all miss with
+// probability 2/((n+1)(n+2)), about 1.9e-6 for 1024; 64 missed once in 2000
 const FreshDraws = 1 << 10
 
 func freshIdentity(p jcrypto.CryptoProvider, own, sender e2e.Card) (*e2e.Identity, error) {

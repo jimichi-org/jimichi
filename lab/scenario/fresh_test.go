@@ -20,7 +20,7 @@ func c25519(t *testing.T) jcrypto.CryptoProvider {
 }
 
 // a sender key with first byte 0x10 leaves 1/16 of fresh keys below it: 1024
-// draws all miss with probability (15/16)^1024, about 2.2e-29, while 64 draws
+// draws all miss with probability (15/16)^1024, about 2e-29, while 64 draws
 // missed in 1.6 percent of calls
 func TestFreshIdentityFindsTheNarrowSide(t *testing.T) {
 	p := c25519(t)
