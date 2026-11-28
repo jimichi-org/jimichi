@@ -370,6 +370,9 @@ func (p *Provider) NewAEAD(key *secmem.Buffer) (jcrypto.AEAD, error) {
 	}
 	inner, err := mgm.NewMGM(block, tagSize)
 	if err != nil {
+		if secmem.CurrentPolicy().Zero {
+			block.Reset()
+		}
 		return nil, fmt.Errorf("gost: new aead: %w", err)
 	}
 	return &aead{inner: inner, block: block}, nil

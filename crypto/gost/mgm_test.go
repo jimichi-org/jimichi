@@ -81,6 +81,14 @@ func compareMGM(t *testing.T, adLen, ptLen int, prefix bool) {
 	if _, err := ref.Open(nil, nonce, bad, ad); err == nil {
 		t.Fatal("gogost took a corrupted ciphertext")
 	}
+	tag := bytes.Clone(sealed)
+	tag[len(tag)-1-int(r[0])%tagSize] ^= 1 << (r[1] % 8)
+	if _, err := a.Open(nil, nonce, tag, ad); err == nil {
+		t.Fatal("Open took a corrupted tag")
+	}
+	if _, err := ref.Open(nil, nonce, tag, ad); err == nil {
+		t.Fatal("gogost took a corrupted tag")
+	}
 	if adLen > 0 {
 		wrong := bytes.Clone(ad)
 		wrong[0] ^= 0x80

@@ -986,7 +986,8 @@ multiplication. The cost is the same as for a check by the tag of a region: one 
   Kuznyechik-MGM against RFC 9058, Streebog-256 against RFC 6986.
 - The Kuznyechik block cipher (GOST R 34.12-2015) is our own, crypto/gost/internal/kuznyechik;
   MGM, Streebog and GOST R 34.10 come from gogost. The S and L layers of a round are merged into
-  tables of 16 x 256 entries of 16 bytes (64 KiB), built at start-up from pi and the l
+  tables of 16 x 256 entries of 16 bytes (64 KiB; Decrypt, which MGM never calls, has a second
+  64 KiB set for L^-1), built at start-up from pi and the l
   coefficients of the standard: a round is 16 table lookups and XORs instead of 16 R steps with
   GF(2^8) multiplications, as in gogost. The tables are public and hold no key. The key schedule
   follows the standard and the round keys are kept in its byte order, so K_1 || K_2 is the key
@@ -1124,9 +1125,9 @@ Timing of DerivePair in the GOST suite:
 - gogost's Streebog and Kuznyechik are table-driven: memory accesses depend on the key in every
   KDF and AEAD call. The table-based Kuznyechik does not change this: the 16 lookups of a round are
   indexed by the state bytes after the round key is added, and gogost likewise indexed pi and its
-  multiplication table by secret bytes. The cipher is not constant time; constant-time work for the GOST suite is planned
-  ([#79](https://github.com/jimichi-org/jimichi/issues/79)). Like other side channels, this is
-  outside the threat model.
+  multiplication table by secret bytes. The cipher is not constant time; constant-time work for
+  the GOST suite is planned ([#79](https://github.com/jimichi-org/jimichi/issues/79)). Like other
+  side channels, this is outside the threat model.
 
 The Go heap does not move objects, but freed memory is not wiped, and goroutine stacks are copied
 when they grow. Locking and MADV_DONTDUMP do not reach these copies: only secmem pages are locked,

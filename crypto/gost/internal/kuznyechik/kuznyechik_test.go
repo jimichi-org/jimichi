@@ -120,6 +120,9 @@ func linear(x block) block {
 
 // gogost keeps its round keys in an unexported [10][16]byte, its only field
 func gogostRoundKeys(c *gost3412128.Cipher) *[rounds][BlockSize]byte {
+	if unsafe.Sizeof(*c) != rounds*BlockSize {
+		panic("gogost Cipher layout changed, round keys cannot be read")
+	}
 	return (*[rounds][BlockSize]byte)(unsafe.Pointer(c))
 }
 
@@ -129,7 +132,11 @@ func TestMatchesGogost(t *testing.T) {
 	key := make([]byte, KeySize)
 	src := make([]byte, BlockSize)
 	got, want := make([]byte, BlockSize), make([]byte, BlockSize)
-	for range 100000 {
+	pairs := 100000
+	if testing.Short() || raceEnabled {
+		pairs = 5000
+	}
+	for range pairs {
 		rand.Read(key)
 		rand.Read(src)
 		c, err := NewCipher(key)
