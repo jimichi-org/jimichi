@@ -9,9 +9,9 @@ import (
 	"testing"
 
 	"github.com/pedroalbanese/gogost/gost3410"
-	"github.com/pedroalbanese/gogost/gost3412128"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/gost/internal/kuznyechik"
 	"github.com/jimichi-org/jimichi/crypto/providertest"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 )
@@ -362,25 +362,28 @@ func TestVKOFactor(t *testing.T) {
 	}
 }
 
-// Destroy clears the Kuznyechik round keys under the protected policy; the
-// library keeps them until the memory is reused otherwise
+// Destroy clears the Kuznyechik round keys under the protected policy and
+// leaves them with zeroing off, the control that shows the check can fail
 func TestDestroyWipesRoundKeys(t *testing.T) {
 	key, err := secmem.NewFrom(bytes.Repeat([]byte{0x5a}, keySize))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer key.Release()
-	a, err := New().NewAEAD(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block := a.(*aead).block
-	if *block == (gost3412128.Cipher{}) {
-		t.Fatal("round keys are empty before Destroy")
-	}
-	a.Destroy()
-	if *block != (gost3412128.Cipher{}) {
-		t.Fatal("round keys survived Destroy")
+	for _, pol := range zeroingOnAndOff {
+		withPolicy(t, pol)
+		a, err := New().NewAEAD(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block := a.(*aead).block
+		if *block == (kuznyechik.Cipher{}) {
+			t.Fatalf("under %v round keys are empty before Destroy", pol)
+		}
+		a.Destroy()
+		if (*block == (kuznyechik.Cipher{})) != pol.Zero {
+			t.Fatalf("under %v Destroy left round keys cleared: %v", pol, *block == (kuznyechik.Cipher{}))
+		}
 	}
 }
 

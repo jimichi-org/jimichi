@@ -11,10 +11,10 @@ import (
 
 	"github.com/pedroalbanese/gogost/gost3410"
 	"github.com/pedroalbanese/gogost/gost34112012256"
-	"github.com/pedroalbanese/gogost/gost3412128"
 	"github.com/pedroalbanese/gogost/mgm"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/gost/internal/kuznyechik"
 	"github.com/jimichi-org/jimichi/crypto/internal/noisekdf"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 )
@@ -364,9 +364,15 @@ func (p *Provider) NewAEAD(key *secmem.Buffer) (jcrypto.AEAD, error) {
 	if key == nil || key.Len() != keySize {
 		return nil, jcrypto.ErrBadKeySize
 	}
-	block := gost3412128.NewCipher(key.Bytes())
+	block, err := kuznyechik.NewCipher(key.Bytes())
+	if err != nil {
+		return nil, jcrypto.ErrBadKeySize
+	}
 	inner, err := mgm.NewMGM(block, tagSize)
 	if err != nil {
+		if secmem.CurrentPolicy().Zero {
+			block.Reset()
+		}
 		return nil, fmt.Errorf("gost: new aead: %w", err)
 	}
 	return &aead{inner: inner, block: block}, nil
@@ -440,8 +446,8 @@ type aead struct {
 	mu    sync.Mutex
 	inner cipher.AEAD
 	// the round keys, the first two of them the key itself; kept so Destroy can
-	// clear them, which the library has no call for
-	block *gost3412128.Cipher
+	// clear them, which MGM has no call for
+	block *kuznyechik.Cipher
 }
 
 func (a *aead) NonceSize() int { return nonceSize }
@@ -476,7 +482,7 @@ func (a *aead) Destroy() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.block != nil && secmem.CurrentPolicy().Zero {
-		*a.block = gost3412128.Cipher{}
+		a.block.Reset()
 	}
 	a.block, a.inner = nil, nil
 }
