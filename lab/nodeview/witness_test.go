@@ -368,6 +368,7 @@ func TestFailAtSites(t *testing.T) {
 		}},
 		{siteCellsCap, ReasonLimit, func(c *collector) {
 			c.view.setups = []setupView{{hop: 5, circuit: 9}}
+			c.indexSetupHop(5, 0)
 			c.view.cells = make([]cellView, maxLifecycles)
 			nonce := make([]byte, 16)
 			binary.BigEndian.PutUint64(nonce[8:], 9)
@@ -442,6 +443,7 @@ func witnessDeliver(c *collector) {
 	payload := mailbox.Request{Tag: 1}.Bytes()
 	inner := binary.BigEndian.AppendUint16(nil, uint16(len(payload)))
 	c.view.cells = []cellView{{circuit: 9, stages: stageLocal, inner: c.copy(append(inner, payload...))}}
+	c.indexCell(0)
 	deliver := observeDeliver(c, nil, func(uint64, []byte) []byte { return mailbox.Reply{Tag: 1}.Bytes() })
 	deliver(9, payload)
 }

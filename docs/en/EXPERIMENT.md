@@ -485,6 +485,10 @@ circuit and Deliver duration. The same fixed coarsening precedes training and ev
 | Deliver duration | 10 us buckets, saturation at 4095 |
 | Categories and presence flags | unchanged; a separate presence flag distinguishes absent timing |
 
+The exit observer measures Deliver duration from call to return, so it includes waiting for that
+relay's shared observer lock and depends on observer work. Feature values belong to the stand
+revision they were measured on.
+
 Raw rows, times, counters and unencoded-feature models are not released even as hashes. Models
 and integer moments/extrema of encoded features require complete clean training: at least 64 rows
 of each class from at least four conversations, none contributing over half a class, independently

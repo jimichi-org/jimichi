@@ -46,22 +46,9 @@ func observeDeliver(c *collector, p jcrypto.CryptoProvider, delegate relay.Deliv
 	return func(circuit uint64, payload []byte) []byte {
 		call := c.now()
 		c.mu.Lock()
-		var hop uint32
-		var cellIndex = -1
-		c.visits[visitDeliver] += uint64(len(c.view.cells))
-		for i := range c.view.cells {
-			v := &c.view.cells[i]
-			if v.dir == 0 && v.circuit == circuit && v.stages&stageLocal != 0 && !v.cover && !v.delivered && v.localTime <= call {
-				actual, cover, ok := framedPayload(c.arena.bytes(v.inner))
-				if ok && !cover && bytes.Equal(actual, payload) {
-					if cellIndex >= 0 {
-						c.fail(ReasonContract)
-						break
-					}
-					cellIndex = i
-					hop = v.hop
-				}
-			}
+		cellIndex, hop, ambiguous := c.deliveredRequest(circuit, payload, call)
+		if ambiguous {
+			c.fail(ReasonContract)
 		}
 		if cellIndex < 0 {
 			c.fail(ReasonContract)
