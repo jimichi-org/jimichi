@@ -34,6 +34,10 @@ func (c *collector) indexSetupHop(g uint32, i int) {
 	if c.setupByHop == nil {
 		c.setupByHop = make(map[uint32]int)
 	}
+	if _, ok := c.setupByHop[g]; ok {
+		c.fail(ReasonContract)
+		return
+	}
 	c.setupByHop[g] = i
 }
 
@@ -120,6 +124,7 @@ func (c *collector) exitRequest(g uint32, cover bool, payload []byte) (int, bool
 	if l != nil {
 		for l.head < len(l.items) && c.view.cells[l.items[l.head]].paired {
 			l.head++
+			c.visits[visitPair]++
 		}
 	}
 	return match, false
@@ -147,6 +152,7 @@ func (c *collector) deliveredRequest(circuit uint64, payload []byte, call int64)
 	if l != nil {
 		for l.head < len(l.items) && c.view.cells[l.items[l.head]].delivered {
 			l.head++
+			c.visits[visitDeliver]++
 		}
 	}
 	return cellIndex, hop, false

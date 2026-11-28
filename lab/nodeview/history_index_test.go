@@ -45,7 +45,7 @@ func deriveIndexes(c *collector) derivedIndexes {
 		d.transports[key] = append(d.transports[key], i)
 	}
 	for i, s := range c.view.setups {
-		if s.hop != 0 {
+		if _, ok := d.setups[s.hop]; s.hop != 0 && !ok {
 			d.setups[s.hop] = i
 		}
 	}
@@ -308,6 +308,23 @@ func TestIndexListHeadTrim(t *testing.T) {
 		if l.head != 2 || !slices.Equal(l.live(), []int{3, 4, 5}) || len(l.items) != 5 {
 			t.Fatalf("head %d live %v", l.head, l.live())
 		}
+	}
+	// each: 5 candidates walked without a match, then 2 head trims over cells 1 and 2
+	if c.visits[visitPair] != 7 || c.visits[visitDeliver] != 7 {
+		t.Fatalf("visits pair %d deliver %d", c.visits[visitPair], c.visits[visitDeliver])
+	}
+}
+
+func TestSetupHopIndexRejectsDuplicateHop(t *testing.T) {
+	c := historyCollector(t, 4096)
+	c.view.setups = []setupView{{context: [32]byte{1}}, {context: [32]byte{2}}}
+	c.hopCreated(5, keyTag{purpose: "cell", context: [32]byte{1}})
+	if c.err != ReasonNone {
+		t.Fatalf("first hop failed: %s", c.err)
+	}
+	c.hopCreated(5, keyTag{purpose: "cell", context: [32]byte{2}})
+	if c.err != ReasonContract || c.setupByHop[5] != 0 || c.setupForHop(5) != &c.view.setups[0] {
+		t.Fatalf("err %s index %v", c.err, c.setupByHop)
 	}
 }
 
