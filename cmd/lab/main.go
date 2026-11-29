@@ -204,7 +204,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	perfParts := fs.String("perf-parts", "latency,chain,node", "perf set: parts to run; node needs linux")
 	perfKeymem := fs.String("perf-keymem", "all,nolock", "perf set: key memory levels, linux only")
 	perfCores := fs.String("perf-cores", "1,2,4", "perf set: node CPUs of the node part")
-	perfCircuits := fs.String("perf-circuits", "1,2,4", "perf set: circuits per node CPU, the ladder of the node part")
+	perfCircuits := fs.String("perf-circuits", "1,2,4,8,16", "perf set: circuits per node CPU, the ladder of the node part")
 	perfFlows := fs.String("perf-flows", "4,8,16,32,64", "perf set: flows, the ladder of the chain part")
 	perfInflight := fs.Int("perf-inflight", 8, "perf set: messages a flow keeps without an echo, 1..64")
 	perfWarmup := fs.Duration("perf-warmup", 2*time.Second, "perf set: start of the measured window after it opens")
