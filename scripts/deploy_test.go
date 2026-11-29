@@ -474,3 +474,36 @@ func TestVaultDemoStaysOutOfCI(t *testing.T) {
 		}
 	}
 }
+
+// a redeploy builds offline once the base images are cached: no syntax
+// directive pulls a frontend, and every stage starts from a pinned digest
+func TestDockerfileBuildsFromCachedImages(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	directive := regexp.MustCompile(`(?im)^#\s*syntax\s*=`)
+	if directive.Match(raw) {
+		t.Error("Dockerfile: a syntax directive pulls the frontend from a registry")
+	}
+	from := regexp.MustCompile(`(?im)^FROM\s+(?:--\S+\s+)*(\S+)`)
+	froms := from.FindAllSubmatch(raw, -1)
+	if len(froms) == 0 {
+		t.Fatal("Dockerfile: no FROM")
+	}
+	stages := map[string]bool{}
+	stage := regexp.MustCompile(`(?im)^FROM\s.*\sAS\s+(\S+)\s*$`)
+	for _, m := range stage.FindAllSubmatch(raw, -1) {
+		stages[strings.ToLower(string(m[1]))] = true
+	}
+	pinned := regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+	for _, m := range froms {
+		image := string(m[1])
+		if stages[strings.ToLower(image)] {
+			continue
+		}
+		if !pinned.MatchString(image) {
+			t.Errorf("Dockerfile: FROM %s is not pinned by digest", image)
+		}
+	}
+}
