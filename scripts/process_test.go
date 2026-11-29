@@ -52,6 +52,9 @@ func (b *bounded) Run() error {
 }
 
 func (b *bounded) Output() ([]byte, error) {
+	if b.t != nil {
+		b.t.Helper()
+	}
 	var out bytes.Buffer
 	b.Stdout = &out
 	err := b.Run()
@@ -59,6 +62,9 @@ func (b *bounded) Output() ([]byte, error) {
 }
 
 func (b *bounded) CombinedOutput() ([]byte, error) {
+	if b.t != nil {
+		b.t.Helper()
+	}
 	var out bytes.Buffer
 	b.Stdout, b.Stderr = &out, &out
 	err := b.Run()
@@ -82,7 +88,10 @@ func (b *bounded) run() error {
 	defer timer.Stop()
 	select {
 	case err := <-done:
-		if errors.Is(err, exec.ErrWaitDelay) {
+		// Wait reports ErrWaitDelay only after a zero exit status, so any error
+		// may hide orphans on the pipes; a clean run keeps what it left behind
+		// for the tests that check the scripts clean up themselves
+		if err != nil {
 			_ = tree.stop()
 		}
 		return err
@@ -102,6 +111,7 @@ func TestMain(m *testing.M) {
 	if spec, ok := os.LookupEnv(fakeShellEnv); ok {
 		os.Exit(fakeShell(spec, os.Args[1:]))
 	}
+	stopOnInterrupt()
 	os.Exit(m.Run())
 }
 
@@ -223,6 +233,26 @@ func TestFixtureStopsAtItsLimit(t *testing.T) {
 	}
 	if err := command(limit, self, "-c", "unknown").Run(); err == nil || errors.Is(err, errDeadline) {
 		t.Fatalf("a fixture that exits with a status: %v", err)
+	}
+	t.Setenv(fakeBeatEnv, "")
+	var owner fatalRecorder
+	hung := fixture(&owner, self, "-c", "uname -s")
+	hung.limit = time.Second
+	if err := hung.Run(); !errors.Is(err, errDeadline) || !errors.Is(owner.fatal, errDeadline) {
+		t.Fatalf("a fixture past its limit: %v, and its test was failed with %v", err, owner.fatal)
+	}
+}
+
+type fatalRecorder struct {
+	testing.TB
+	fatal error
+}
+
+func (*fatalRecorder) Helper() {}
+
+func (r *fatalRecorder) Fatal(args ...any) {
+	if len(args) == 1 {
+		r.fatal, _ = args[0].(error)
 	}
 }
 
