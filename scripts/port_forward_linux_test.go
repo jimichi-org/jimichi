@@ -1,7 +1,6 @@
 package scripts
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net"
@@ -102,14 +101,13 @@ func TestIntroduceReleasesRealPortForwardsForNextRun(t *testing.T) {
 		}
 	})
 	for attempt := range 2 {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		cmd := exec.CommandContext(ctx, shell, script(t, "introduce.sh"))
+		cmd := fixture(t, shell, script(t, "introduce.sh"))
+		cmd.limit = 15 * time.Second
 		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 			"STAND="+stand, "KUBECTL_CALLS="+filepath.Join(stand, "calls"), "JIMICHI="+filepath.Join(bin, "jimichi"),
 			"FORWARD_TEST_EXECUTABLE="+executable, "INTRODUCE_PAUSE=0", "INTRODUCE_PORT_BASE="+strconv.Itoa(base),
 			"RESTART=no", "SUITE=c25519", "JIMICHI_CONTEXT=kind-forward-test")
 		output, err := cmd.CombinedOutput()
-		cancel()
 		if err != nil || !strings.Contains(string(output), "introduced client-a=") {
 			t.Fatalf("introduction %d: %v: %s", attempt+1, err, output)
 		}

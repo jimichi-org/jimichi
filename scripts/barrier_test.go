@@ -125,7 +125,7 @@ func TestSuiteEvidenceChecksEveryPodAndFreshAnchor(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte(suiteKubectl), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command(bash(t), "-c", `. "$1"; . "$2"; assert_suite_pods relay 5 && assert_suite_pods client 2 && assert_suite_anchor`, "bash", script(t, "lib.sh"), script(t, "deploy.sh"))
+			cmd := fixture(t, bash(t), "-c", `. "$1"; . "$2"; assert_suite_pods relay 5 && assert_suite_pods client 2 && assert_suite_anchor`, "bash", script(t, "lib.sh"), script(t, "deploy.sh"))
 			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "SUITE=c25519", "JIMICHI_CONTEXT=")
 			cmd.Env = append(cmd.Env, c.env...)
 			output, err := cmd.CombinedOutput()
@@ -175,7 +175,7 @@ func runBarrier(t *testing.T, before, clients, empty string, env ...string) (int
 		}
 	}
 	log := filepath.Join(stand, "calls")
-	cmd := exec.Command(shell, "-c", `. "$1"; . "$2"; deployment_barrier`, "bash", script(t, "lib.sh"), script(t, "deploy.sh"))
+	cmd := fixture(t, shell, "-c", `. "$1"; . "$2"; deployment_barrier`, "bash", script(t, "lib.sh"), script(t, "deploy.sh"))
 	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "STAND="+filepath.ToSlash(stand), "KUBECTL_CALLS="+filepath.ToSlash(log), "SUITE=c25519", "NAMESPACE=jimichi", "CLUSTER=jimichi", "JIMICHI_CONTEXT=")
 	cmd.Env = append(cmd.Env, env...)
 	var output bytes.Buffer
@@ -348,7 +348,7 @@ func TestKubectlRawDeleteCarriesAtomicPreconditions(t *testing.T) {
 	if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(kubectl, "--kubeconfig", config, "--context", "isolated", "delete", "--raw", uri, "-f", "-", "--request-timeout=5s")
+	cmd := fixture(t, kubectl, "--kubeconfig", config, "--context", "isolated", "delete", "--raw", uri, "-f", "-", "--request-timeout=5s")
 	cmd.Stdin = strings.NewReader(options)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("isolated raw DELETE: %v: %s", err, output)

@@ -35,7 +35,7 @@ func gitEnv(t *testing.T) []string {
 
 func git(t *testing.T, env []string, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd := fixture(t, "git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"}, args...)...)
 	cmd.Dir, cmd.Env = dir, env
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -97,7 +97,7 @@ func sweep(t *testing.T, change func(t *testing.T, env []string, root string)) (
 		t.Fatal(err)
 	}
 	recorded := filepath.Join(bin, "calls")
-	cmd := exec.Command(shell, script(t, "sweep.sh"), "-flows", "3")
+	cmd := fixture(t, shell, script(t, "sweep.sh"), "-flows", "3")
 	cmd.Dir = root
 	cmd.Env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "DOCKER_CALLS="+filepath.ToSlash(recorded))
 	var errOut bytes.Buffer
@@ -230,7 +230,7 @@ func TestGitignoreHidesNoSource(t *testing.T) {
 	}
 	env := gitEnv(t)
 	ignored := func(path string) bool {
-		cmd := exec.Command("git", "check-ignore", "-q", "--no-index", path)
+		cmd := fixture(t, "git", "check-ignore", "-q", "--no-index", path)
 		cmd.Dir, cmd.Env = root, env
 		err := cmd.Run()
 		if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 1 {
