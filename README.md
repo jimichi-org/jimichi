@@ -28,7 +28,7 @@
 | Cells | every cell is the same size: a message that fits in one cell does not show its length on the wire, a longer one is refused with an error and not sent | fragmentation and size classes ([#68](https://github.com/jimichi-org/jimichi/issues/68)) |
 | Nodes | a CA that exists only for the run certifies every relay; the client takes node keys only from bundles verified against the trust anchor; a relay extends circuits only to the certified nodes of its roster, over authenticated links (with `-auth`, the default); nodes cross-check each other's mirrors and refuse a node whose signed descriptors contradict each other (`-consistency`); two mirrors may still differ for up to 201 s after a rotation reaches them ([LIMITATIONS](docs/en/LIMITATIONS.md)) | authenticating the initiator on links between nodes ([#56](https://github.com/jimichi-org/jimichi/issues/56)), hiding the suite and role in the first handshake flight ([#57](https://github.com/jimichi-org/jimichi/issues/57)) |
 | Conversation | two `-peer` clients through a mailbox on the last relay; offline deniable authentication, shown by forging a conversation with `cmd/lab -set deny`; the mailbox links the two circuits of a pair through their queues ([THREAT_MODEL](docs/en/THREAT_MODEL.md)) | measuring the topology of a conversation ([#47](https://github.com/jimichi-org/jimichi/issues/47)), queues without a lasting identifier and circuits per contact ([#84](https://github.com/jimichi-org/jimichi/issues/84), [#96](https://github.com/jimichi-org/jimichi/issues/96)) |
-| Client container | `vault`: a file of a constant size with one or two volumes under passwords of their own; `jimichi vault init`, `jimichi vault show`; `cmd/client -peer -vault` takes its identity and contact from a volume and comes back locked after a restart; the file and one password hide a second volume only when its password was generated, and under coercion that volume is a cover story, not immunity ([THREAT_MODEL](docs/en/THREAT_MODEL.md)) | the measurement of the container ([#214](https://github.com/jimichi-org/jimichi/issues/214)) |
+| Client container | `vault`: a file of a constant size with one or two volumes under passwords of their own; `jimichi vault init`, `jimichi vault show`; `cmd/client -peer -vault` takes its identity and contact from a volume and comes back locked after a restart; the file and one password hide a second volume only when its password was generated, and under coercion that volume is a cover story, not immunity ([THREAT_MODEL](docs/en/THREAT_MODEL.md)) | the cost of a guess on GPUs ([#161](https://github.com/jimichi-org/jimichi/issues/161)) |
 
 ## Results
 
@@ -208,6 +208,41 @@ series, including two declared Compromise cases without a partner. Its model and
 families each retain 13 `null/unsupported` positions. The results apply to the declared views,
 features and workloads. [LIMITATIONS](docs/en/LIMITATIONS.md).
 
+## Client container results
+
+Block 5 checks whether a container file in one state and the password of one volume show a second
+volume. Measured at [`28e5ca4`](https://github.com/jimichi-org/jimichi/commit/28e5ca41c3466d05143164e7527e65823489ee23), one set per suite, seed 1, M = 300 containers of each kind,
+10000 resamples, in a Linux container with Go 1.27.4 under Docker Desktop (WSL2 VM, 32 vCPU), kind
+stopped. AUC [interval at level 1 - 0.05/3]:
+
+| Suite | Variant, n | chi_square_bytes | duplicate_chunks | learned_bit | Verdict |
+|---|---|---|---|---|---|
+| c25519 | A2, 300/300 (learned_bit 150/150) | 0.472 [0.417, 0.531] | 0.500 [0.500, 0.500] | 0.493 [0.426, 0.563] | does not distinguish |
+| c25519 | A1, 600/600 (300/300) | 0.509 [0.469, 0.549] | 0.500 [0.500, 0.500] | 0.505 [0.456, 0.555] | does not distinguish |
+| GOST | A2, 300/300 (150/150) | 0.537 [0.481, 0.594] | 0.500 [0.500, 0.500] | 0.467 [0.398, 0.538] | does not distinguish |
+| GOST | A1, 600/600 (300/300) | 0.518 [0.478, 0.558] | 0.500 [0.500, 0.500] | 0.497 [0.448, 0.545] | does not distinguish |
+
+A2 compares the area the cover password does not open in two-volume and one-volume files, A1 the
+whole file against random bytes. Controls K1-K3 passed on both suites; the trace of six file states
+gave 0 of 15 changed pairs; all 9 integrity cases held. duplicate_chunks [0.500, 0.500]: no area
+had a repeated chunk, all scores tie; this is not precision. An AUC near 0.5 refutes only these
+three features; an interval excludes 0.5 only when the observed |AUC - 0.5| exceeds about
+0.06 (chi_square_bytes) or 0.07 (learned_bit) in A2, and 0.04 or 0.05 in A1; smaller true deviations
+are not ruled out. The claim about the second volume rests on the reasoning in
+[CRYPTO](docs/en/CRYPTO.md), "Container", and covers only generated passwords of at least 80 bits.
+
+The cost of a password guess (30 opens per password, one process, CPU only):
+
+| Suite | Stretch | Wrong open, core-s median (p95) | Wall s median (p95) | Guesses per core-second | H = 80, expected 2^79 guesses, one core |
+|---|---|---|---|---|---|
+| c25519 | argon2id t=3 m=64MiB p=4 | 0.141 (0.146) | 0.040 (0.041) | 7.1 | 8.5e22 core-s, 2.7e15 years |
+| GOST | pbkdf2 hmac-streebog-512 c=2600 | 0.080 (0.083) | 0.080 (0.082) | 12.4 | 4.9e22 core-s, 1.5e15 years |
+
+A GOST guess costs 0.57 of an Argon2id guess, outside the 0.8-1.25 target of its iteration count
+([#229](https://github.com/jimichi-org/jimichi/issues/229)). Core-seconds are vCPU-seconds of a WSL2 VM. The cost
+on GPUs is not measured ([LIMITATIONS](docs/en/LIMITATIONS.md)). Method and conditions:
+[EXPERIMENT](docs/en/EXPERIMENT.md#block-5-client-container-adversaries-a5-and-a6), block 5.
+
 ## What is measured
 
 | Block | Today | Planned |
@@ -215,6 +250,7 @@ features and workloads. [LIMITATIONS](docs/en/LIMITATIONS.md).
 | Metadata | a traffic correlation attack links flows on the entry link to flows on the last link between relays from cell timings and counts alone; AUC and top-1 accuracy ([Results](#results)), and TPR at FPR 0.01 in the reports, against cover traffic rate, a constant client rate and relays sending on their own clocks | node delay levels ([#45](https://github.com/jimichi-org/jimichi/issues/45)), message size classes ([#68](https://github.com/jimichi-org/jimichi/issues/68)), the topology of a conversation, two entries and the mailbox ([#47](https://github.com/jimichi-org/jimichi/issues/47)) |
 | Partial compromise | how often a randomly drawn chain meets rogue nodes, computed and sampled with the client's own choice, that of a client without `-peer` (`cmd/lab -set paths`); what one node knows of the route by its position, derived from the protocol; a lab test with real nodes that a node certified by another CA joins no chain; [cooperative views](#controlled-node-observations) from both suites ([#117](https://github.com/jimichi-org/jimichi/issues/117)) | keeping pairs of honest nodes busy and effects on surviving chains ([#125](https://github.com/jimichi-org/jimichi/issues/125)) |
 | Key material | `lab -set keymem`: cooperative exact-byte matching of three client circuit cell keys in exported Go Object payloads, `none` versus `all`, active and after Close; registered series measured ([results](#cooperative-key-memory-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 4) | external memory acquisition, disk/swap searches and other secrets, deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
+| Client container | `lab -set vault`: whether the area the cover password does not open, or the whole file, tells a two-volume container from a one-volume one or from random bytes, with controls, a trace of file states and integrity cases; series measured on both suites ([results](#client-container-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 5) | the cost of a guess on GPUs ([#161](https://github.com/jimichi-org/jimichi/issues/161)), filesystem traces ([#162](https://github.com/jimichi-org/jimichi/issues/162)) |
 | Forward secrecy | unit tests: a setup cell stops opening once the node releases the onion key it was built for | setup cells recorded by a neighbour attacked with keys taken from node memory, by the age of the recording, unmeasured and deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
 | Cost | round-trip latency through the chain, the bandwidth multiplier of cover and padding, benchmarks of key agreement, signing and sealing a cell, GOST versus X25519 | node throughput at saturation, goodput per client, a setup while a node holds two onion keys, the latency of a one-node chain, the cost of memory locking ([#118](https://github.com/jimichi-org/jimichi/issues/118)) |
 
