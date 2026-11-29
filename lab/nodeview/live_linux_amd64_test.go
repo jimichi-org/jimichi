@@ -99,6 +99,7 @@ func TestNodeViewLiveOptimized(t *testing.T) {
 							t.Fatalf("evaluation model admission: %v", e)
 						}
 					}
+					probesBefore, _ := hostProbeSnapshot()
 					result, audit, training, e := executeTask(ctx, c, task, models)
 					defer func() {
 						for i := range audit {
@@ -109,14 +110,18 @@ func TestNodeViewLiveOptimized(t *testing.T) {
 						}
 					}()
 					if e != nil {
+						probes, probeSite := hostProbeSnapshot()
+						if probes == probesBefore {
+							probeSite = "none"
+						}
 						if name == "trusted-admission" {
 							capture := result.Capture
-							t.Fatalf("execution failed: flags=%v counts=%+v startup=%t end=%t request_reason=%d record_reason=%d capture_calls=%d relay_arena_max=%d relay_connections_max=%d relay_pending_max=%d relay_contexts_max=%d relay_cells_max=%d %s",
+							t.Fatalf("execution failed: flags=%v counts=%+v startup=%t end=%t request_reason=%d record_reason=%d capture_calls=%d relay_arena_max=%d relay_connections_max=%d relay_pending_max=%d relay_contexts_max=%d relay_cells_max=%d host_probe_failures=%d host_probe_last=%s %s",
 								result.Flags, result.Counts, result.CostsNS[0] != 0, result.CostsNS[6] != 0,
 								reasonByte(result.RequestLDA.Reason), reasonByte(result.RecordLDA.Reason),
-								capture.Calls, capture.ArenaHighWater, capture.ConnectionsHighWater, capture.PendingHighWater, capture.ContextsHighWater, capture.CellsHighWater, formatBoundEvidence(e))
+								capture.Calls, capture.ArenaHighWater, capture.ConnectionsHighWater, capture.PendingHighWater, capture.ContextsHighWater, capture.CellsHighWater, probes-probesBefore, probeSite, formatBoundEvidence(e))
 						}
-						t.Fatalf("execution: %v", e)
+						t.Fatalf("execution: %v host_probe_failures=%d host_probe_last=%s", e, probes-probesBefore, probeSite)
 					}
 					if len(result.Flags) > 0 || result.Counts.Attempted != uint64(len(task.routes)) {
 						t.Fatalf("incomplete cohort: %+v", result.Counts)
