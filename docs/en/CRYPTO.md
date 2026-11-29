@@ -168,14 +168,16 @@ Decisions taken:
   fixed schedule of cells start, and the pause does not show in the timing of cells.
 - The GOST suite stretches with PBKDF2 and HMAC_GOSTR3411_2012_512 rather than Argon2id: Argon2id
   has BLAKE2b inside, the GOST suite consists of GOST algorithms only, and the TC26
-  recommendations have no memory-hard function. The iteration count C_GOST = 2600 comes from a
-  one-off measurement on the testbed host, chosen so that the processor time per guess
-  (core-seconds, user + sys from getrusage) is within 0.8-1.25 of Argon2id in the c25519 suite.
-  The band holds only for gogost's Streebog in the Linux containers of the testbed, where it was
-  measured: the same code outside a container and an optimised Streebog on an ordinary processor
+  recommendations have no memory-hard function. The iteration count c = 2600 was chosen by a
+  one-off measurement on the testbed host for 0.8-1.25 of the Argon2id core-seconds per guess
+  (user + sys from getrusage) in the c25519 suite; the block 5 series (28e5ca4) measured 0.57
+  (0.080 core-seconds against 0.141 in a Linux container on the testbed host, EXPERIMENT,
+  block 5), outside that band; recalibration is tracked in
+  [#229](https://github.com/jimichi-org/jimichi/issues/229). Outside that container the ratio was
+  not measured: the same code outside a container and an optimised Streebog on an ordinary processor
   compute a guess faster, and GPUs and dedicated hardware, where PBKDF2 needs no memory, faster
   still. For an adversary a guess against the GOST suite therefore costs less than against
-  Argon2id, by a factor that has not been measured (LIMITATIONS).
+  Argon2id, by a factor that has not been measured outside the testbed container (LIMITATIONS).
 
 ## Key derivation
 
@@ -910,8 +912,8 @@ any content. The place of the volume of pw_a is random in both worlds.
   proof of it: it is an assumption.
 - Where the argument ends: a password within the search, filesystem metadata, the memory of a
   running client, the environment (log line times, the mailbox, shell history). There is no
-  formal proof, there is the reasoning; the measuring set is implemented, its series is not
-  recorded yet (EXPERIMENT, block 5). An AUC near 0.5 there refutes only the features of the block.
+  formal proof, there is the reasoning; the measuring set is implemented, its series is
+  recorded (EXPERIMENT, block 5). An AUC near 0.5 there refutes only the features of the block.
 
 ### The card
 
