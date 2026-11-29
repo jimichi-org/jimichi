@@ -34,8 +34,10 @@ func (a Accounting) IdleExact() bool {
 	return (a.NoHzIdle || a.NoHzFull) && !a.HzPeriodic && !a.NoHzOff && (a.NoHzActive == nil || *a.NoHzActive)
 }
 
-// any reader may be nil
-func parseKernelConfig(cfg, cmdline, timerList io.Reader) Accounting {
+// any reader may be nil; an error reading cfg is returned, since a part of
+// the config would leave flags unset; a timer list that fails midway counts
+// as unreadable
+func parseKernelConfig(cfg, cmdline, timerList io.Reader) (Accounting, error) {
 	var a Accounting
 	if cfg != nil {
 		lines := bufio.NewScanner(cfg)
@@ -61,6 +63,9 @@ func parseKernelConfig(cfg, cmdline, timerList io.Reader) Accounting {
 			case "CONFIG_HZ":
 				a.HZ, _ = strconv.Atoi(value)
 			}
+		}
+		if err := lines.Err(); err != nil {
+			return Accounting{}, err
 		}
 	}
 	if cmdline != nil {
@@ -90,9 +95,9 @@ func parseKernelConfig(cfg, cmdline, timerList io.Reader) Accounting {
 			seen = true
 			active = active && mode > 0
 		}
-		if seen {
+		if seen && lines.Err() == nil {
 			a.NoHzActive = &active
 		}
 	}
-	return a
+	return a, nil
 }

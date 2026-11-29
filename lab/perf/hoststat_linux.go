@@ -193,7 +193,10 @@ func KernelAccounting() (Accounting, bool) {
 		}
 		return bytes.NewReader(b)
 	}
-	a := parseKernelConfig(cfg, open("/proc/cmdline"), open("/proc/timer_list"))
+	a, err := parseKernelConfig(cfg, open("/proc/cmdline"), open("/proc/timer_list"))
+	if err != nil {
+		return Accounting{}, false
+	}
 	if b, err := os.ReadFile("/sys/devices/system/clocksource/clocksource0/current_clocksource"); err == nil {
 		a.Clocksource = strings.TrimSpace(string(b))
 	}

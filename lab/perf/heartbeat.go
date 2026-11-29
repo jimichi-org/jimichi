@@ -28,7 +28,7 @@ type Heartbeat struct {
 
 // cpu below 0 leaves the heartbeat unpinned
 func StartHeartbeat(ctx context.Context, cpu int) (*Heartbeat, error) {
-	p, err := spawn(ctx, heartbeatArg, HeartbeatConfig{CPU: cpu, PeriodNs: int64(StallPeriod), FloorNs: int64(StallFloor)}, answerTimeout)
+	p, err := spawn(ctx, "", heartbeatArg, HeartbeatConfig{CPU: cpu, PeriodNs: int64(StallPeriod), FloorNs: int64(StallFloor)}, answerTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +47,7 @@ func (h *Heartbeat) Mark() (Beat, error) {
 	defer h.mu.Unlock()
 	var b Beat
 	if err := h.p.ask(cmdMark, &b); err != nil {
-		return Beat{}, fmt.Errorf("%w; heartbeat stderr: %s", err, h.p.stderr.String())
+		return Beat{}, fmt.Errorf("%w; heartbeat stderr: %s", err, h.p.stderrHead())
 	}
 	return b, nil
 }

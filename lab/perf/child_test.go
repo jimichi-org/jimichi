@@ -2,12 +2,15 @@ package perf
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
@@ -77,7 +80,7 @@ func TestMaybeRunChildRefusesExtraArguments(t *testing.T) {
 
 // a child that never answers is killed at the deadline, and the error names it
 func TestSpawnNamesTheTimeout(t *testing.T) {
-	p, err := spawn(context.Background(), silentArg, struct{}{}, 100*time.Millisecond)
+	p, err := spawn(context.Background(), "", silentArg, struct{}{}, 100*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "no answer from the child in 100ms") {
 		t.Fatalf("spawn = %v, want no answer in 100ms", err)
 	}
@@ -134,39 +137,55 @@ CONFIG_HZ=100
 
 func TestParseKernelConfig(t *testing.T) {
 	r := strings.NewReader
-	stand := parseKernelConfig(r(standConfig), r("console=hvc0 quiet"), nil)
+	parse := func(cfg, cmdline, timerList io.Reader) Accounting {
+		t.Helper()
+		a, err := parseKernelConfig(cfg, cmdline, timerList)
+		if err != nil {
+			t.Fatalf("parseKernelConfig: %v", err)
+		}
+		return a
+	}
+	stand := parse(r(standConfig), r("console=hvc0 quiet"), nil)
 	if !stand.Tick || !stand.IdleExact() || stand.IrqTimeOn() || stand.HZ != 100 || stand.NoHzActive != nil {
 		t.Fatalf("stand %+v: tick, idle exact, no irq time, HZ 100", stand)
 	}
 	irq := standConfig + "CONFIG_IRQ_TIME_ACCOUNTING=y\n"
-	if a := parseKernelConfig(r(irq), nil, nil); !a.IrqTimeOn() {
+	if a := parse(r(irq), nil, nil); !a.IrqTimeOn() {
 		t.Fatalf("%+v: irq time on", a)
 	}
-	if a := parseKernelConfig(r(irq), r("tsc=noirqtime"), nil); a.IrqTimeOn() || !a.NoIrqTime {
+	if a := parse(r(irq), r("tsc=noirqtime"), nil); a.IrqTimeOn() || !a.NoIrqTime {
 		t.Fatalf("%+v: tsc=noirqtime turns irq time off", a)
 	}
 	full := "CONFIG_NO_HZ_FULL=y\nCONFIG_HZ=250\n"
-	if a := parseKernelConfig(r(full), nil, nil); !a.IdleExact() {
+	if a := parse(r(full), nil, nil); !a.IdleExact() {
 		t.Fatalf("%+v: NO_HZ_FULL alone is tickless idle", a)
 	}
-	if a := parseKernelConfig(r("CONFIG_HZ_PERIODIC=y\nCONFIG_NO_HZ_IDLE=y\n"), nil, nil); a.IdleExact() {
+	if a := parse(r("CONFIG_HZ_PERIODIC=y\nCONFIG_NO_HZ_IDLE=y\n"), nil, nil); a.IdleExact() {
 		t.Fatalf("%+v: a periodic tick samples idle", a)
 	}
-	if a := parseKernelConfig(r(standConfig), r("ro nohz=off"), nil); a.IdleExact() || !a.NoHzOff {
+	if a := parse(r(standConfig), r("ro nohz=off"), nil); a.IdleExact() || !a.NoHzOff {
 		t.Fatalf("%+v: nohz=off samples idle", a)
 	}
 	timers := "cpu: 0\n .nohz_mode      : 2\ncpu: 1\n .nohz_mode      : 0\n"
-	if a := parseKernelConfig(r(standConfig), nil, r(timers)); a.IdleExact() || a.NoHzActive == nil || *a.NoHzActive {
+	if a := parse(r(standConfig), nil, r(timers)); a.IdleExact() || a.NoHzActive == nil || *a.NoHzActive {
 		t.Fatalf("%+v: a CPU out of nohz samples idle", a)
 	}
-	if a := parseKernelConfig(r(standConfig), nil, r("cpu: 0\n .nohz_mode      : 2\n")); !a.IdleExact() || a.NoHzActive == nil || !*a.NoHzActive {
+	if a := parse(r(standConfig), nil, r("cpu: 0\n .nohz_mode      : 2\n")); !a.IdleExact() || a.NoHzActive == nil || !*a.NoHzActive {
 		t.Fatalf("%+v: every CPU in nohz", a)
 	}
-	if a := parseKernelConfig(r("CONFIG_VIRT_CPU_ACCOUNTING_GEN=y\n"), nil, nil); !a.VirtGen {
+	if a := parse(r("CONFIG_VIRT_CPU_ACCOUNTING_GEN=y\n"), nil, nil); !a.VirtGen {
 		t.Fatalf("%+v: virt gen", a)
 	}
-	if a := parseKernelConfig(r(""), r(""), r("")); a.IdleExact() || a.IrqTimeOn() || a.Tick || a.HZ != 0 {
+	if a := parse(r(""), r(""), r("")); a.IdleExact() || a.IrqTimeOn() || a.Tick || a.HZ != 0 {
 		t.Fatalf("%+v: an empty config says nothing", a)
+	}
+	broken := io.MultiReader(r("CONFIG_NO_HZ_IDLE=y\n"), iotest.ErrReader(errors.New("truncated")))
+	if _, err := parseKernelConfig(broken, nil, nil); err == nil {
+		t.Fatal("a config that fails midway parsed, want an error")
+	}
+	brokenTimers := io.MultiReader(r("cpu: 0\n .nohz_mode      : 2\n"), iotest.ErrReader(errors.New("truncated")))
+	if a := parse(r(standConfig), nil, brokenTimers); a.NoHzActive != nil {
+		t.Fatalf("%+v: a timer list that fails midway is unreadable", a)
 	}
 }
 
@@ -187,4 +206,23 @@ func burst(cpu int) int {
 		time.Sleep(1800 * time.Microsecond)
 	}
 	return 0
+}
+
+func TestStderrStopsAtTheFirstStack(t *testing.T) {
+	dump := "perf child: pin: invalid argument\nfatal error: stack overflow\n\nruntime stack:\nruntime.throw({0x5b1e2a, 0xe})\n\t/go/src/runtime/panic.go:1023 +0x5c\n\ngoroutine 1 [running]:\nmain.walk(0x2a, 0xc000012345)\n"
+	c := &Child{p: &proc{stderr: &limitedBuffer{}}}
+	if _, err := c.p.stderr.Write([]byte(dump)); err != nil {
+		t.Fatal(err)
+	}
+	want := "perf child: pin: invalid argument\nfatal error: stack overflow\n\n[stack cut]\n"
+	if got := c.Stderr(); got != want {
+		t.Fatalf("Stderr %q, want %q", got, want)
+	}
+	panicked := "panic: boom\n\ngoroutine 7 [running]:\nmain.f(0xdeadbeef)\n"
+	if got := stackless(panicked); got != "panic: boom\n\n[stack cut]\n" {
+		t.Fatalf("stackless %q", got)
+	}
+	if plain := "perf child: harden: denied\n"; stackless(plain) != plain {
+		t.Fatalf("stackless changed %q", plain)
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -172,20 +173,19 @@ func (b *limitedBuffer) String() string {
 	return b.buf.String()
 }
 
-// starts this binary with arg, sends cfg and waits for the first answer, which
-// stays in first; every answer comes within timeout, or the process is killed.
-// The child's stderr stays in memory, at most 64 KiB of it. On an error after
-// the start the killed process comes back with it, so a caller may wait for it
-func spawn(ctx context.Context, arg string, cfg any, timeout time.Duration) (*proc, error) {
+// starts this binary with arg in dir, the parent's when empty, sends cfg and
+// waits for the first answer, which stays in first; every answer comes within
+// timeout, or the process is killed. The child's stderr stays in memory, at
+// most 64 KiB of it. On an error after the start the killed process comes back
+// with it, so a caller may wait for it
+func spawn(ctx context.Context, dir, arg string, cfg any, timeout time.Duration) (*proc, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(ctx, exe, arg)
-	if c, ok := cfg.(ChildConfig); ok {
-		cmd.Dir = c.Dir
-	}
+	cmd.Dir = dir
 	cmd.Env = childEnv()
 	stderr := &limitedBuffer{}
 	cmd.Stderr = stderr
@@ -223,9 +223,25 @@ func spawn(ctx context.Context, arg string, cfg any, timeout time.Duration) (*pr
 	}
 	if err := p.answer(&p.first); err != nil {
 		p.kill()
-		return p, fmt.Errorf("%w; child stderr: %s", err, p.stderr.String())
+		return p, fmt.Errorf("%w; child stderr: %s", err, p.stderrHead())
 	}
 	return p, nil
+}
+
+// a fatal error in the runtime prints stacks with their argument words
+// whatever GOTRACEBACK says, and the stderr goes into an error that reaches a
+// file, so it is cut at the first stack
+func (p *proc) stderrHead() string { return stackless(p.stderr.String()) }
+
+func stackless(s string) string {
+	for i := 0; i < len(s); {
+		line, _, _ := strings.Cut(s[i:], "\n")
+		if strings.HasPrefix(line, "goroutine ") || line == "runtime stack:" {
+			return s[:i] + "[stack cut]\n"
+		}
+		i += len(line) + 1
+	}
+	return s
 }
 
 func (p *proc) kill() {
@@ -298,7 +314,7 @@ type Child struct {
 // starts this binary as the child and waits for its relay; the child's stderr
 // is shown only through Stderr
 func Spawn(ctx context.Context, cfg ChildConfig) (*Child, error) {
-	p, err := spawn(ctx, childArg, cfg, answerTimeout)
+	p, err := spawn(ctx, cfg.Dir, childArg, cfg, answerTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +333,8 @@ func (c *Child) Ready() Ready { return c.ready }
 
 func (c *Child) Node() client.Node { return client.Node{Addr: c.ready.Addr, StaticPub: c.ready.Pub} }
 
-func (c *Child) Stderr() string { return c.p.stderr.String() }
+// the child's stderr up to its first stack
+func (c *Child) Stderr() string { return c.p.stderrHead() }
 
 func (c *Child) Snap() (Snapshot, error) {
 	var s Snapshot
