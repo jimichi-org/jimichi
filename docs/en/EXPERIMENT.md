@@ -1223,6 +1223,8 @@ go run ./cmd/lab -set vault -suite gost -seed 1 -rev <revision> -out artifacts
   a case does not hold (the report is still written) and on an error; 2 for invalid flags.
 - The numbers of block 5 are published only from a recorded report.
 
+Topology: none, a container file at rest, revision 28e5ca4.
+
 Results of the series at revision 28e5ca4, AUC [interval at level 1 - 0.05/3]:
 
 | Suite | Variant, n | chi_square_bytes | duplicate_chunks | learned_bit | Verdict |
@@ -1242,6 +1244,8 @@ Results of the series at revision 28e5ca4, AUC [interval at level 1 - 0.05/3]:
 - The trace: 0 of 15 pairs for the one-volume and the two-volume container on both suites,
   `states equal`.
 - Integrity: all 9 cases hold on both suites, 106 trials per suite.
+
+Topology: none, opens of a container file in one process, revision 28e5ca4.
 
 The cost (30 opens per password, one process, CPU only):
 

@@ -92,7 +92,7 @@ Topology: echo, 8a7b140.
 ### Bounds of these numbers
 
 - One process on loopback, not the kind testbed below: no network delay, no certificates, onion key rotation or per-address limits, and anonymous links between relays; network emulation is planned ([#46](https://github.com/jimichi-org/jimichi/issues/46)).
-- Echo topology: the last relay echoes every message, so the conversation of two clients through a mailbox is not in these numbers; the conversation topology is measured by `cmd/lab -set conversation` ([EXPERIMENT](docs/en/EXPERIMENT.md), block 1), and its series is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
+- Echo topology: the last relay echoes every message, so the conversation of two clients through a mailbox is not in these numbers; the conversation topology is implemented in `cmd/lab -set conversation` ([EXPERIMENT](docs/en/EXPERIMENT.md), block 1), and its series is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
 - 5 runs per point: no difference is claimed as significant; the full series of thirty runs per point is still to come ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
 - The attack is the baseline one: it counts cells only and ranks pairs of flows by Pearson correlation of the counts per window, on the forward direction only and with no time shift; the moments the connections of a circuit open and close match along the chain and are not part of it yet ([#43](https://github.com/jimichi-org/jimichi/issues/43)); a learned correlator remains planned ([#67](https://github.com/jimichi-org/jimichi/issues/67)); a separate timing-mark series is measured ([#116](https://github.com/jimichi-org/jimichi/issues/116), [results](#timing-mark-results)).
 - The observer watches two links and does not model the entry node, which sees the client's cells directly; whether a constant client rate hides from it the moments the client sends is not measured yet: the cell distinguisher is in place ([EXPERIMENT](docs/en/EXPERIMENT.md), block 7) and its series is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
@@ -218,6 +218,8 @@ features and workloads. [LIMITATIONS](docs/en/LIMITATIONS.md).
 
 ## Client container results
 
+Topology: none, a container file at rest, `28e5ca4`.
+
 Block 5 checks whether a container file in one state and the password of one volume show a second
 volume. Measured at [`28e5ca4`](https://github.com/jimichi-org/jimichi/commit/28e5ca41c3466d05143164e7527e65823489ee23), one set per suite, seed 1, M = 300 containers of each kind,
 10000 resamples, in a Linux container with Go 1.27.4 under Docker Desktop (WSL2 VM, 32 vCPU), kind
@@ -238,6 +240,8 @@ three features; an interval excludes 0.5 only when the observed |AUC - 0.5| exce
 0.06 (chi_square_bytes) or 0.07 (learned_bit) in A2, and 0.04 or 0.05 in A1; smaller true deviations
 are not ruled out. The claim about the second volume rests on the reasoning in
 [CRYPTO](docs/en/CRYPTO.md), "Container", and covers only generated passwords of at least 80 bits.
+
+Topology: none, opens of a container file in one process, `28e5ca4`.
 
 The cost of a password guess (30 opens per password, one process, CPU only):
 

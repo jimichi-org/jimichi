@@ -331,6 +331,12 @@ English | [Русский](../ru/LIMITATIONS.md)
   refused with 10 and the peer goes over to stall mode (a refused message is sent again, possibly
   out of order), so a record waits at most 16 ticks longer, 3.2 s at a rate of 200 ms. Without
   cover puts the queue drains between messages.
+- Without cover puts (-cover-puts=false) a tick that carries a message seals its record before it
+  sends, while an empty tick sends at once: the lag of the request after the tick can mark the
+  ticks with a message to an observer of the entry link. The size of the lag is not measured, the
+  conversation set records it only descriptively (EXPERIMENT, block 1). Sealing a dummy record on
+  every tick or sending at a fixed offset after the tick would keep the switch a pure baseline;
+  neither is done.
 - The mailbox removes a record when it hands it out, and the conversation driver does not put a
   record again once a copy of it got 01: a record whose every stored copy is lost in fetch replies
   with the receiver's circuit is gone (ARCHITECTURE, subsection "Conversation", Rebuild). A real
