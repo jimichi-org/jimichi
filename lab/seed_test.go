@@ -43,6 +43,8 @@ func TestStreamsKeepTheirValues(t *testing.T) {
 		{"node pilot", StreamNodePilot, 18}, {"node main", StreamNodeMain, 19}, {"node bootstrap", StreamNodeBootstrap, 20},
 		{"node power", StreamNodePower, 21}, {"node anonymous", StreamNodeAnonymous, 22},
 		{"perf order", StreamPerfOrder, 23}, {"perf power", StreamPerfPower, 24},
+		{"conversation order", streamConvOrder, 25}, {"conversation phases", streamConvPhases, 26},
+		{"conversation gaps", streamConvGaps, 27}, {"conversation levels", StreamConvLevels, 28},
 	} {
 		if c.got != c.want {
 			t.Errorf("stream %s is %d, want %d", c.name, c.got, c.want)
@@ -96,5 +98,29 @@ func TestTrainingAndNullSeedsNeverMeetTheSeries(t *testing.T) {
 	}
 	if len(pooled) != 7590 {
 		t.Errorf("%d distinct values over the three base seeds, want 7590", len(pooled))
+	}
+}
+
+// the conversation topology derives its orders, phases and gaps from the seed
+// of a run, as Execute does, and the level order of repeat r from the base
+// seed in two parts: none of them takes the seed of a repeat or a value of
+// another stream. Per repeat the run seed, two orders, the phases, 64 gap
+// streams and the level order, 69 values; 100 repeats give 6900
+func TestConversationStreamsNeverMeetTheSeries(t *testing.T) {
+	for base := int64(1); base <= 3; base++ {
+		seen := map[int64]bool{}
+		for r := uint64(0); r < 100; r++ {
+			s := Derive(base, r)
+			values := []int64{s, Derive(s, streamConvOrder, 0), Derive(s, streamConvOrder, 1), Derive(s, streamConvPhases), Derive(base, StreamConvLevels, r)}
+			for c := uint64(0); c < 64; c++ {
+				values = append(values, Derive(s, streamConvGaps, c))
+			}
+			for _, v := range values {
+				seen[v] = true
+			}
+		}
+		if len(seen) != 6900 {
+			t.Errorf("base seed %d: %d distinct values of 6900", base, len(seen))
+		}
 	}
 }

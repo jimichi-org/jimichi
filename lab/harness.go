@@ -13,7 +13,6 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
-	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/relay"
 )
 
@@ -50,15 +49,23 @@ type Config struct {
 	// called once when the window opens and once after the flows stop; must not block,
 	// the window deadline is already fixed when it runs
 	OnWindow func(open bool)
+	// non-nil runs the conversation topology; Flows is the number of conversations
+	Conversation *ConversationConfig
 }
 
 var keyMemRun sync.Mutex
+
+// Validate is the check Execute makes before it starts anything
+func Validate(cfg Config) error { return cfg.withDefaults().check() }
 
 // the client drops a reply when 64 wait unread, and an echo dropped there
 // would never return its credit
 const maxWindow = 64
 
 func (c Config) check() error {
+	if c.Conversation != nil {
+		return c.checkConversation()
+	}
 	switch {
 	case c.Window < 0 || c.Window > maxWindow:
 		return fmt.Errorf("lab: window %d outside 0..%d", c.Window, maxWindow)
@@ -85,6 +92,22 @@ func (c Config) withDefaults() Config {
 	}
 	if c.Duration == 0 {
 		c.Duration = 20 * time.Second
+	}
+	if c.Conversation != nil {
+		cv := *c.Conversation
+		if cv.ARate == 0 {
+			cv.ARate = 200 * time.Millisecond
+		}
+		if cv.BRate == 0 {
+			cv.BRate = cv.ARate
+		}
+		if c.SendEvery == 0 {
+			c.SendEvery = 4 * max(cv.ARate, cv.BRate)
+		}
+		if cv.ReadyWithin == 0 {
+			cv.ReadyWithin = defaultReadyWithin(cv, c.Hops, c.RelayPeriod)
+		}
+		c.Conversation = &cv
 	}
 	if c.SendEvery == 0 {
 		c.SendEvery = 200 * time.Millisecond
@@ -142,6 +165,8 @@ type Run struct {
 	// client is closed and no cell can follow
 	Labels []*Labels
 	Mark   *MarkResult
+	// nil for the echo topology, whose Entry, Exit and Back traces it leaves nil
+	Conversation *ConversationRun
 	// with Config.Window, when each echo came back on the trace clock and its
 	// flow, at the index of its latency; nil without a window
 	Completed []time.Duration
@@ -178,6 +203,9 @@ func Execute(cfg Config) (*Run, error) {
 		}
 		defer func() { _ = secmem.SetPolicy(prev) }()
 	}
+	if cfg.Conversation != nil {
+		return executeConversation(cfg)
+	}
 	if cfg.Mark != nil {
 		return executeMarked(cfg, defaultMarkPlan())
 	}
@@ -187,24 +215,9 @@ func Execute(cfg Config) (*Run, error) {
 	}
 	start := time.Now()
 
-	frame, err := link.FrameSize(provider)
+	tap, err := newTapper(provider)
 	if err != nil {
 		return nil, err
-	}
-	handshake, err := link.InitiatorHandshakeSize(provider)
-	if err != nil {
-		return nil, err
-	}
-	answer, err := link.ResponderHandshakeSize(provider)
-	if err != nil {
-		return nil, err
-	}
-	tap := func(conn net.Conn, out, in *Trace) net.Conn {
-		return &tappedConn{
-			Conn: conn,
-			out:  &counter{trace: out, skip: handshake, frame: frame},
-			in:   &counter{trace: in, skip: answer, frame: frame},
-		}
 	}
 
 	exitTraces := make([]*Trace, 0, cfg.Flows)
@@ -753,7 +766,14 @@ func runWindowFlows(cfg Config, clients []*client.Client, w *windowCollector, de
 	return sent
 }
 
+// the exit echoes, which is what lets a run measure delivery latency
+func echo(_ uint64, payload []byte) []byte { return payload }
+
 func startNode(provider jcrypto.CryptoProvider, period time.Duration, observed bool, dial func(context.Context, string, string) (net.Conn, error)) (*node, error) {
+	return startRelay(provider, period, echo, observed, dial)
+}
+
+func startRelay(provider jcrypto.CryptoProvider, period time.Duration, deliver relay.Deliver, observed bool, dial func(context.Context, string, string) (net.Conn, error)) (*node, error) {
 	priv, pub, err := provider.GenerateEphemeral()
 	if err != nil {
 		return nil, err
@@ -763,9 +783,8 @@ func startNode(provider jcrypto.CryptoProvider, period time.Duration, observed b
 		Provider:       provider,
 		StaticPriv:     priv,
 		StaticPub:      pub,
-		// the exit echoes, which is what lets a run measure delivery latency
-		Deliver: func(_ uint64, payload []byte) []byte { return payload },
-		Period:  period,
+		Deliver:        deliver,
+		Period:         period,
 		// every flow of a run reaches the relays from the loopback address, so a
 		// per-source limit would count the whole run as one peer
 		MaxHandshakesPerSource: -1,
