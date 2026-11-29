@@ -73,7 +73,7 @@ func TestPerfNodeFromTheCommandLine(t *testing.T) {
 }
 
 // the rows of a series live to its end, so a row that holds its run keeps the
-// traces and samples of every run: pilot 2 of block 6 grew to 14.7 GB. Each echo
+// traces and samples of every run until memory runs out. Each echo
 // leaves its latency, completion time and flow (3 x 8 bytes) in the run, so a
 // retained run keeps 24 bytes per echo or more; teardown leftovers measured up
 // to 14 bytes per echo
