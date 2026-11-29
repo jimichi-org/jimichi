@@ -322,7 +322,7 @@ type vaultRun struct {
 // the path of a program as the bash of the test sees it
 func posixPath(t *testing.T, shell, program string) string {
 	t.Helper()
-	out, err := exec.Command(shell, "-c", `command -v "$1"`, "bash", program).Output()
+	out, err := command(probeLimit, shell, "-c", `command -v "$1"`, "bash", program).Output()
 	if err != nil {
 		t.Skipf("no %s for the shims: %v", program, err)
 	}
@@ -334,10 +334,8 @@ func posix(t *testing.T, shell, path string) string {
 	if runtime.GOOS != "windows" {
 		return path
 	}
-	out, err := exec.Command(shell, "-c", `cygpath -u "$1"`, "bash", path).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
+	out, err := command(probeLimit, shell, "-c", `cygpath -u "$1"`, "bash", path).Output()
+	probed(t, err)
 	return strings.TrimSpace(string(out))
 }
 
@@ -347,10 +345,8 @@ func vaultDemo(t *testing.T, args []string, env ...string) vaultRun {
 	t.Helper()
 	shell := bash(t)
 	interpreter := posixPath(t, shell, "bash")
-	realPath, err := exec.Command(shell, "-c", `printf '%s' "$PATH"`).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
+	realPath, err := command(probeLimit, shell, "-c", `printf '%s' "$PATH"`).Output()
+	probed(t, err)
 	bin, stand, tmp, home, work := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	write := func(name, text string) {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!"+interpreter+"\n"+recordCall+text), 0o755); err != nil {
@@ -406,9 +402,9 @@ func vaultDemo(t *testing.T, args []string, env ...string) vaultRun {
 	}
 	calls := filepath.Join(stand, "calls")
 	jimichi := posix(t, shell, filepath.Join(bin, "jimichi"))
-	cmd := exec.Command(shell, append(args, script(t, "vault.sh"))...)
+	cmd := fixture(t, shell, append(args, script(t, "vault.sh"))...)
 	if slices.Contains(env, "INTERRUPT=yes") {
-		cmd = exec.Command(shell, "-c", `bash "$0" & echo $! >"$STAND/main"; wait $!`, script(t, "vault.sh"))
+		cmd = fixture(t, shell, "-c", `bash "$0" & echo $! >"$STAND/main"; wait $!`, script(t, "vault.sh"))
 	}
 	cmd.Dir = work
 	for _, kv := range os.Environ() {
