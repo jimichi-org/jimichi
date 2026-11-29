@@ -301,6 +301,17 @@ func (p perfPlan) cells() []perfCell {
 	return out
 }
 
+// the step of a cell as printPerf and an abort name it
+func (c perfCell) stepLabel() string {
+	switch c.part {
+	case "latency":
+		return fmt.Sprintf("hops=%d", c.hops)
+	case "chain":
+		return fmt.Sprintf("flows=%d", c.flows)
+	}
+	return fmt.Sprintf("n=%d k=%d", c.cores, c.circuits)
+}
+
 // a permutation of the cells of repeat r: drift of the host falls on every
 // level alike on average
 func perfOrder(seed int64, r, cells int) []int {
@@ -326,48 +337,108 @@ func perfCommand(f perfFlags, stdout, stderr io.Writer) int {
 	estimate := time.Duration(runs) * (time.Second + plan.duration + time.Second)
 	fmt.Fprintf(stdout, "perf: parts %s, keymem %s, %d cells x %d repeats + 1 warmup = %d runs, m %d, about %v\n",
 		strings.Join(plan.parts, ","), strings.Join(plan.levels, ","), len(cells), plan.repeats, runs, plan.claims, estimate.Round(time.Minute))
+	return runPerf(plan, perfEnvironment(plan), nil, stdout, stderr, runPerfCell)
+}
 
-	stamp := time.Now().UTC().Format("20060102-150405")
-	env := perfEnvironment(plan)
-	var rows []perfRow
-	finish := func(complete bool) int {
-		if err := write(stdout, plan.out, "perf-"+stamp, rows); err != nil {
-			fmt.Fprintf(stderr, "report: %v\n", err)
-			return 1
-		}
-		sum := summarisePerf(rows, plan)
-		sum.Environment, sum.Complete = env, complete
-		printPerf(stdout, sum)
-		if err := write(stdout, plan.out, "summary-perf-"+stamp, sum); err != nil {
-			fmt.Fprintf(stderr, "summary: %v\n", err)
-			return 1
-		}
-		if !complete {
-			return 1
-		}
-		return 0
+// one run of a cell; hb may be nil
+type cellRunner func(plan perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat) (perfRow, error)
+
+// the stage of a run a failure happened in
+type stageError struct {
+	Stage string
+	Err   error
+}
+
+func (e stageError) Error() string { return e.Stage + ": " + e.Err.Error() }
+
+func (e stageError) Unwrap() error { return e.Err }
+
+// err in stage, unless it already names one
+func atStage(stage string, err error) error {
+	var se stageError
+	if err == nil || errors.As(err, &se) {
+		return err
 	}
-	runOne := func(c perfCell, r, index int, warmup bool) bool {
-		row, err := runPerfCell(plan, env, c, r)
+	return stageError{stage, err}
+}
+
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+// the warmup, then every repeat in the order of perfOrder; the first failure
+// ends the invocation with the rows so far and the failure in the summary
+func runPerf(plan perfPlan, env perfEnv, hb *perf.Heartbeat, stdout, stderr io.Writer, run cellRunner) int {
+	name := time.Now().UTC().Format("20060102-150405")
+	cells := plan.cells()
+	rows := []perfRow{}
+	runOne := func(c perfCell, r, index int, warmup bool) *perfFailure {
+		started := time.Now()
+		var lost0 *int64
+		if hb != nil {
+			b, err := hb.Mark()
+			if err != nil {
+				return abortRun(stderr, c, r, index, warmup, started, stageError{"heartbeat", err}, nil)
+			}
+			lost0 = &b.LostNs
+		}
+		row, err := run(plan, env, c, r, hb)
 		if err != nil {
-			fmt.Fprintf(stderr, "perf: %s %s %s: %v\n", c.part, c.suite, c.keymem, err)
-			return false
+			var lost *float64
+			if lost0 != nil {
+				if b, merr := hb.Mark(); merr == nil {
+					lost = opt(float64(b.LostNs-*lost0) / float64(time.Millisecond))
+				}
+			}
+			return abortRun(stderr, c, r, index, warmup, started, atStage("run", err), lost)
 		}
+		ended := time.Now()
 		row.Warmup, row.OrderIndex = warmup, index
+		row.StartedAt, row.EndedAt, row.ElapsedS = stamp(started), stamp(ended), ended.Sub(started).Seconds()
 		rows = append(rows, row)
-		return true
+		return nil
 	}
-	if !runOne(cells[0], 0, -1, true) {
-		return finish(false)
+	if fail := runOne(cells[0], 0, -1, true); fail != nil {
+		return finishPerf(plan, env, name, rows, fail, stdout, stderr)
 	}
 	for r := 0; r < plan.repeats; r++ {
 		for i, ci := range perfOrder(plan.seed, r, len(cells)) {
-			if !runOne(cells[ci], r, i, false) {
-				return finish(false)
+			if fail := runOne(cells[ci], r, i, false); fail != nil {
+				return finishPerf(plan, env, name, rows, fail, stdout, stderr)
 			}
 		}
 	}
-	return finish(true)
+	return finishPerf(plan, env, name, rows, nil, stdout, stderr)
+}
+
+func abortRun(stderr io.Writer, c perfCell, r, index int, warmup bool, started time.Time, err error, lost *float64) *perfFailure {
+	var se stageError
+	errors.As(err, &se)
+	f := &perfFailure{Stage: se.Stage, Repeat: r, OrderIndex: index, Warmup: warmup, Part: c.part, Suite: c.suite.String(), KeyMem: c.keymem,
+		Step: c.stepLabel(), StartedAt: stamp(started), FailedAt: stamp(time.Now()), StallLostMs: lost, Error: se.Err.Error()}
+	order := strconv.Itoa(index)
+	if warmup {
+		order += " (warmup)"
+	}
+	fmt.Fprintf(stderr, "perf: abort repeat %d order %s %s %s %s %s at %s: %v\n", r, order, c.part, c.suite, c.keymem, f.Step, f.StartedAt, err)
+	return f
+}
+
+// writes the rows and the summary; complete when nothing failed
+func finishPerf(plan perfPlan, env perfEnv, name string, rows []perfRow, fail *perfFailure, stdout, stderr io.Writer) int {
+	if err := write(stdout, plan.out, "perf-"+name, rows); err != nil {
+		fmt.Fprintf(stderr, "report: %v\n", err)
+		return 1
+	}
+	sum := summarisePerf(rows, plan)
+	sum.Environment, sum.Complete, sum.Failure = env, fail == nil, fail
+	printPerf(stdout, sum)
+	if err := write(stdout, plan.out, "summary-perf-"+name, sum); err != nil {
+		fmt.Fprintf(stderr, "summary: %v\n", err)
+		return 1
+	}
+	if fail != nil {
+		return 1
+	}
+	return 0
 }
 
 func kernelRelease() string {

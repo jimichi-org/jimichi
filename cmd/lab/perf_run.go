@@ -23,6 +23,9 @@ type perfRow struct {
 	Warmup         bool     `json:"warmup"`
 	Repeat         int      `json:"repeat"`
 	OrderIndex     int      `json:"order_index"`
+	StartedAt      string   `json:"started_at"`
+	EndedAt        string   `json:"ended_at"`
+	ElapsedS       float64  `json:"elapsed_s"`
 	BaseSeed       int64    `json:"base_seed"`
 	Seed           int64    `json:"seed"`
 	Suite          string   `json:"suite"`
@@ -246,7 +249,7 @@ func startProbe(warmup time.Duration, take func() (windowSnap, error)) *probe {
 		select {
 		case <-p.opened:
 		case <-p.quit:
-			res.err = errors.New("the window never opened")
+			res.err = stageError{"window", errors.New("the window never opened")}
 			return
 		}
 		if warmup > 0 {
@@ -255,24 +258,26 @@ func startProbe(warmup time.Duration, take func() (windowSnap, error)) *probe {
 			case <-t.C:
 			case <-p.closed:
 				t.Stop()
-				res.err = errors.New("the window closed within the warmup")
+				res.err = stageError{"window", errors.New("the window closed within the warmup")}
 				return
 			case <-p.quit:
 				t.Stop()
-				res.err = errors.New("the run ended within the warmup")
+				res.err = stageError{"window", errors.New("the run ended within the warmup")}
 				return
 			}
 		}
 		if res.first, res.err = take(); res.err != nil {
+			res.err = atStage("snap first", res.err)
 			return
 		}
 		select {
 		case <-p.closed:
 		case <-p.quit:
-			res.err = errors.New("the run ended before its window closed")
+			res.err = stageError{"window", errors.New("the run ended before its window closed")}
 			return
 		}
 		res.last, res.err = take()
+		res.err = atStage("snap last", res.err)
 	}()
 	return p
 }
@@ -295,7 +300,7 @@ func (p *probe) wait() probeResult {
 
 func seconds(d time.Duration) *float64 { return opt(d.Seconds()) }
 
-func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
+func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat) (perfRow, error) {
 	seed := lab.Derive(p.seed, uint64(r))
 	row := perfRow{Part: c.part, Repeat: r, BaseSeed: p.seed, Seed: seed, Suite: c.suite.String(), KeyMemLevel: c.keymem,
 		Rev: p.rev, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(), NumCPU: runtime.NumCPU(),
@@ -306,7 +311,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
 	if c.keymem != "heap" {
 		pol, err := perf.KeyMemPolicy(c.keymem)
 		if err != nil {
-			return row, err
+			return row, stageError{"keymem", err}
 		}
 		keymem, row.KeyMemPolicy = &pol, pol.String()
 	}
@@ -326,13 +331,13 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
 		scope = slices.Concat(p.topo.Node, p.topo.Siblings, p.topo.Load)
 		restore, err := pinParent(p.topo.Load)
 		if err != nil {
-			return row, err
+			return row, stageError{"pin", err}
 		}
 		defer restore(p.allowed)
 		row.GOMAXPROCS = runtime.GOMAXPROCS(0)
 		ch, err := perf.Spawn(context.Background(), perf.ChildConfig{Suite: c.suite, KeyMem: c.keymem, CPUs: nodeCPUs})
 		if err != nil {
-			return row, err
+			return row, stageError{"spawn", err}
 		}
 		child = ch
 		defer child.Kill()
@@ -350,13 +355,13 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
 	res := pr.wait()
 	row.LoadAfter = loadavg()
 	if err != nil {
-		return row, err
+		return row, stageError{"execute", err}
 	}
 	if res.err != nil {
 		return row, res.err
 	}
 	if len(run.Latency) == 0 {
-		return row, errors.New("no echo came back")
+		return row, stageError{"check", errors.New("no echo came back")}
 	}
 	row.Messages, row.Unanswered, row.BrokenFlows = run.Sent, run.Unanswered, run.BrokenFlows
 	row.RelayDroppedCells, row.RelayBrokenCircuits = run.RelayDropped, run.RelayBroken
@@ -418,7 +423,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
 		row.Inflight = intp(p.inflight)
 		final, err := child.Close()
 		if err != nil {
-			return row, fmt.Errorf("%w; child stderr: %s", err, child.Stderr())
+			return row, stageError{"close", fmt.Errorf("%w; child stderr: %s", err, child.Stderr())}
 		}
 		k := final.Counters
 		row.RelayDroppedCells, row.RelayBrokenCircuits = k.Dropped, k.Broken

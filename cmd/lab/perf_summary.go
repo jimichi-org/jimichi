@@ -40,6 +40,24 @@ type perfSummary struct {
 	Increments  []perfIncrement  `json:"increments"`
 	Scaling     []perfScaling    `json:"scaling"`
 	KeyMem      []perfKeyMem     `json:"keymem"`
+	Failure     *perfFailure     `json:"failure"`
+}
+
+// where an invocation stopped; stall_lost_ms is the heartbeat's lost time from
+// the start of the failed run to the failure
+type perfFailure struct {
+	Stage       string   `json:"stage"`
+	Repeat      int      `json:"repeat"`
+	OrderIndex  int      `json:"order_index"`
+	Warmup      bool     `json:"warmup"`
+	Part        string   `json:"part"`
+	Suite       string   `json:"suite"`
+	KeyMem      string   `json:"keymem"`
+	Step        string   `json:"step"`
+	StartedAt   string   `json:"started_at"`
+	FailedAt    string   `json:"failed_at"`
+	StallLostMs *float64 `json:"stall_lost_ms"`
+	Error       string   `json:"error"`
 }
 
 type perfPlanOut struct {
@@ -625,15 +643,16 @@ func printPerf(w io.Writer, s perfSummary) {
 	fmt.Fprintf(w, "\nperf: %s on %s, %d logical cpus, complete %v\n", s.Environment.GOOS, s.Environment.CPUModel, s.Environment.NumCPU, s.Complete)
 	fmt.Fprintf(w, "%-8s %-7s %-7s %-12s %4s %5s  %s\n", "part", "suite", "keymem", "step", "runs", "clean", "median of the first metric [0.95]")
 	for _, l := range s.Lines {
-		step := ""
-		switch {
-		case l.Part == "latency":
-			step = fmt.Sprintf("hops=%d", *l.Hops)
-		case l.Part == "chain":
-			step = fmt.Sprintf("flows=%d", *l.Flows)
+		c := perfCell{part: l.Part}
+		switch l.Part {
+		case "latency":
+			c.hops = *l.Hops
+		case "chain":
+			c.flows = *l.Flows
 		default:
-			step = fmt.Sprintf("n=%d k=%d", *l.Cores, *l.PerCore)
+			c.cores, c.circuits = *l.Cores, *l.PerCore
 		}
+		step := c.stepLabel()
 		m := perfLineMetrics[l.Part][0]
 		ci := l.Metrics[m]
 		fmt.Fprintf(w, "%-8s %-7s %-7s %-12s %4d %5d  %s %s [%s, %s]\n", l.Part, l.Suite, l.KeyMem, step, l.Runs, l.CleanRuns, m,

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/lab/perf"
@@ -467,4 +469,83 @@ func TestPerfLatencyFromTheCommandLine(t *testing.T) {
 func jsonNumber(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// the third run, order 1 of repeat 0 after the warmup and order 0, fails in
+// its last snapshot: the abort names that run, the report keeps the two rows
+// before it and the summary carries the failure
+func TestPerfAbortNamesTheRun(t *testing.T) {
+	plan := testPlan([]string{"latency", "chain"}, []string{"heap"}, []int{1, 2}, nil, nil, 2)
+	plan.out, plan.repeats = t.TempDir(), 2
+	cells := plan.cells()
+	want := cells[perfOrder(plan.seed, 0, len(cells))[1]]
+	calls := 0
+	fake := func(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat) (perfRow, error) {
+		calls++
+		if calls == 3 {
+			return perfRow{}, stageError{"snap last", errors.New("perf: no answer from the child in 10s")}
+		}
+		return synthRow(rowSpec{part: c.part, suite: c.suite.String(), keymem: c.keymem, repeat: r, a: c.hops + c.flows, value: 1}), nil
+	}
+	var out, errOut bytes.Buffer
+	before := time.Now()
+	code := runPerf(plan, perfEnv{}, nil, &out, &errOut, fake)
+	after := time.Now()
+	if code != 1 || calls != 3 {
+		t.Fatalf("exit %d after %d runs, want 1 after 3", code, calls)
+	}
+	prefix := "perf: abort repeat 0 order 1 " + want.part + " " + want.suite.String() + " heap " + want.stepLabel() + " at "
+	if !strings.Contains(errOut.String(), prefix) || !strings.Contains(errOut.String(), ": snap last: perf: no answer") {
+		t.Fatalf("stderr %q, want %q and the stage", errOut.String(), prefix)
+	}
+	var rows []map[string]any
+	readReport(t, plan.out, "perf-", &rows)
+	if len(rows) != 2 {
+		t.Fatalf("%d rows, want the warmup and order 0", len(rows))
+	}
+	for _, r := range rows {
+		s, e := parseStamp(t, r["started_at"]), parseStamp(t, r["ended_at"])
+		if e.Before(s) || s.Before(before.Add(-time.Second)) || r["elapsed_s"].(float64) < 0 {
+			t.Fatalf("row stamps %v .. %v", s, e)
+		}
+	}
+	var sum struct {
+		Complete bool         `json:"complete"`
+		Failure  *perfFailure `json:"failure"`
+	}
+	readReport(t, plan.out, "summary-perf-", &sum)
+	f := sum.Failure
+	if sum.Complete || f == nil || f.Stage != "snap last" || f.Repeat != 0 || f.OrderIndex != 1 || f.Warmup ||
+		f.Part != want.part || f.Step != want.stepLabel() || f.StallLostMs != nil || !strings.HasPrefix(f.Error, "perf: no answer") {
+		t.Fatalf("summary complete %v, failure %+v", sum.Complete, f)
+	}
+	// RFC 3339 drops the monotonic reading, so the bounds are taken in wall time
+	if s := parseStamp(t, f.StartedAt); s.Before(before) || s.After(after) || parseStamp(t, f.FailedAt).Before(s) {
+		t.Fatalf("failure started %v, failed %v, outside the call [%v, %v]", f.StartedAt, f.FailedAt, before, after)
+	}
+}
+
+func readReport(t *testing.T, dir, prefix string, v any) {
+	t.Helper()
+	files, _ := filepath.Glob(filepath.Join(dir, prefix+"*.json"))
+	if len(files) != 1 {
+		t.Fatalf("reports %s* %v, want one", prefix, files)
+	}
+	b, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func parseStamp(t *testing.T, v any) time.Time {
+	t.Helper()
+	s, _ := v.(string)
+	at, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		t.Fatalf("stamp %v: %v", v, err)
+	}
+	return at
 }
