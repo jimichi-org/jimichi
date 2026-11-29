@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -35,6 +36,7 @@ type perfFlags struct {
 	warmup, duration, send                 time.Duration
 	flows                                  int
 	plateau, margin, maxForeign            float64
+	maxStall, maxStallLatency              time.Duration
 	claims, repeats                        int
 	seed                                   int64
 	rev, out                               string
@@ -54,14 +56,17 @@ type perfPlan struct {
 	plateau  float64
 	margin   float64
 	foreign  float64
-	m        int
-	claims   int
-	repeats  int
-	seed     int64
-	rev, out string
-	topo     perf.Topo
-	allowed  []int
-	flags    map[string]string
+	// a run whose heartbeat lost more, or whose probe timers fired later, is
+	// stalled; the latency part has its own limit
+	maxStall, maxStallLatency time.Duration
+	m                         int
+	claims                    int
+	repeats                   int
+	seed                      int64
+	rev, out                  string
+	topo                      perf.Topo
+	allowed                   []int
+	flags                     map[string]string
 }
 
 // one configuration of the set; step is its place on the ladder of its part
@@ -199,6 +204,10 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		return fail("-perf-margin %v outside (0, 1)", f.margin)
 	case !(f.maxForeign >= 0):
 		return fail("-perf-max-foreign %v below 0", f.maxForeign)
+	case f.maxStall <= 0 || f.maxStall >= f.duration-f.warmup:
+		return fail("-perf-max-stall %v: above 0 and below the window", f.maxStall)
+	case f.maxStallLatency <= 0 || f.maxStallLatency >= f.duration:
+		return fail("-perf-max-stall-latency %v: above 0 and below the window", f.maxStallLatency)
 	case f.flows < 1 || f.flows > 64:
 		return fail("-flows %d outside 1..64", f.flows)
 	case f.send <= 0:
@@ -209,6 +218,7 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		return fail("-rev %q: the 40 hex digits of the revision", f.rev)
 	}
 	p.duration, p.send, p.flows = f.duration, f.send, f.flows
+	p.maxStall, p.maxStallLatency = f.maxStall, f.maxStallLatency
 	p.m = perfClaims(p.parts, p.cores)
 	p.claims = p.m
 	if f.explicit["claims"] {
@@ -238,7 +248,7 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		"parts": strings.Join(p.parts, ","), "keymem": strings.Join(p.levels, ","), "cores": f.cores, "circuits": f.circuits,
 		"flows_ladder": f.ladder, "inflight": strconv.Itoa(f.inflight), "warmup": f.warmup.String(), "duration": f.duration.String(),
 		"flows": strconv.Itoa(f.flows), "send": f.send.String(), "repeats": strconv.Itoa(f.repeats), "seed": strconv.FormatInt(f.seed, 10),
-		"claims": strconv.Itoa(p.claims),
+		"claims": strconv.Itoa(p.claims), "max_stall": f.maxStall.String(), "max_stall_latency": f.maxStallLatency.String(),
 	}
 	return p, 0
 }
@@ -301,6 +311,14 @@ func (p perfPlan) cells() []perfCell {
 	return out
 }
 
+// the latency part opens its window at once
+func (p perfPlan) warmupOf(part string) time.Duration {
+	if part == "latency" {
+		return 0
+	}
+	return p.warmup
+}
+
 // the step of a cell as printPerf and an abort name it
 func (c perfCell) stepLabel() string {
 	switch c.part {
@@ -337,7 +355,27 @@ func perfCommand(f perfFlags, stdout, stderr io.Writer) int {
 	estimate := time.Duration(runs) * (time.Second + plan.duration + time.Second)
 	fmt.Fprintf(stdout, "perf: parts %s, keymem %s, %d cells x %d repeats + 1 warmup = %d runs, m %d, about %v\n",
 		strings.Join(plan.parts, ","), strings.Join(plan.levels, ","), len(cells), plan.repeats, runs, plan.claims, estimate.Round(time.Minute))
-	return runPerf(plan, perfEnvironment(plan), nil, stdout, stderr, runPerfCell)
+	env := perfEnvironment(plan)
+	cpu := -1
+	if allowed := perf.Allowed(); runtime.GOOS == "linux" && len(allowed) > 0 {
+		cpu = allowed[0]
+	}
+	hb, err := perf.StartHeartbeat(context.Background(), cpu)
+	if err != nil {
+		now := stamp(time.Now())
+		fmt.Fprintf(stderr, "perf: abort before the warmup: heartbeat: %v\n", err)
+		return finishPerf(plan, env, time.Now().UTC().Format("20060102-150405"), []perfRow{},
+			&perfFailure{Stage: "heartbeat", OrderIndex: -1, StartedAt: now, FailedAt: now, Error: err.Error()}, stdout, stderr)
+	}
+	env.Heartbeat = &perfHeartbeat{Pinned: hb.Ready().Pinned, PeriodMs: float64(perf.StallPeriod) / float64(time.Millisecond)}
+	if cpu >= 0 {
+		env.Heartbeat.CPU = &cpu
+	}
+	code = runPerf(plan, env, hb, stdout, stderr, runPerfCell)
+	if err := hb.Close(); err != nil {
+		fmt.Fprintf(stderr, "perf: heartbeat: %v\n", err)
+	}
+	return code
 }
 
 // one run of a cell; hb may be nil

@@ -55,6 +55,11 @@ func TestPerfRefusals(t *testing.T) {
 		{"plateau", perfArgs("-perf-plateau", "0"), "-perf-plateau"},
 		{"margin", perfArgs("-perf-margin", "1"), "-perf-margin"},
 		{"foreign", perfArgs("-perf-max-foreign", "-1"), "-perf-max-foreign"},
+		{"stall 0", perfArgs("-perf-max-stall", "0"), "-perf-max-stall 0s: above 0 and below the window"},
+		{"stall negative", perfArgs("-perf-max-stall", "-1ms"), "-perf-max-stall -1ms"},
+		{"stall the window", perfArgs("-perf-max-stall", "8s"), "-perf-max-stall 8s"},
+		{"latency stall 0", perfArgs("-perf-max-stall-latency", "0"), "-perf-max-stall-latency 0s"},
+		{"latency stall the window", perfArgs("-perf-max-stall-latency", "10s"), "-perf-max-stall-latency 10s"},
 		{"repeats", perfArgs("-repeats", "0"), "-repeats"},
 		{"repeats over", perfArgs("-repeats", "1001"), "-repeats"},
 		{"flows", perfArgs("-flows", "65"), "-flows"},
@@ -124,10 +129,11 @@ type rowSpec struct {
 	bound               string
 	foreign             *float64
 	noisy, warmup       bool
+	stalled             bool
 }
 
 func synthRow(s rowSpec) perfRow {
-	r := perfRow{Part: s.part, Suite: s.suite, KeyMemLevel: s.keymem, Repeat: s.repeat, ForeignCores: s.foreign, Noisy: s.noisy, Warmup: s.warmup}
+	r := perfRow{Part: s.part, Suite: s.suite, KeyMemLevel: s.keymem, Repeat: s.repeat, ForeignCores: s.foreign, Noisy: s.noisy, Warmup: s.warmup, Stalled: s.stalled}
 	v := opt(s.value)
 	switch s.part {
 	case "latency":
@@ -360,6 +366,27 @@ func TestPerfSummaryKnownAnswer(t *testing.T) {
 		t.Fatal("no scaling at 4 cores")
 	})
 
+	t.Run("stalled", func(t *testing.T) {
+		// clean {100, 200}, noisy 1000, stalled 5000: 2 clean runs, median 150;
+		// with the stalled run the clean median of 3 would be 200
+		var rows []perfRow
+		for r, v := range []float64{100, 200} {
+			rows = append(rows, synthRow(rowSpec{part: "chain", suite: c, keymem: "heap", repeat: r, a: 1, value: v}))
+		}
+		rows = append(rows, synthRow(rowSpec{part: "chain", suite: c, keymem: "heap", repeat: 2, a: 1, value: 1000, noisy: true}),
+			synthRow(rowSpec{part: "chain", suite: c, keymem: "heap", repeat: 3, a: 1, value: 5000, stalled: true}))
+		s := summarisePerf(rows, testPlan([]string{"chain"}, []string{"heap"}, []int{1, 2}, nil, nil, 2))
+		for _, l := range s.Lines {
+			if l.Part == "chain" && l.Suite == c && *l.Flows == 1 {
+				if l.Runs != 4 || l.StalledRuns != 1 || l.NoisyRuns != 1 || l.CleanRuns != 2 || !near(*l.Metrics["throughput_msgs_per_s"].Median, 150) {
+					t.Fatalf("line %+v", l)
+				}
+				return
+			}
+		}
+		t.Fatal("no line at flows 1")
+	})
+
 	t.Run("foreign trend and noise", func(t *testing.T) {
 		// step 1 {0.05, 0.07, 0.06}, step K {0.30, 0.10, 0.12}: 0.12 - 0.06 =
 		// 0.06, the noisy 0.30 included; it stays out of the medians
@@ -439,6 +466,21 @@ func TestPerfLatencyFromTheCommandLine(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, r := range rows {
+		s, e, ws := parseStamp(t, r["started_at"]), parseStamp(t, r["ended_at"]), parseStamp(t, r["window_started_at"])
+		if e.Before(s) || ws.Before(s) || ws.After(e) {
+			t.Fatalf("row stamps %v, %v, window %v", s, e, ws)
+		}
+		// half of the limit of the part: 25 ms for latency, 100 ms for chain
+		half := 12.5
+		if r["part"] == "chain" {
+			half = 50
+		}
+		if r["stall_lost_ms"] == nil || r["probe_late_ms"] == nil || r["probe_late_ms"].(float64) >= half {
+			t.Fatalf("%v: stall_lost_ms %v, probe_late_ms %v, want both and the probe under %v ms", r["part"], r["stall_lost_ms"], r["probe_late_ms"], half)
+		}
+		if runtime.GOOS != "linux" && (r["foreign_cores"] != nil || r["stall_pinned"] != false) {
+			t.Fatalf("off linux foreign_cores %v, stall_pinned %v: want null and false", r["foreign_cores"], r["stall_pinned"])
+		}
 		if r["warmup"] == true {
 			continue
 		}

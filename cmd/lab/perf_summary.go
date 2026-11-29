@@ -6,9 +6,11 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/metrics"
+	"github.com/jimichi-org/jimichi/lab/perf"
 )
 
 // medians and intervals rest on clean runs only; the order interval of the
@@ -68,6 +70,10 @@ type perfPlanOut struct {
 	PlateauTol     float64           `json:"plateau_tol"`
 	BoundThreshold float64           `json:"bound_threshold"`
 	MaxForeign     float64           `json:"max_foreign"`
+	MaxStallMs     float64           `json:"max_stall_ms"`
+	MaxStallLatMs  float64           `json:"max_stall_latency_ms"`
+	StallPeriodMs  float64           `json:"stall_period_ms"`
+	StallFloorMs   float64           `json:"stall_floor_ms"`
 }
 
 type perfLine struct {
@@ -84,6 +90,7 @@ type perfLine struct {
 	NoisyRuns    int               `json:"noisy_runs"`
 	Unchecked    int               `json:"noise_unchecked_runs"`
 	UnpinnedRuns int               `json:"unpinned_runs"`
+	StalledRuns  int               `json:"stalled_runs"`
 	WarmupRuns   int               `json:"warmup_runs"`
 	CleanRuns    int               `json:"clean_runs"`
 	Metrics      map[string]perfCI `json:"metrics"`
@@ -322,7 +329,8 @@ func optMedian(v []float64) *float64 {
 func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 	s := perfSummary{
 		Plan: perfPlanOut{Flags: p.flags, OrderStream: lab.StreamPerfOrder, ClaimsM: p.claims, Margin: p.margin,
-			PlateauTol: p.plateau, BoundThreshold: perfBoundThreshold, MaxForeign: p.foreign},
+			PlateauTol: p.plateau, BoundThreshold: perfBoundThreshold, MaxForeign: p.foreign,
+			MaxStallMs: msOf(p.maxStall), MaxStallLatMs: msOf(p.maxStallLatency), StallPeriodMs: msOf(perf.StallPeriod), StallFloorMs: msOf(perf.StallFloor)},
 		Lines: []perfLine{}, Saturation: []perfSaturation{}, Suites: []perfSuiteCmp{}, Cost: []perfCost{},
 		Increments: []perfIncrement{}, Scaling: []perfScaling{}, KeyMem: []perfKeyMem{},
 	}
@@ -359,6 +367,9 @@ func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 			if r.unpinned() {
 				line.UnpinnedRuns++
 			}
+			if r.Stalled {
+				line.StalledRuns++
+			}
 			if r.clean() {
 				line.CleanRuns++
 			}
@@ -388,7 +399,7 @@ func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 		pick := func(c perfCell) []float64 {
 			var v []float64
 			for _, r := range c.rows(rows) {
-				if !r.Warmup && !r.broken() && !r.limited() && !r.unpinned() {
+				if !r.Warmup && !r.broken() && !r.limited() && !r.unpinned() && !r.Stalled {
 					if x := val(r.ForeignCores); !math.IsNaN(x) {
 						v = append(v, x)
 					}
@@ -632,6 +643,8 @@ func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 	return s
 }
 
+func msOf(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+
 func show(p *float64, format string) string {
 	if p == nil {
 		return "-"
@@ -641,6 +654,11 @@ func show(p *float64, format string) string {
 
 func printPerf(w io.Writer, s perfSummary) {
 	fmt.Fprintf(w, "\nperf: %s on %s, %d logical cpus, complete %v\n", s.Environment.GOOS, s.Environment.CPUModel, s.Environment.NumCPU, s.Complete)
+	var runs, clean, noisy, stalled, unchecked int
+	for _, l := range s.Lines {
+		runs, clean, noisy, stalled, unchecked = runs+l.Runs, clean+l.CleanRuns, noisy+l.NoisyRuns, stalled+l.StalledRuns, unchecked+l.Unchecked
+	}
+	fmt.Fprintf(w, "runs %d clean %d noisy %d stalled %d unchecked %d\n", runs, clean, noisy, stalled, unchecked)
 	fmt.Fprintf(w, "%-8s %-7s %-7s %-12s %4s %5s  %s\n", "part", "suite", "keymem", "step", "runs", "clean", "median of the first metric [0.95]")
 	for _, l := range s.Lines {
 		c := perfCell{part: l.Part}
