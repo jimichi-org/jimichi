@@ -265,7 +265,7 @@ func TestUpOrdersBuildBeforeCommonDeploymentWithoutPreload(t *testing.T) {
 		t.Log("make unavailable; recipe ordering and common load count checked directly")
 		return
 	}
-	cmd := exec.Command(makeCommand, "--no-print-directory", "-n", "-j", "up")
+	cmd := fixture(t, makeCommand, "--no-print-directory", "-n", "-j", "up")
 	cmd.Dir = ".."
 	output, err := cmd.CombinedOutput()
 	if err != nil {
