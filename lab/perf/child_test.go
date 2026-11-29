@@ -65,14 +65,11 @@ func TestMaybeRunChildRefusesExtraArguments(t *testing.T) {
 	if handled, code := MaybeRunChild([]string{childArg, "x"}); !handled || code != 2 {
 		t.Fatalf("MaybeRunChild with an extra argument = %v, %d, want true, 2", handled, code)
 	}
-	if handled, _ := MaybeRunChild([]string{"-set", "perf"}); handled {
-		t.Fatal("MaybeRunChild took ordinary arguments")
-	}
-}
-
-func TestMaybeRunChildRefusesExtraHeartbeatArguments(t *testing.T) {
 	if handled, code := MaybeRunChild([]string{heartbeatArg, "x"}); !handled || code != 2 {
 		t.Fatalf("MaybeRunChild of the heartbeat with an extra argument = %v, %d, want true, 2", handled, code)
+	}
+	if handled, _ := MaybeRunChild([]string{"-set", "perf"}); handled {
+		t.Fatal("MaybeRunChild took ordinary arguments")
 	}
 }
 

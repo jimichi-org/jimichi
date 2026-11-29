@@ -377,11 +377,9 @@ func takeSnap(child *perf.Child, hb *perf.Heartbeat, sets snapSets) (windowSnap,
 // and at the end of the window, measure how late the parent ran: they do not
 // depend on the send schedule or on the child
 type probe struct {
-	opened        chan time.Time
-	closed, quit  chan struct{}
-	done          chan probeResult
-	warmup, until time.Duration
-	hb            *perf.Heartbeat
+	opened       chan time.Time
+	closed, quit chan struct{}
+	done         chan probeResult
 }
 
 type probeResult struct {
@@ -394,8 +392,7 @@ type probeResult struct {
 }
 
 func startProbe(warmup, until time.Duration, hb *perf.Heartbeat, take func() (windowSnap, error)) *probe {
-	p := &probe{opened: make(chan time.Time, 1), closed: make(chan struct{}, 1), quit: make(chan struct{}), done: make(chan probeResult, 1),
-		warmup: warmup, until: until, hb: hb}
+	p := &probe{opened: make(chan time.Time, 1), closed: make(chan struct{}, 1), quit: make(chan struct{}), done: make(chan probeResult, 1)}
 	go func() {
 		var res probeResult
 		defer func() { p.done <- res }()
