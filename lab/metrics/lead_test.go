@@ -210,6 +210,50 @@ func TestScoreLeadTickOnly(t *testing.T) {
 	}
 }
 
+func TestScoreLeadFloatConstant(t *testing.T) {
+	// a = [0 x20, 1 x5], pa = 5: every class t mod 5 holds five points and only
+	// t = 20 + k is 1, so each class mean is 1/5, a' is -1/5 on t < 20 and 4/5
+	// on the tail. span 5, n = 25: the scored window a'[0:20] is -1/5 twenty
+	// times, constant, so (a,b) and (a,d) are -2. 1/5 is not exact in floating
+	// point: the mean of the window is not exactly -1/5, and raw Pearson of it
+	// is defined (checked below), which the flat test must catch
+	// c = 1 on even t: the class of k holds k, k+5, ..., k+20 with parities
+	// alternating, means 3/5 on even k and 2/5 on odd k, c' is not constant
+	// b = 1 on t mod 7 = 0, d = 1 on t mod 3 = 0: their Lead sums vary, row c defined
+	n := 25
+	a, c, b, d := make([]float64, n), make([]float64, n), make([]float64, n), make([]float64, n)
+	for i := range n {
+		if i >= 20 {
+			a[i] = 1
+		}
+		if i%2 == 0 {
+			c[i] = 1
+		}
+		if i%7 == 0 {
+			b[i] = 1
+		}
+		if i%3 == 0 {
+			d[i] = 1
+		}
+	}
+	head := metrics.Deseason(a, 5)[:20]
+	if math.IsNaN(metrics.Pearson(head, metrics.Lead(metrics.Deseason(b, 5), 5))) {
+		t.Fatal("the head is exactly constant in floating point, the case is not exercised")
+	}
+	scores := metrics.ScoreLead([][]float64{a, c}, [][]float64{b, d}, identity(2), 5, 5, 5)
+	for _, exit := range []int{0, 1} {
+		if v := pairValue(t, scores, 0, exit); v != -2 {
+			t.Errorf("pair (a, %d) = %v, want -2", exit, v)
+		}
+		if v := pairValue(t, scores, 1, exit); v == -2 {
+			t.Errorf("pair (c, %d) undefined", exit)
+		}
+	}
+	if got := metrics.UndefinedPairs(scores); got != 2 {
+		t.Errorf("%d undefined pairs, want 2", got)
+	}
+}
+
 func TestScoreLeadEmptyTrace(t *testing.T) {
 	empty := metrics.Bin(nil, time.Second, 100*time.Millisecond)
 	busy := []float64{0, 1, 0, 2, 0, 1, 1, 0, 3, 0}

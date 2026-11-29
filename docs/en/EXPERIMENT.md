@@ -220,7 +220,8 @@ Feature and correlator (`lab/metrics/lead.go`):
   delay is roughly uniform over the span, and the sum is a matched filter for it; L is shared by a
   level and its control. The sum is one-sided: a frame of A comes before the frame of B.
 - Pair score: Pearson(a'[0:n-L], S); undefined at L >= n, with fewer than two points or a constant
-  series, and then below every defined score; rounded to 1e-9 as in the baseline attack. The rule
+  series (max - min at most 1e-9 (1 + max |x|), since a class mean such as 1/5 is not exact in
+  floating point), and then below every defined score; rounded to 1e-9 as in the baseline attack. The rule
   is one for every pair: if the traces of B are exchangeable with respect to A, the expected AUC is
   1/2 and P(top-1) = 1/K.
 - The correlator knows which entry belongs to A and which to B, and the tick period (on the wire it

@@ -41,7 +41,7 @@ func Lead(b []float64, span int) []float64 {
 }
 
 // a pair scores Pearson(Deseason(a, pa)[0:n-span], Lead(Deseason(b, pb), span));
-// undefined (-2) when span >= n, fewer than two points or a constant series,
+// undefined (-2) when span >= n, fewer than two points or a flat series,
 // rounded to 1e-9 as ScorePairs; span < 0 is 0; span 0 with pa, pb < 1 is ScorePairs
 func ScoreLead(entry, exit [][]float64, truth map[int]int, span, pa, pb int) []Score {
 	span = max(span, 0)
@@ -52,16 +52,30 @@ func ScoreLead(entry, exit [][]float64, truth map[int]int, span, pa, pb int) []S
 	for i, a := range entry {
 		as[i] = Deseason(a, pa)
 	}
+	type lead struct {
+		sum  []float64
+		flat bool
+	}
 	bs := make([][]float64, len(exit))
+	leads := make([]map[int]lead, len(exit))
 	for j, b := range exit {
 		bs[j] = Deseason(b, pb)
+		leads[j] = map[int]lead{}
 	}
 	scores := make([]Score, 0, len(entry)*len(exit))
 	for i, a := range as {
 		for j, b := range bs {
 			v := math.NaN()
 			if n := min(len(a), len(b)); span < n {
-				v = Pearson(a[:n-span], Lead(b[:n], span))
+				l, ok := leads[j][n]
+				if !ok {
+					sum := Lead(b[:n], span)
+					l = lead{sum, flat(sum)}
+					leads[j][n] = l
+				}
+				if x := a[:n-span]; !l.flat && !flat(x) {
+					v = Pearson(x, l.sum)
+				}
 			}
 			if math.IsNaN(v) {
 				v = undefined
@@ -71,6 +85,19 @@ func ScoreLead(entry, exit [][]float64, truth map[int]int, span, pa, pb int) []S
 		}
 	}
 	return scores
+}
+
+// a class mean such as 1/5 is not exact in floating point, so a series that
+// Deseason leaves constant carries deviations near 1e-17 that Pearson would score
+func flat(x []float64) bool {
+	if len(x) < 2 {
+		return true
+	}
+	lo, hi, scale := x[0], x[0], 0.0
+	for _, v := range x {
+		lo, hi, scale = min(lo, v), max(hi, v), max(scale, math.Abs(v))
+	}
+	return hi-lo <= 1e-9*(1+scale)
 }
 
 // sd of the AUC of pos true and neg false pairs with independent continuous
