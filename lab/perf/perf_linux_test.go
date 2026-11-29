@@ -12,6 +12,7 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/lab"
+	"github.com/jimichi-org/jimichi/lab/cputime"
 )
 
 func TestParseListKnownAnswer(t *testing.T) {
@@ -110,17 +111,17 @@ func TestChildIsNotDumpable(t *testing.T) {
 func TestHostTimesMonotone(t *testing.T) {
 	cpus := Allowed()
 	a, ok := HostTimes(cpus)
-	cpuA, okA := ProcessCPU()
+	cpuA, okA := cputime.Process()
 	if !ok || !okA {
-		t.Fatal("HostTimes or ProcessCPU unreadable on linux")
+		t.Fatal("HostTimes or cputime.Process unreadable on linux")
 	}
 	deadline := time.Now().Add(50 * time.Millisecond)
 	for time.Now().Before(deadline) {
 	}
 	b, ok := HostTimes(cpus)
-	cpuB, okB := ProcessCPU()
+	cpuB, okB := cputime.Process()
 	if !ok || !okB {
-		t.Fatal("HostTimes or ProcessCPU unreadable on linux")
+		t.Fatal("HostTimes or cputime.Process unreadable on linux")
 	}
 	d := b.Sub(a)
 	for name, v := range map[string]time.Duration{"user": d.User, "nice": d.Nice, "system": d.System, "irq": d.Irq, "softirq": d.Softirq, "steal": d.Steal, "process": cpuB - cpuA} {
