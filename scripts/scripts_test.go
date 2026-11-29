@@ -5,13 +5,16 @@ package scripts
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // answers the one request the scripts make before they check the number of
@@ -38,27 +41,53 @@ const goStandIn = `#!/usr/bin/env bash
 exit 0
 `
 
+var hostBash = sync.OnceValues(func() (resolved, error) {
+	path, skip, err := resolveBash(runtime.GOOS, exec.LookPath, probeLimit)
+	return resolved{path, skip}, err
+})
+
+type resolved struct{ path, skip string }
+
+// probed once per package, so a bash that hangs costs one limit and not one
+// per test
 func bash(t *testing.T) string {
 	t.Helper()
-	path, err := exec.LookPath("bash")
+	found, err := hostBash()
 	if err != nil {
-		t.Skip("no bash to run the scripts with")
+		t.Fatal(err)
+	}
+	if found.skip != "" {
+		t.Skip(found.skip)
+	}
+	return found.path
+}
+
+func resolveBash(goos string, lookPath func(string) (string, error), limit time.Duration) (path, skip string, err error) {
+	path, err = lookPath("bash")
+	if err != nil {
+		return "", "no bash to run the scripts with", nil
+	}
+	if goos != "windows" {
+		return path, "", nil
 	}
 	// on a Windows host the bash of WSL shares neither the paths nor the
-	// environment of this process
-	if runtime.GOOS == "windows" {
-		kernel, err := exec.Command(path, "-c", "uname -s").Output()
-		if err != nil || !strings.HasPrefix(string(kernel), "MINGW") && !strings.HasPrefix(string(kernel), "MSYS") {
-			t.Skip("the bash found is not Git Bash")
-		}
-		// the bin launcher prepends bundled curl and ps ahead of test stand-ins
-		resolved, err := exec.Command(path, "-c", `cygpath -w "$(command -v bash)"`).Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		path = strings.TrimSpace(string(resolved))
+	// environment of this process, and its launcher may never answer
+	kernel, err := command(limit, path, "-c", "uname -s").Output()
+	if errors.Is(err, errDeadline) {
+		return "", fmt.Sprintf("the bash found at %s did not answer uname within %v, so it is not Git Bash", path, limit), nil
 	}
-	return path
+	if err != nil || !strings.HasPrefix(string(kernel), "MINGW") && !strings.HasPrefix(string(kernel), "MSYS") {
+		return "", "the bash found is not Git Bash", nil
+	}
+	// the bin launcher prepends bundled curl and ps ahead of test stand-ins
+	out, err := command(limit, path, "-c", `cygpath -w "$(command -v bash)"`).Output()
+	if errors.Is(err, errDeadline) {
+		return "", fmt.Sprintf("the Git Bash found at %s did not answer cygpath within %v", path, limit), nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("cygpath in %s: %w", path, err)
+	}
+	return strings.TrimSpace(string(out)), "", nil
 }
 
 func script(t *testing.T, name string) string {
@@ -87,7 +116,7 @@ func runEnv(t *testing.T, relays int, env []string, args ...string) (status int,
 		}
 	}
 	log := filepath.Join(bin, "calls")
-	cmd := exec.Command(shell, args...)
+	cmd := fixture(t, shell, args...)
 	cmd.Dir = work
 	cmd.Env = append(os.Environ(),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -138,7 +167,7 @@ wait_forward "$$" "$log" 19101 19102 || exit $?
 [ "$polls" -eq 1 ]
 `
 	log := filepath.ToSlash(filepath.Join(t.TempDir(), "forward.log"))
-	cmd := exec.Command(bash(t), "-c", check, "bash", script(t, "lib.sh"), log)
+	cmd := fixture(t, bash(t), "-c", check, "bash", script(t, "lib.sh"), log)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil || stderr.Len() != 0 {

@@ -95,7 +95,7 @@ relay_list=$(printf 'relay-%s\n' 1 2 3 4 5)
 		t.Fatal(err)
 	}
 	log := filepath.Join(bin, "calls")
-	cmd := exec.Command(shell, filepath.ToSlash(run), filepath.ToSlash(filepath.Dir(script(t, "checks.sh"))))
+	cmd := fixture(t, shell, filepath.ToSlash(run), filepath.ToSlash(filepath.Dir(script(t, "checks.sh"))))
 	cmd.Dir = work
 	cmd.Env = append(os.Environ(),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),

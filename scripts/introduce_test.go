@@ -131,7 +131,7 @@ func introduce(t *testing.T, env ...string) (status int, stdout, stderr, calls s
 		}
 	}
 	log := filepath.Join(bin, "calls")
-	cmd := exec.Command(shell, script(t, "introduce.sh"))
+	cmd := fixture(t, shell, script(t, "introduce.sh"))
 	cmd.Dir = work
 	cmd.Env = append(os.Environ(),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
