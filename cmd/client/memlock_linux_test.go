@@ -161,15 +161,17 @@ func TestVaultPeerTalksAtTheMemlockMinimum(t *testing.T) {
 		t.Run(s.String(), func(t *testing.T) {
 			for attempt := 1; !vaultAtTheMinimum(t, s); attempt++ {
 				if attempt == 3 {
-					t.Fatal("the second volume never checked its contact as the initiator")
+					t.Fatal("three vaults in a row drew no initiator's side")
 				}
 			}
 		})
 	}
 }
 
-// false when the second volume took the responder's side of its check, which
-// a key of the decoy that starts with 0xff leaves to about 2^-9
+// false when the vault drew no initiator's side: no fresh client landed above
+// its key (u^24 at key position u, 1/25 over u), or the second volume took the
+// responder's side of its check (about 2^-9 with a decoy key starting 0xff);
+// three fresh vaults all miss with about 0.042^3 = 7e-5
 func vaultAtTheMinimum(t *testing.T, s jcrypto.Suite) bool {
 	bed := newPeerBed(t, s)
 	// a restart recovers in about 4 min at the default stale bound
@@ -186,7 +188,11 @@ func vaultAtTheMinimum(t *testing.T, s jcrypto.Suite) bool {
 	adminA := a.locked(t)
 	mustCall(t, http.MethodPut, adminA+"/vault/init", vaultPassword+"\n\n"+decoyPassword+"\n"+decoy.String()+"\n", http.StatusNoContent)
 	cardA := vaultCard(t, adminA)
-	b, textB := peerAbove(t, bed, cardA, env, talk)
+	b, textB, ok := peerAbove(t, bed, cardA, env, talk)
+	if !ok {
+		a.terminate(t)
+		return false
+	}
 	if code, text := httpCall(t, http.MethodPut, adminA+"/contact", textB); code != http.StatusInternalServerError || text != notWritten+"write\n" {
 		t.Fatalf("the first write: %d %q", code, text)
 	}
@@ -206,6 +212,7 @@ func vaultAtTheMinimum(t *testing.T, s jcrypto.Suite) bool {
 	mustCall(t, http.MethodPut, "http://"+b.admin(t)+"/contact", cardA.String(), http.StatusNoContent)
 	if !secondChecksAsInitiator(t, bed.p, path, decoyPassword, decoy) {
 		a.terminate(t)
+		b.terminate(t)
 		return false
 	}
 
@@ -246,8 +253,8 @@ func vaultAtTheMinimum(t *testing.T, s jcrypto.Suite) bool {
 }
 
 // a client b whose key is above the one of own, so that own takes the
-// initiator's side; each try is even odds
-func peerAbove(t *testing.T, bed *peerBed, own e2e.Card, env, args []string) (*peerProc, string) {
+// initiator's side; false when 24 fresh keys all land below own
+func peerAbove(t *testing.T, bed *peerBed, own e2e.Card, env, args []string) (*peerProc, string, bool) {
 	t.Helper()
 	for range 24 {
 		b := bed.start(t, "b", env, args...)
@@ -257,12 +264,11 @@ func peerAbove(t *testing.T, bed *peerBed, own e2e.Card, env, args []string) (*p
 			t.Fatal(err)
 		}
 		if bytes.Compare(own.Static, card.Static) < 0 {
-			return b, text
+			return b, text, true
 		}
 		b.terminate(t)
 	}
-	t.Fatal("no client with a key above the one of the vault")
-	return nil, ""
+	return nil, "", false
 }
 
 // a card whose key starts with 0xff, so that a volume holding it as its
