@@ -27,7 +27,7 @@
 | Keys | session keys are ephemeral, held in mlocked buffers outside the Go heap and zeroed after use; only these buffers are locked against swap; a node writes nothing to disk itself; copies the crypto libraries keep on the heap are not covered ([LIMITATIONS](docs/en/LIMITATIONS.md)) | locking all process memory ([#36](https://github.com/jimichi-org/jimichi/issues/36)) |
 | Cells | every cell is the same size: a message that fits in one cell does not show its length on the wire, a longer one is refused with an error and not sent | fragmentation and size classes ([#68](https://github.com/jimichi-org/jimichi/issues/68)) |
 | Nodes | a CA that exists only for the run certifies every relay; the client takes node keys only from bundles verified against the trust anchor; a relay extends circuits only to the certified nodes of its roster, over authenticated links (with `-auth`, the default); nodes cross-check each other's mirrors and refuse a node whose signed descriptors contradict each other (`-consistency`); two mirrors may still differ for up to 201 s after a rotation reaches them ([LIMITATIONS](docs/en/LIMITATIONS.md)) | authenticating the initiator on links between nodes ([#56](https://github.com/jimichi-org/jimichi/issues/56)), hiding the suite and role in the first handshake flight ([#57](https://github.com/jimichi-org/jimichi/issues/57)) |
-| Conversation | two `-peer` clients through a mailbox on the last relay; offline deniable authentication, shown by forging a conversation with `cmd/lab -set deny`; the mailbox links the two circuits of a pair through their queues ([THREAT_MODEL](docs/en/THREAT_MODEL.md)) | measuring the topology of a conversation ([#47](https://github.com/jimichi-org/jimichi/issues/47)), queues without a lasting identifier and circuits per contact ([#84](https://github.com/jimichi-org/jimichi/issues/84), [#96](https://github.com/jimichi-org/jimichi/issues/96)) |
+| Conversation | two `-peer` clients through a mailbox on the last relay; offline deniable authentication, shown by forging a conversation with `cmd/lab -set deny`; the mailbox links the two circuits of a pair through their queues ([THREAT_MODEL](docs/en/THREAT_MODEL.md)); the observation of the entry links of a conversation is implemented (`cmd/lab -set conversation`) | its series ([#23](https://github.com/jimichi-org/jimichi/issues/23)), queues without a lasting identifier and circuits per contact ([#84](https://github.com/jimichi-org/jimichi/issues/84), [#96](https://github.com/jimichi-org/jimichi/issues/96)) |
 | Client container | `vault`: a file of a constant size with one or two volumes under passwords of their own; `jimichi vault init`, `jimichi vault show`; `cmd/client -peer -vault` takes its identity and contact from a volume and comes back locked after a restart; the file and one password hide a second volume only when its password was generated, and under coercion that volume is a cover story, not immunity ([THREAT_MODEL](docs/en/THREAT_MODEL.md)) | the cost of a guess on GPUs ([#161](https://github.com/jimichi-org/jimichi/issues/161)) |
 
 ## Results
@@ -37,12 +37,12 @@ counts frames per time window for every flow and correlates every entry flow wit
 The window is the observer's choice, so both 10 ms and 100 ms are scored and the figure takes the
 better one for the observer. Chance is AUC 0.5 and top-1 10%.
 
-| Set | What varies | Revision | Flows | Relays | Runs per point | Windows |
-|---|---|---|---|---|---|---|
-| main | `none`, cover on top (`add-*`), a constant rate at the client (`fixed-*`) | 8a7b140 | 10 | 3 | 5 x 30 s | 10 ms, 100 ms |
-| rates | `none`, a constant rate at the client by period (`fixed-*`) | 8a7b140 | 10 | 3 | 5 x 30 s | 10 ms, 100 ms |
-| paced | `none`, relays on their own clocks (`relay-*`), both (`both-*`), the client alone (`fixed-*`) | 8a7b140 | 10 | 3 | 5 x 30 s | 10 ms, 100 ms |
-| paths | the choice of a chain of 3 among 5 nodes, 1 or 2 of them rogue | 2078098 | - | 3 | 100000 draws each | - |
+| Set | What varies | Topology | Revision | Flows | Relays | Runs per point | Windows |
+|---|---|---|---|---|---|---|---|
+| main | `none`, cover on top (`add-*`), a constant rate at the client (`fixed-*`) | echo | 8a7b140 | 10 | 3 | 5 x 30 s | 10 ms, 100 ms |
+| rates | `none`, a constant rate at the client by period (`fixed-*`) | echo | 8a7b140 | 10 | 3 | 5 x 30 s | 10 ms, 100 ms |
+| paced | `none`, relays on their own clocks (`relay-*`), both (`both-*`), the client alone (`fixed-*`) | echo | 8a7b140 | 10 | 3 | 5 x 30 s | 10 ms, 100 ms |
+| paths | the choice of a chain of 3 among 5 nodes, 1 or 2 of them rogue | none, no traffic | 2078098 | - | 3 | 100000 draws each | - |
 
 Suite c25519, base seed 1. The 2026-11-18 series on `8a7b140` records 110 loopback runs,
 with both windows scored on each run. Each client starts at a random phase. Values in the table
@@ -54,6 +54,8 @@ AUCs of 0.953 at 70 ms and 0.960 at 35 ms. The corresponding run ranges in `rate
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/tradeoff-en-dark.png">
   <img alt="Attack AUC against bandwidth between relays and against round-trip latency, for cover on top, a constant rate at the client and relays on their own clocks" src="docs/img/tradeoff-en-light.png">
 </picture>
+
+Topology: echo, 8a7b140.
 
 | Set | Protection | Bandwidth between relays | Median round trip | AUC, 10 ms | AUC, 100 ms | Top-1, 10 ms |
 |---|---|---|---|---|---|---|
@@ -90,7 +92,7 @@ AUCs of 0.953 at 70 ms and 0.960 at 35 ms. The corresponding run ranges in `rate
 ### Bounds of these numbers
 
 - One process on loopback, not the kind testbed below: no network delay, no certificates, onion key rotation or per-address limits, and anonymous links between relays; network emulation is planned ([#46](https://github.com/jimichi-org/jimichi/issues/46)).
-- Echo topology: the last relay echoes every message, so the conversation of two clients through a mailbox is not in these numbers ([#47](https://github.com/jimichi-org/jimichi/issues/47)).
+- Echo topology: the last relay echoes every message, so the conversation of two clients through a mailbox is not in these numbers; the conversation topology is implemented in `cmd/lab -set conversation` ([EXPERIMENT](docs/en/EXPERIMENT.md), block 1), and its series is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
 - 5 runs per point: no difference is claimed as significant; the full series of thirty runs per point is still to come ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
 - The attack is the baseline one: it counts cells only and ranks pairs of flows by Pearson correlation of the counts per window, on the forward direction only and with no time shift; the moments the connections of a circuit open and close match along the chain and are not part of it yet ([#43](https://github.com/jimichi-org/jimichi/issues/43)); a learned correlator remains planned ([#67](https://github.com/jimichi-org/jimichi/issues/67)); a separate timing-mark series is measured ([#116](https://github.com/jimichi-org/jimichi/issues/116), [results](#timing-mark-results)).
 - The observer watches two links and does not model the entry node, which sees the client's cells directly; whether a constant client rate hides from it the moments the client sends is not measured yet: the cell distinguisher is in place ([EXPERIMENT](docs/en/EXPERIMENT.md), block 7) and its series is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
@@ -121,6 +123,8 @@ bash scripts/sweep.sh -set paths -rogue 2
 Historical c25519 series: 40 repeat blocks, 24 conditions per block, 960 completed executions.
 Each client mode, relay period and arm has its own denominator of 40. The primary endpoint is a
 correct declaration with the original circuit still open and its reserved probe echoed before cutoff.
+
+Topology: echo, historical series `f0f1885`.
 
 | Tested relay periods, ms | Correct + responsive, active | Responsive target, active and sham |
 |---|---:|---:|
@@ -156,6 +160,8 @@ historical revision; the passive series and cooperative key-memory series keep t
 
 Exact contiguous 32-byte occurrences per selected client cell key in parsed Object payloads
 (`go-exported-object-payloads-v1`), after an authenticated three-relay echo:
+
+Topology: echo of three relays, `eddddb2`.
 
 | Suite | Policy | active | closed-now | closed-1s |
 |---|---|---:|---:|---:|
@@ -196,6 +202,8 @@ Block 3 uses registered cooperative views on the project's loopback testbed. The
 uses `ee804c8` and the GOST series uses `8a7b140`, with separate binaries and registration
 histories. [Protocol and provenance](docs/en/EXPERIMENT.md#recorded-controlled-node-results).
 
+Topology: registered node views, echo and `-peer` through a mailbox; c25519 `ee804c8`, GOST `8a7b140`.
+
 | Suite | Primary runs, compromise / collude / mailbox | Planned units |
 |---|---|---|
 | c25519 | 321 / 270 / 120 | 10272 / 3150 / 1920 |
@@ -209,6 +217,8 @@ families each retain 13 `null/unsupported` positions. The results apply to the d
 features and workloads. [LIMITATIONS](docs/en/LIMITATIONS.md).
 
 ## Client container results
+
+Topology: none, a container file at rest, `28e5ca4`.
 
 Block 5 checks whether a container file in one state and the password of one volume show a second
 volume. Measured at [`28e5ca4`](https://github.com/jimichi-org/jimichi/commit/28e5ca41c3466d05143164e7527e65823489ee23), one set per suite, seed 1, M = 300 containers of each kind,
@@ -231,6 +241,8 @@ three features; an interval excludes 0.5 only when the observed |AUC - 0.5| exce
 are not ruled out. The claim about the second volume rests on the reasoning in
 [CRYPTO](docs/en/CRYPTO.md), "Container", and covers only generated passwords of at least 80 bits.
 
+Topology: none, opens of a container file in one process, `28e5ca4`.
+
 The cost of a password guess (30 opens per password, one process, CPU only):
 
 | Suite | Stretch | Wrong open, core-s median (p95) | Wall s median (p95) | Guesses per core-second | H = 80, expected 2^79 guesses, one core |
@@ -247,7 +259,7 @@ on GPUs is not measured ([LIMITATIONS](docs/en/LIMITATIONS.md)). Method and cond
 
 | Block | Today | Planned |
 |---|---|---|
-| Metadata | a traffic correlation attack links flows on the entry link to flows on the last link between relays from cell timings and counts alone; AUC and top-1 accuracy ([Results](#results)), and TPR at FPR 0.01 in the reports, against cover traffic rate, a constant client rate and relays sending on their own clocks | node delay levels ([#45](https://github.com/jimichi-org/jimichi/issues/45)), message size classes ([#68](https://github.com/jimichi-org/jimichi/issues/68)), the topology of a conversation, two entries and the mailbox ([#47](https://github.com/jimichi-org/jimichi/issues/47)) |
+| Metadata | a traffic correlation attack links flows on the entry link to flows on the last link between relays from cell timings and counts alone; AUC and top-1 accuracy ([Results](#results)), and TPR at FPR 0.01 in the reports, against cover traffic rate, a constant client rate and relays sending on their own clocks, in the echo topology; the conversation topology, two entry links of one conversation through a mailbox, is implemented in `cmd/lab -set conversation` ([EXPERIMENT](docs/en/EXPERIMENT.md), block 1), its series is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | node delay levels ([#45](https://github.com/jimichi-org/jimichi/issues/45)), message size classes ([#68](https://github.com/jimichi-org/jimichi/issues/68)), the series of the conversation topology ([#23](https://github.com/jimichi-org/jimichi/issues/23)) |
 | Partial compromise | how often a randomly drawn chain meets rogue nodes, computed and sampled with the client's own choice, that of a client without `-peer` (`cmd/lab -set paths`); what one node knows of the route by its position, derived from the protocol; a lab test with real nodes that a node certified by another CA joins no chain; [cooperative views](#controlled-node-observations) from both suites ([#117](https://github.com/jimichi-org/jimichi/issues/117)) | keeping pairs of honest nodes busy and effects on surviving chains ([#125](https://github.com/jimichi-org/jimichi/issues/125)) |
 | Key material | `lab -set keymem`: cooperative exact-byte matching of three client circuit cell keys in exported Go Object payloads, `none` versus `all`, active and after Close; registered series measured ([results](#cooperative-key-memory-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 4) | external memory acquisition, disk/swap searches and other secrets, deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
 | Client container | `lab -set vault`: whether the area the cover password does not open, or the whole file, tells a two-volume container from a one-volume one or from random bytes, with controls, a trace of file states and integrity cases; series measured on both suites ([results](#client-container-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 5) | the cost of a guess on GPUs ([#161](https://github.com/jimichi-org/jimichi/issues/161)), filesystem traces ([#162](https://github.com/jimichi-org/jimichi/issues/162)) |

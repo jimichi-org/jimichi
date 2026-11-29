@@ -28,6 +28,12 @@ const (
 	StreamNodeAnonymous
 	StreamPerfOrder
 	StreamPerfPower
+	// the conversation topology: the order of dials and pairings, the phases,
+	// the gaps of side A and, in cmd/lab, the order of levels in a repeat
+	streamConvOrder
+	streamConvPhases
+	streamConvGaps
+	StreamConvLevels
 )
 
 // Derive mixes the parts into the seed with splitmix64, so neighbouring seeds,

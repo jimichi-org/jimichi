@@ -4,6 +4,9 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/link"
 )
 
 // what a passive observer on one link can see: the moment a cell crossed it.
@@ -77,4 +80,28 @@ func (c *counter) count(n int) {
 		c.pending -= c.frame
 		c.trace.Mark(now)
 	}
+}
+
+// taps one link from the dialling side: out counts what it writes, in what it
+// reads, each after its half of the link handshake
+func newTapper(p jcrypto.CryptoProvider) (func(conn net.Conn, out, in *Trace) net.Conn, error) {
+	frame, err := link.FrameSize(p)
+	if err != nil {
+		return nil, err
+	}
+	handshake, err := link.InitiatorHandshakeSize(p)
+	if err != nil {
+		return nil, err
+	}
+	answer, err := link.ResponderHandshakeSize(p)
+	if err != nil {
+		return nil, err
+	}
+	return func(conn net.Conn, out, in *Trace) net.Conn {
+		return &tappedConn{
+			Conn: conn,
+			out:  &counter{trace: out, skip: handshake, frame: frame},
+			in:   &counter{trace: in, skip: answer, frame: frame},
+		}
+	}, nil
 }

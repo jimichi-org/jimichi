@@ -28,6 +28,8 @@ import (
 // one row per run and observation window; the configuration travels with the
 // numbers so any row can be reproduced from the report alone
 type result struct {
+	// the echo topology: the last relay returns each message
+	Topology    string `json:"topology"`
 	Traffic     string `json:"traffic"`
 	Bin         string `json:"bin"`
 	Repeat      int    `json:"repeat"`
@@ -104,6 +106,8 @@ type result struct {
 	scores     []metrics.Score
 }
 
+const echoTopology = "echo"
+
 type variant struct {
 	label string
 	cfg   lab.Config
@@ -112,11 +116,12 @@ type variant struct {
 // the raw material of the figures: what the observer counted on each link and
 // how every entry flow scored against every exit flow
 type detail struct {
-	Traffic string      `json:"traffic"`
-	Bin     string      `json:"bin"`
-	Entry   [][]float64 `json:"entry"`
-	Exit    [][]float64 `json:"exit"`
-	Scores  [][]float64 `json:"scores"`
+	Topology string      `json:"topology"`
+	Traffic  string      `json:"traffic"`
+	Bin      string      `json:"bin"`
+	Entry    [][]float64 `json:"entry"`
+	Exit     [][]float64 `json:"exit"`
+	Scores   [][]float64 `json:"scores"`
 }
 
 func variantSet(name string) []variant {
@@ -181,7 +186,8 @@ func command(args []string, stdout, stderr io.Writer) int {
 	binList := fs.String("bins", "100ms", "comma-separated observation windows, each scored on the same runs")
 	repeats := fs.Int("repeats", 1, "runs per configuration")
 	out := fs.String("out", "artifacts", "directory for the json report")
-	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of relay and wire")
+	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of relay and wire, conversation: block 1, two entry links of one conversation through a mailbox")
+	peerRate := fs.Duration("peer-rate", 200*time.Millisecond, "conversation set: request period of side A; side B fetches at this or twice it")
 	markReplay := fs.String("mark-replay", "", "mark set: replay a mark-v1 observation JSONL without truth")
 	rev := fs.String("rev", "unknown", "code revision recorded in every row")
 	seed := fs.Int64("seed", 1, "base seed; every repeat derives its own from it")
@@ -238,6 +244,10 @@ func command(args []string, stdout, stderr io.Writer) int {
 		}
 		if strings.HasPrefix(name, "bench-") && *set != "bench" {
 			fmt.Fprintf(stderr, "-%s requires -set bench\n", name)
+			return 2
+		}
+		if name == "peer-rate" && *set != conversationTopology {
+			fmt.Fprintln(stderr, "-peer-rate requires -set conversation")
 			return 2
 		}
 	}
@@ -343,6 +353,14 @@ func command(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "-base %v must lie in (0, 1)\n", *base)
 		return 2
 	}
+	// variantSet hands out main for a name it does not know
+	if *set == conversationTopology {
+		return runConversation(conversationFlags{
+			explicit: explicit, flows: *flows, hops: *hops, repeats: *repeats, claims: *claims,
+			duration: *duration, send: *send, peerRate: *peerRate, bins: *binList,
+			corridor: *corridorS, base: *base, seed: *seed, suite: chosen, rev: *rev, out: *out,
+		}, stdout, stderr)
+	}
 	bins, err := parseBins(*binList)
 	if err != nil {
 		fmt.Fprintf(stderr, "bins: %v\n", err)
@@ -427,6 +445,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 // node limit acted lost something to that limit; they are counted in BrokenRuns
 // and LimitedRuns and left out of every median, range and count below
 type summary struct {
+	Topology   string `json:"topology"`
 	Suite      string `json:"suite"`
 	Traffic    string `json:"traffic"`
 	Bin        string `json:"bin"`
@@ -493,7 +512,7 @@ func summarise(rows []result, base float64) []summary {
 	out := make([]summary, 0, len(order))
 	for _, k := range order {
 		g := groups[k]
-		s := summary{Suite: g[0].Suite, Traffic: k.traffic, Bin: k.bin, Runs: len(g)}
+		s := summary{Topology: g[0].Topology, Suite: g[0].Suite, Traffic: k.traffic, Bin: k.bin, Runs: len(g)}
 		var auc, top, mult, relay, p50, ranks []float64
 		var counts []float64
 		countsDefined := true
@@ -680,6 +699,7 @@ func analyse(run *lab.Run, traffic string, bin time.Duration) (result, detail) {
 	}
 
 	res := result{
+		Topology:    echoTopology,
 		Traffic:     traffic,
 		Bin:         bin.String(),
 		Seed:        cfg.Seed,
@@ -740,7 +760,7 @@ func analyse(run *lab.Run, traffic string, bin time.Duration) (result, detail) {
 		// a circuit can close while the others are still being built
 		res.FlowClosedAfter[i] = max(c.At-run.Origin, 0).Round(time.Millisecond).String()
 	}
-	return res, detail{Traffic: traffic, Bin: bin.String(), Entry: entry, Exit: exit, Scores: matrix}
+	return res, detail{Topology: echoTopology, Traffic: traffic, Bin: bin.String(), Entry: entry, Exit: exit, Scores: matrix}
 }
 
 // the window opens when the flows start sending: circuit setup and the cover
