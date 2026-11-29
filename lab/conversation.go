@@ -73,11 +73,17 @@ const (
 )
 
 // set only by tests: called once after OnWindow(true); current returns the
-// client of side 0 (A) or 1 (B) of conversation c at the moment of the call
-var afterWindow func(current func(side, c int) *client.Client)
+// client of side 0 (A) or 1 (B) of conversation c at the moment of the call,
+// ready tells whether conversation c is ready at that moment
+var afterWindow func(current func(side, c int) *client.Client, ready func(c int) bool)
 
-// set only by tests: called after every F is released and every identity closed
-var afterRelease func(fetch []*secmem.Buffer)
+// set only by tests: called on every path once the F and identities built so
+// far are released and closed
+var afterRelease func(fetch []*secmem.Buffer, ids []*e2e.Identity)
+
+// set only by tests: an error ends the run after client i is built (stage
+// "side") or its conversation started (stage "conversation")
+var failAfter func(stage string, i int) error
 
 func defaultReadyWithin(cv ConversationConfig, hops int, period time.Duration) time.Duration {
 	return min(maxReadyWithin, max(5*time.Second, 10*(cv.ARate+cv.BRate+time.Duration(3*hops)*period)))
@@ -284,6 +290,19 @@ func executeConversation(cfg Config) (*Run, error) {
 				s.f.Release()
 			}
 		}
+		if afterRelease != nil {
+			var fetch []*secmem.Buffer
+			var ids []*e2e.Identity
+			for _, s := range sides {
+				if s != nil && s.f != nil {
+					fetch = append(fetch, s.f)
+				}
+				if s != nil && s.id != nil {
+					ids = append(ids, s.id)
+				}
+			}
+			afterRelease(fetch, ids)
+		}
 	}
 	defer releaseKeys()
 	for i := range sides {
@@ -301,6 +320,11 @@ func executeConversation(cfg Config) (*Run, error) {
 		}
 		if s.id, err = e2e.NewIdentity(provider, mailboxAddr, queue); err != nil {
 			return nil, err
+		}
+		if failAfter != nil {
+			if err := failAfter("side", i); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -369,6 +393,11 @@ func executeConversation(cfg Config) (*Run, error) {
 			return nil, fmt.Errorf("client %d: %w", i, err)
 		}
 		s.conv = conv
+		if failAfter != nil {
+			if err := failAfter("conversation", i); err != nil {
+				return nil, err
+			}
+		}
 	}
 	for _, c := range cr.PairOrder {
 		a, b := sides[c], sides[k+c]
@@ -438,7 +467,7 @@ func executeConversation(cfg Config) (*Run, error) {
 		cfg.OnWindow(true)
 	}
 	if afterWindow != nil {
-		afterWindow(func(side, c int) *client.Client { return sides[side*k+c].client() })
+		afterWindow(func(side, c int) *client.Client { return sides[side*k+c].client() }, ready)
 	}
 	end := start.Add(run.Origin + cfg.Duration)
 
@@ -619,13 +648,6 @@ func executeConversation(cfg Config) (*Run, error) {
 	readers.Wait()
 	cr.RecordsLeft = int(store.Stats().Records)
 	releaseKeys()
-	if afterRelease != nil {
-		fetch := make([]*secmem.Buffer, len(sides))
-		for i, s := range sides {
-			fetch[i] = s.f
-		}
-		afterRelease(fetch)
-	}
 	closeStore()
 
 	load.mu.Lock()

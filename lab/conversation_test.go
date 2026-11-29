@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"errors"
 	"math/rand"
 	"reflect"
 	"slices"
@@ -13,7 +14,9 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/mailbox"
+	"github.com/jimichi-org/jimichi/noise"
 )
 
 // the request period of a test run follows the round trip of one request on
@@ -213,15 +216,12 @@ func TestConversationTapsAndTruth(t *testing.T) {
 			}
 		}
 	}
-	// the leaks of A are not told apart by conversation; each side's leaks of
-	// the run bound the frames of each of its traces from above
+	// sends start after Origin and every leak follows its cause: a leak of A_c
+	// follows a Send of A_c, a leak of B_c a delivery of one, so the sends of
+	// A_c in the window bound the leak frames of both traces of conversation c
 	for side, traces := range [][]*Trace{cr.A, cr.B} {
-		leaks := cr.LeakA
-		if side == 1 {
-			leaks = cr.LeakB
-		}
-		extra := inWindow(leaks, from, to)
 		for c, tr := range traces {
+			extra := inWindow(cr.SendA[c], from, to)
 			n := inWindow(tr.Events(), from, to)
 			if n < ticks-slack || n > ticks+2+extra {
 				t.Errorf("side %d, conversation %d: %d forward frames in the window, want %d to %d", side, c, n, ticks-slack, ticks+2+extra)
@@ -253,10 +253,16 @@ func TestConversationWindowAfterReady(t *testing.T) {
 		calls = append(calls, map[bool]string{true: "open", false: "close"}[open])
 		mu.Unlock()
 	}
-	afterWindow = func(func(int, int) *client.Client) {
+	var notReady []int
+	afterWindow = func(_ func(int, int) *client.Client, ready func(int) bool) {
 		mu.Lock()
 		calls = append(calls, "after")
 		mu.Unlock()
+		for c := range 2 {
+			if !ready(c) {
+				notReady = append(notReady, c)
+			}
+		}
 	}
 	defer func() { afterWindow = nil }()
 	run := runConversation(t, cfg)
@@ -273,6 +279,9 @@ func TestConversationWindowAfterReady(t *testing.T) {
 	}
 	if !slices.Equal(calls, []string{"open", "after", "close"}) {
 		t.Errorf("calls %v", calls)
+	}
+	if len(notReady) > 0 {
+		t.Errorf("conversations %v not ready when the window opened", notReady)
 	}
 }
 
@@ -297,7 +306,7 @@ func TestConversationRebuildKeepsTrace(t *testing.T) {
 	const duration = 4 * time.Second
 	r := probeRate(t, jcrypto.SuiteC25519)
 	var closer sync.WaitGroup
-	afterWindow = func(current func(side, c int) *client.Client) {
+	afterWindow = func(current func(side, c int) *client.Client, _ func(int) bool) {
 		closer.Add(1)
 		go func() {
 			defer closer.Done()
@@ -330,16 +339,70 @@ func TestConversationReleases(t *testing.T) {
 		t.Skip("runs two conversations over a live chain")
 	}
 	r := probeRate(t, jcrypto.SuiteC25519)
-	var seen []*secmem.Buffer
-	afterRelease = func(fetch []*secmem.Buffer) { seen = fetch }
+	var calls, fetch, ids int
+	afterRelease = func(f []*secmem.Buffer, id []*e2e.Identity) {
+		calls++
+		fetch, ids = len(f), len(id)
+		assertReleased(t, f, id)
+	}
 	defer func() { afterRelease = nil }()
 	runConversation(t, conversationConfig(r, 2, 500*time.Millisecond, ConversationConfig{}))
-	if len(seen) != 4 {
-		t.Fatalf("%d fetch capabilities, want 4", len(seen))
+	if calls != 1 || fetch != 4 || ids != 4 {
+		t.Fatalf("%d release calls with %d F and %d identities, want one with 4 each", calls, fetch, ids)
 	}
-	for i, f := range seen {
+}
+
+// an error after some clients are built still releases every F and closes
+// every identity built so far
+func TestConversationReleasesOnError(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a live chain")
+	}
+	r := probeRate(t, jcrypto.SuiteC25519)
+	failed := errors.New("injected")
+	for _, c := range []struct {
+		stage string
+		at    int
+		built int
+	}{
+		// sides are built in index order, side 1 is the second of four
+		{"side", 1, 2},
+		// every side is built before the first dial
+		{"conversation", 0, 4},
+	} {
+		var calls, fetch, ids int
+		afterRelease = func(f []*secmem.Buffer, id []*e2e.Identity) {
+			calls++
+			fetch, ids = len(f), len(id)
+			assertReleased(t, f, id)
+		}
+		failAfter = func(stage string, i int) error {
+			if stage == c.stage && i == c.at {
+				return failed
+			}
+			return nil
+		}
+		_, err := Execute(conversationConfig(r, 2, 500*time.Millisecond, ConversationConfig{}))
+		afterRelease, failAfter = nil, nil
+		if !errors.Is(err, failed) {
+			t.Fatalf("%s %d: %v, want the injected error", c.stage, c.at, err)
+		}
+		if calls != 1 || fetch != c.built || ids != c.built {
+			t.Errorf("%s %d: %d release calls with %d F and %d identities, want one with %d each", c.stage, c.at, calls, fetch, ids, c.built)
+		}
+	}
+}
+
+func assertReleased(t *testing.T, fetch []*secmem.Buffer, ids []*e2e.Identity) {
+	t.Helper()
+	for i, f := range fetch {
 		if f.Bytes() != nil {
-			t.Errorf("F of client %d still readable", i)
+			t.Errorf("F %d still readable", i)
+		}
+	}
+	for i, id := range ids {
+		if _, err := id.Static().Agree(nil, jcrypto.Context{}); !errors.Is(err, noise.ErrClosed) {
+			t.Errorf("identity %d still agrees: %v", i, err)
 		}
 	}
 }
