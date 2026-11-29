@@ -35,7 +35,7 @@ series is recorded: the variants A2 and A1 do not distinguish, the controls pass
 
 | Code | Adversary | What it sees and can do |
 |---|---|---|
-| A1 | Passive on both sides | timestamps and packet sizes on the client-to-entry and exit-to-recipient links. A recipient client exists (the -peer client through a mailbox, ARCHITECTURE), but block 1 still measures the echo topology: the lab observer takes the link into the last node as the far side, and the last node echoes the message back. Measuring the topology of a conversation, two entries and the mailbox, is planned ([#47](https://github.com/jimichi-org/jimichi/issues/47)) |
+| A1 | Passive on both sides | timestamps and packet sizes on the client-to-entry and exit-to-recipient links. The observation point is measured in two topologies (block 1): in the echo topology the lab observer takes the link into the last node as the far side, and the last node echoes the message back; in the conversation topology the observer sees the entry links of both sides of a conversation through a mailbox |
 | A2 | Passive on one side | the same, but only at the entry |
 | A3 | Active network | delays, duplicates and drops cells, embeds a timing watermark in a flow |
 | A4 | Node compromise | full access to some of the nodes, including process memory: one or two of the three nodes of a chain, k of the N nodes a client draws its chains from |
@@ -110,7 +110,9 @@ in block 7. The flow distinguisher is planned.
 |---|---|
 | Bandwidth multiplier | frames on a link within the observation window over messages handed to the clients. Reported separately for the client-entry link and for the observed link between nodes, in each direction. The window opens when the flows start sending, once the setup of every flow has crossed every observed link: circuit setup and anything sent before it are excluded. Clients send only while the window is open. A frame at the moment the window opens counts, a frame at the moment it closes does not. A message handed over just before the window closes can cross a link, or come back, after it closes, so a single run without protection can read one frame per such message below x1 there; such runs are rare, and the median of a series without protection stays at x1 |
 | Goodput | payload bytes per second per client: in the closed loop of block 6 G_mean = Σ_f N_f P / ((D - w) F) and G_min = min_f N_f P / (D - w), P = MaxPayload(h); at a constant client rate the ceiling MaxPayload(h)/Rate by construction of the schedule, a formula, not a measurement |
-| Latency | median, 95th and 99th percentile. The lab harness measures the round trip: from handing a message to the client to the exit's echo coming back, matched to its message by sequence number, not by order |
+| Latency | median, 95th and 99th percentile. In the echo topology the lab harness measures the round trip: from handing a message to the client to the exit's echo coming back, matched to its message by sequence number, not by order |
+| Delivery latency | in the conversation topology by side: from handing a message to the conversation of A to its arrival at B (A->B) and from the answer of B to its arrival at A (B->A), by message number; median, 95th and 99th percentile. It follows from the schedule: about (ARate + BRate)/2 plus loopback |
+| Entry multiplier of a side | in the conversation topology: forward frames on the entries of a side within the window over the messages of that side, for A and for B apiece; about SendEvery/Rate frames per message by construction of the tick |
 | Cost per cell | nanoseconds of CPU and allocations per layer operation by position (client, entry, middle, exit), on both suites |
 | Cost per session | nanoseconds to agree a key, per suite |
 | Setup at a node | nanoseconds of CPU per setup with one and with two live onion keys, per suite |
@@ -157,7 +159,9 @@ data, not that one volume cannot be told from two.
 ### Block 1. Flow linking, adversary A1
 
 Status: partly implemented. The lab runs the baseline attack over the series with cover traffic,
-a constant rate at the client and nodes on their own clocks; the rest of this block is planned.
+a constant rate at the client and nodes on their own clocks in the echo topology; the correlator of
+the two entries of the conversation topology is implemented, its series is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)); the
+rest of this block is planned.
 
 Baseline attack, implemented: Pearson correlation of cell counts per window on the client-entry
 link and on the link into the last node, every entry flow against every exit flow. Stronger
@@ -166,19 +170,150 @@ lengths, autocorrelation), trained on one sample and evaluated on another, split
 deep-learning correlator as the strongest adversary is planned as well
 ([#67](https://github.com/jimichi-org/jimichi/issues/67)).
 
-| Factor | Levels |
-|---|---|
-| Cover traffic | none, 0.5 of payload, 1.0, 2.0 |
-| Client schedule | at once, constant rate where a payload takes the slot of a cover cell |
-| Cell size | constant; a variable size is not implemented: the cell has one size and no switch, so this factor is not measured. Message size classes are planned ([#68](https://github.com/jimichi-org/jimichi/issues/68)) |
-| Node delay | none, sending on the node's own clock; uniform, exponential and batching by k cells are planned ([#45](https://github.com/jimichi-org/jimichi/issues/45), [#82](https://github.com/jimichi-org/jimichi/issues/82)) |
-| Concurrent flows | 2, 5, 10, 20 |
-| Primitive suite | GOST, X25519 |
+| Factor | Levels | Topology |
+|---|---|---|
+| Cover traffic | none, 0.5 of payload, 1.0, 2.0 | echo |
+| Client schedule | at once, constant rate where a payload takes the slot of a cover cell | echo |
+| Cell size | constant; a variable size is not implemented: the cell has one size and no switch, so this factor is not measured. Message size classes are planned ([#68](https://github.com/jimichi-org/jimichi/issues/68)) | both |
+| Node delay | none, sending on the node's own clock; uniform, exponential and batching by k cells are planned ([#45](https://github.com/jimichi-org/jimichi/issues/45), [#82](https://github.com/jimichi-org/jimichi/issues/82)) | echo; relay clocks are off in the conversation |
+| Concurrent flows | 2, 5, 10, 20 | echo; K conversations in the conversation, from the pilot |
+| A record in every request (CoverPuts) | yes, no | conversation |
+| Fetch schedule of the recipient | BRate = ARate, BRate = 2 ARate | conversation |
+| Leak, positive control | no, yes | conversation |
+| Primitive suite | GOST, X25519 | both |
 
 Plan: one factor at a time against the baseline, then a full factorial over the subset where cover
 traffic and delay are expected to interact. The headline result is the curve of bandwidth
 multiplier against attack AUC; confidence intervals across runs are planned with the full series
 ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
+
+#### Conversation topology
+
+Status: implemented, series planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)). The set `cmd/lab -set conversation`, the harness
+`lab.Config.Conversation`. The observer watches the entry links of the two sides of one
+conversation through a mailbox, not the link into the last relay of the echo topology.
+
+| What | How |
+|---|---|
+| Relays | one chain of Hops relays in the harness process: from 2 (or the mailbox would be the entry) to 4 on c25519 and to 3 on GOST (the 427-byte request must fit the cell); the last relay answers as the mailbox; per-source limits are off, relay clocks are off at every level |
+| Clients | K conversations, 2K -peer clients with the real conversation driver, the end-to-end layer and the fetch capability F in secmem; immediate mode, without a constant rate or client cover |
+| Sides | A_c sends messages, B_c answers each one while the window is open; the protocol picks the initiator of the end-to-end layer, not the harness |
+| Taps | only on the entry link of each client, in both directions, the moments of the frames after the link handshake; a rebuilt circuit goes through the same tap, so a client has one trace per direction; links between relays are not observed |
+| Truth | conversation c is the traces A_c and B_c with one index; only the scoring reads it |
+| Start order | the clients connect in a random order, each after a pause U[0, R_i) of its own period, so the tick phase is uniform and independent of the neighbours; the pairs are joined in an order of their own; seeds from streams 25 (orders), 26 (pauses), 27 (gaps of A_c) and 28 (level order in a repeat) |
+| Readiness | both sides of every conversation have the contact pinned, neither is handshaking or stale, and one is confirmed (only the responder ever is). The window opens after every conversation is ready, after the first forward frame of every trace and after a random pause U[0, max(ARate, BRate)). The wait ReadyWithin defaults to min(50 s, max(5 s, 10 (ARate + BRate + 3 Hops RelayPeriod))), an explicit one above 50 s is refused (the end-to-end handshake times out after 60 s); a run that waits in vain goes on and counts as unready |
+| Load | A_c sends a body of the conversation number, the message number and the direction, padded to Payload, with exponential gaps of mean SendEvery (by default 4 max(ARate, BRate)); a body of another conversation is an error of the run. After the window a drain while messages are undelivered, at most 2 (ARate + BRate) + 4 Hops RelayPeriod + 1 s |
+
+Feature and correlator (`lab/metrics/lead.go`):
+
+- Series: a_c and b_c are the counts of forward frames on the entries of A_c and B_c per bin over
+  the observation window, n bins. The feature is "a-forward:b-forward": backward frames do not
+  enter the score.
+- Schedule removal: x'_t = x_t - (mean of x_t' over t' with t' mod p = t mod p), p = ARate/bin for
+  A and BRate/bin for B. A tick without messages gives a series of period p bins, and its term in
+  the covariance depends on the phase difference of the two ticks, alike for true and false pairs;
+  it is larger than the signal of one extra cell, so it is removed before the correlation. With an
+  exact tick and no leak the residual is constant and the pair is undefined: this is "nothing to
+  rank", not a measure of unlinkability.
+- Span: S_t = b'_t + ... + b'_(t+L), L = ceil((ARate + BRate + 3 Hops RelayPeriod + 2 Jitter + 50 ms)
+  / bin). A message of A waits for a tick of A up to ARate and for a fetch of B up to BRate, the
+  delay is roughly uniform over the span, and the sum is a matched filter for it; L is shared by a
+  level and its control. The sum is one-sided: a frame of A comes before the frame of B.
+- Pair score: Pearson(a'[0:n-L], S); undefined at L >= n, with fewer than two points or a constant
+  series, and then below every defined score; rounded to 1e-9 as in the baseline attack. The rule
+  is one for every pair: if the traces of B are exchangeable with respect to A, the expected AUC is
+  1/2 and P(top-1) = 1/K.
+- The correlator knows which entry belongs to A and which to B, and the tick period (on the wire it
+  shows in the gaps between frames): this knowledge favours the observer. The step of the AUC of a
+  run is 1/(2 K K(K-1)).
+
+| Level | ARate | BRate | CoverPuts | Leak | Role |
+|---|---|---|---|---|---|
+| cover | R | R | yes | no | claim: the client setting of the stand (`-cover-puts` by default) |
+| leak-cover | R | R | yes | yes | control for cover |
+| nocover | R | R | no | no | claim: the CoverPuts measure switched off |
+| leak-nocover | R | R | no | yes | control for nocover |
+| nocover-fetch-2x | R | 2R | no | no | claim: the recipient fetches half as often |
+| leak-nocover-fetch-2x | R | 2R | no | yes | control for nocover-fetch-2x |
+
+R is `-peer-rate`, 200 ms by default, as the `-rate` of the stand. Leak control: the harness sends a
+cover cell on the current circuit of A at each send and on the circuit of B at each delivery. The
+system has no send-at-once schedule; the control shows that the harness, the taps, the bins and the
+span see one extra cell per message through the real path, not that the system sends such cells.
+The leak does not combine with relay clocks: a cell on top of the tick would load a relay above one
+cell per period. With CoverPuts the periods of the sides are equal: each puts one record per tick
+of its own and fetches one per tick of its own.
+
+| Flag | Rule |
+|---|---|
+| `-peer-rate` | only with `-set conversation`; at least the MinRate of a conversation |
+| `-flows` | K, 32 by default, at least 2 |
+| `-duration` | 30 s by default, at most 4 min: a record of the mailbox lives 5 min |
+| `-send` | 4R by default, shared by every level for the pairs; below 4R refused (the load rule 2 max(ARate, BRate) at the fetch-2x level) |
+| `-bins` | 10ms,100ms by default; R must be a multiple of the bin, or the tick is not removed; a bin with n - L < n/2 is refused |
+| `-hops`, `-suite` | checks of the configuration before the first run |
+| `-corridor`, `-claims` | s and m of the claim; with `-repeats` above 1 `-claims` must be given, with one repeat it defaults to 3 x the number of bins; m is written in every row |
+| `-base`, `-repeats`, `-seed`, `-rev`, `-out` | as in the other sets of block 1 |
+
+In repeat r every level runs on the seed of repeat r in a random order from stream 28, and the
+position of the level is written in the row. Before the first run comes a memlock preflight: under
+a policy that locks, a page that cannot be locked is an error of the call that wanted it, which may
+come mid-window from the ratchet, and a failed seal leaves the message in the queue without a
+counter. The estimate 2K x 96 KiB for the clients plus Hops x 2K x 6 pages of circuit keys on the
+relays is compared with RLIMIT_MEMLOCK, and a shortage gives code 2. Series run in the lab image
+through `scripts/sweep.sh`, whose container starts with `--ulimit memlock=-1`: echo runs that
+passed under a locking policy never exhausted that limit, so the lifted limit does not change their
+path. The measurement runs in one process on loopback, kind and the deployment are unchanged; the
+pair client-a and client-b stays a check of `make redeploy`.
+
+Reports: `correlation-conversation-*` (a row per run and bin), `summary-conversation-*` (key
+topology, level, bin) and `detail-conversation-*` (repeat 0: the series before and after schedule
+removal, the sums S and the K x K score matrix).
+
+| Row field group | Fields |
+|---|---|
+| configuration | topology, traffic, role (claim or control), bin, span_bins, span, period_bins_a, period_bins_b, repeat, position, seeds, suite, hops, conversations, clients, duration, send_mean_gap, rate_a, rate_b, cover_puts, leak, relay_period, jitter, payload_bytes, claims, rev, host load, memlock_budget |
+| feature | direction, deseasoned |
+| score | auc and its BCa interval over the K groups of A, tpr_at_fpr_0.01, top1_accuracy, pairs, undefined_pairs, ci_degenerate, true_rank, rank_counts, null_auc_sd |
+| readiness | sessions_ready, ready_after, unready_conversations |
+| load | messages_a, messages_b, delivered_a2b, delivered_b2a, undelivered_a2b, undelivered_b2a, leak_a, leak_b, their shares in the window, leak_failed |
+| cost | frames_a, frames_a_back, frames_b, frames_b_back, entry_multiplier_a, entry_multiplier_b, delivery latency A->B and B->A (p50, p95, p99) |
+| noise | tick_lag_p99_a, tick_lag_p99_b: the 99th percentile of the tick lag over the forward frames of the traces of a side; null on leak levels, where a leak cell is not a tick |
+| health | circuits closed and broken by relays and clients, rebuilds, refusals, bad replies, conversation errors, refused and full puts, client queues dropped, stale sessions, the mailbox counters and the records left in it, keys_locked, fetch_locked |
+
+| Run class | Condition |
+|---|---|
+| broken | relays closed a circuit, a client refused a reply or a frame, a rebuild, a refusal, a bad reply, a conversation error, a bad request at the mailbox, the circuit of any client closed, or a leak cell failed |
+| limited | a relay limit acted, a put was refused or found the queue full, a client dropped a message, a record or an incoming message, a session went stale, the mailbox dropped a record by age or eviction, or a message stayed undelivered in either direction after the drain (which also catches a silent seal failure) |
+| unready | readiness did not come within ReadyWithin |
+| degenerate | every pair of the run is undefined |
+| clean | none of the classes above |
+
+The classes are taken from the traces and counters without the truth, so the exclusions do not
+bias the AUC. Tick lag, window_full and mailbox_records_left are descriptive, without a threshold.
+
+Summary by key (topology, level, bin): the number of runs of every class and of clean ones; over
+clean runs the median AUC with the interval of the median at level 0.95, minimum and maximum, the
+medians of top-1 and rank, the rank degree of anonymity at F = K, TPR at FPR 0.01 over all clean
+runs together and the precision at 1/K and at `-base`, null_auc_sd, the medians of the multipliers,
+the delays and the tick lag. The control has a three-valued detects: the lower bound of the median
+AUC at level 1 - 0.05/m undefined: null; above 0.55: true; otherwise false; beside it, descriptively,
+the median, the minimum and the share of clean runs with AUC above 0.55. The claim has a verdict by
+the corridor [0.45, 0.55] with the procedure of block 7 (the bounds of the s- and (1 - s)-quantiles
+at level 1 - 0.05/m) and a reason, the first that matches from the top:
+
+| Condition | verdict_reason |
+|---|---|
+| every run that is not broken, limited or unready is degenerate | constant: nothing to rank, a structural fact and not equivalence |
+| some clean runs have undefined pairs | partly_undefined |
+| a corridor bound of the claim is undefined or the detects of the control is null | few_runs |
+| the detects of the control is false | control_blind: the instrument is blind at this bin, no claim |
+| otherwise | equivalent or not shown by the equivalence rule |
+
+Beside them, descriptively, Wilcoxon by repeat number of leak-x against x at every bin, over pairs
+where both runs are clean, with the rank-biserial correlation and Holm over the nondegenerate
+comparisons; no verdict rests on it. There are no comparisons between topologies: their F, their
+candidates and their flows differ.
 
 ### Block 2. Active adversary A3, timing watermark
 
@@ -298,6 +433,8 @@ All established and were scorable; setup failures, unexecuted and unknown slots 
 Each count below uses 40 executions in that exact client/period/arm, one per repeat block.
 The primary endpoint is correct declaration plus original-circuit responsive survival:
 open at cutoff and the matched reserved probe echoed before cutoff. Send success alone is insufficient.
+
+Topology: echo, historical revision f0f1885.
 
 | Client | Relay period, ms | Correct + responsive, active | Wrong declarations, active | Responsive target, active | Any declaration, sham | Responsive target, sham |
 |---|---:|---:|---:|---:|---:|---:|
@@ -575,6 +712,8 @@ CGO disabled and default JSONv2. The runs used protected local processes on isol
 The shared validation image has SHA-256
 `0fbc5be78038de98e609acbb35823f8153f1778ac3624d4c20bf449f304dde1f`.
 The empirical units and timings belong to the respective binaries and workloads.
+
+Topology: registered node views, echo and -peer through a mailbox; c25519 `ee804c8`, GOST `8a7b140`.
 
 | Suite | Primary set | Runs | Planned units |
 |---|---|---:|---:|
@@ -1402,7 +1541,32 @@ Training, test and null levels:
   observation window opens when the flows start sending, so circuit setup falls outside it; no
   further warm-up is discarded.
 - Series run with the kind cluster stopped and no build on the host: concurrent load disturbs
-  timing and lowers the AUC of individual runs. Tables report the median.
+  timing and lowers the AUC of individual runs. Tables report the median. Series in the lab image
+  run through `scripts/sweep.sh` with `--ulimit memlock=-1`: the conversation set needs memlock
+  for the keys of every client and relay of a run, and echo runs that passed under a locking
+  policy never exhausted the limit. Every table of recorded results names the topology and the
+  revision of its own series.
+- Conversation topology (block 1): the unit of observation is a clean run, the BCa interval within
+  a run over the K groups is descriptive. The corridor bounds the share of runs that distinguish,
+  not the centre, so the claim goes by quantiles of the run AUCs, not by the median. m is set
+  before the series: 3 claims x bins x primitive suites (12 on two suites and two bins); when the
+  suites run as separate invocations, `-claims` is passed explicitly to each. The lower bound of
+  the median exists when 0.5^n <= 0.025/m, that is n >= 6 at m = 1 and n >= 9 at m = 12; the bound
+  of the s-quantile at s = 0.2 exists from n >= 25 (m = 6) and n >= 28 (m = 12). The model of the
+  control without tick noise: the leak of A is rare events with a share bin/SendEvery per bin, each
+  adds +1 to S over the span of the true pair, so r of the true pair is about 1/sqrt(L + 1), of a
+  false one about 0 with a standard deviation about 1/sqrt(n), a separation of about
+  sqrt(n/(L + 1)); tick-lag noise adds variance to both, and the pilot checks the median AUC of the
+  control against this model. A guide to the size: the standard deviation of the AUC of a run with
+  K true and K(K-1) false pairs and independent continuous scores is
+  sqrt((K + K(K-1) + 1)/(12 K K(K-1))) (Hanley and McNeil), about 0.131 at K = 6 and 0.0519 at
+  K = 32; ties and shared traces change the spread either way, so it is no lower bound. At infinite
+  n the s-quantile at s = 0.2 lies in the corridor only if this deviation is at most 0.05/z_0.8,
+  about 0.0594; the spread in effect comes from the pilot. The pilot is not part of the series:
+  `-repeats 9` on every primitive suite and `-claims 12`; the bins, K and n are chosen from the
+  descriptive fields of the control and the spread of the claim AUCs and recorded before the
+  series. Degenerate and unready runs stay out of the medians and claims, and their share is
+  reported.
 - Within a run the AUC carries a 95 percent confidence interval: BCa bootstrap over flows, 10000
   resamples. Across repeats the summary gives the median, the minimum and the maximum; the summary
   of block 7 adds the interval by order statistics at level 0.95 to its medians of the AUC, D, TV
@@ -1627,7 +1791,8 @@ Rules:
 
 | Block | Unit of observation | What is compared | Procedure | Why |
 |---|---|---|---|---|
-| 1, full series ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | clean run | attack AUC at each level of a factor against the baseline configuration of the same set | Wilcoxon by repeat number with the rank-biserial correlation, Holm over the levels of one factor; between sets with different seeds Mann-Whitney with Cliff's delta | repeat r of every level of a set is derived from one seed, so these are pairs |
+| 1, conversation topology, series planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | clean run | the AUC of a claim (cover, nocover, nocover-fetch-2x) at every bin against the corridor [0.45, 0.55]; the AUC of the leak control against 0.55; leak-x against x descriptively; the fetch schedule is compared as a claim at its own level, not by a rejection against a baseline | equivalence by the bounds of the s- and (1 - s)-quantiles at level 1 - 0.05/m; detects of the control by the lower bound of the median at the same level; Wilcoxon by repeat number, rank-biserial correlation, Holm over the nondegenerate ones | there is no baseline without the constant tick, so the contribution of a measure is claimed by equivalence at its level, and a claim stands only with a control that sees the leak at the same bin |
+| 1, full series of the echo topology ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | clean run | attack AUC at each level of a factor against the baseline configuration of the same set | Wilcoxon by repeat number with the rank-biserial correlation, Holm over the levels of one factor; between sets with different seeds Mann-Whitney with Cliff's delta | repeat r of every level of a set is derived from one seed, so these are pairs |
 | 2 | repeat block, all executed attempts retained | correct declaration with responsive survival per executed planned attempt; each positive relay period against zero within each client mode | matched Wilcoxon, fixed ten-comparison Holm family; degenerate p=1, unavailable null; only complete forty-block series inferential | exhaustive balanced-code global no-mark test within each run; contemporaneous decoys and separate sham arm; no resistance-threshold or equivalence claim |
 | 3 ([#117](https://github.com/jimichi-org/jimichi/issues/117)) | planned initial echo chain and -peer side process (its first chain), retaining refusals and unavailable outcomes, for shares and the mean R; clean run for AUC, the request feature and the mean R with circuits set up at once | shares of chains and the mean share of the route recovered against the model; residual linking AUC from the vantage point of the rogue nodes against the A1 AUC on the same runs; scenarios of the block against each other | shares: Wilson interval, mean R: normal interval; agreement by equivalence with a margin set before the series at level 1 - 0.05/m, for the mean R only where linking is exact by construction; deviation in SE of the model as a consistency check; AUC: Wilcoxon for a claimed difference, "not lower" only as non-inferiority by an interval of the paired differences with a margin set before the series; Holm over non-degenerate comparisons | the model proportion is known exactly, so the question is agreement, not rejection; both attacks watch the same links of one run |
 | 5, series recorded at 28e5ca4 ([#214](https://github.com/jimichi-org/jimichi/issues/214)) | container of the sample, M of each class | the AUC of every feature of variants A2 and A1 against 0.5 | BCa interval over containers, 10000 resamples, at level 1 - 0.05/3; a variant distinguishes when any interval excludes 0.5, in either direction; only when K1 and K2 pass | three features give one verdict; an AUC near 0.5 refutes only these features, and indistinguishability rests on the reasoning of CRYPTO ("Container") |
@@ -1642,6 +1807,11 @@ Rules:
 | Internal | synthetic load is too regular | messages leave with exponential gaps, one profile; a heavy-tailed model and several activity profiles are planned |
 | Internal | the labels of block 7 are wrong, and the distinguisher is trained and tested against the wrong truth | the wrapper of the client's provider labels a cell by the AEAD instance of the innermost layer and the associated data of a data cell, not by length (a test with equal lengths on c25519 at three hops); in every run the labels are checked against the forward frames and the number of payload labels against the number of messages minus those dropped; a run that disagrees is left out and counted (label_mismatch) |
 | External | the testbed runs on one machine and the series in one process over loopback, network delays are not modelled | absolute latency figures belong to loopback and do not carry over to a network; network emulation profiles are planned ([#46](https://github.com/jimichi-org/jimichi/issues/46)) |
+| Construct | conversation topology: the correlator knows which entry belongs to side A and which to B, and the tick period | this knowledge favours the observer; nothing is claimed of an observer without knowledge of the sides, and the numbers are not compared with the echo topology |
+| Construct | the leak control emulates a send-at-once schedule the system does not have | the control checks the instrument, not the system: it shows that an extra cell per message is visible through the real path |
+| External | conversation topology: one chain, one process, loopback, no connection signals | shared pauses of the process shift every trace at once and do not depend on the truth; network noise ([#46](https://github.com/jimichi-org/jimichi/issues/46)) and the moments connections open and close ([#43](https://github.com/jimichi-org/jimichi/issues/43)) are outside the measure; the joint view of the mailbox and the entries is not measured |
+| Internal | conversation topology: there is no baseline without the constant tick, relay clocks are outside the set | the contribution of the tick is not measured, the levels compare measures on top of the tick; the stand setting with relay clocks is measured separately, and a control for it must replace the tick rather than add a cell |
+| Internal | conversation topology: without CoverPuts a tick with a message seals its record before it sends, an empty one does not | the share of ticks whose cell slips into the next bin is about the seal time over the bin; on GOST this time is not estimated, so a distinction at a small bin without CoverPuts may be a leak of the implementation; beside it, descriptively, the frame lag on ticks with and without a message |
 | Construct | AUC alone does not imply a practical attack | TPR at FPR 0.01 and top-1 accuracy are reported alongside; the precision at the base rate is in the summary: for linking at the F of the testbed and at a pi fixed before the series, for cells at the share of payload cells on the testbed |
 | Internal | block 6: foreign work on the CPUs of the run, and a load generator that runs out before the node | the node and the load are pinned to different CPUs, noise as extra cores from /proc/stat without irq and softirq with a threshold set before the series, noisy runs out of the medians, bottleneck classes, other not charged to the node, the cells of a repeat in random order |
 | Internal | block 6: with interrupt time accounting the softirq of the run's own loopback traffic is not in getrusage | the class of the node from the busy time of its CPUs in /proc/stat with irq and softirq; c from getrusage describes the process without softirq, which is written beside the number |
