@@ -2,6 +2,7 @@ package metrics_test
 
 import (
 	"math"
+	"sort"
 	"testing"
 
 	"github.com/jimichi-org/jimichi/lab/metrics"
@@ -142,6 +143,132 @@ func TestBootstrapAUCLevelRejectsLevelOutsideUnitInterval(t *testing.T) {
 		got := metrics.BootstrapAUCLevel(scores, 4, 100, 1, level)
 		if got.Point != 1 || !math.IsNaN(got.Low) || !math.IsNaN(got.High) {
 			t.Fatalf("level %v: got %+v, want point 1 and no interval", level, got)
+		}
+	}
+}
+
+// ten flows, row i has +1 at exits i, i+1, ..., i+4 mod 10 and -1 at the other
+// five, so every flow holds its positive at +1, four negatives at +1 and five
+// at -1. A resample draws ten flows whatever they are: 10 positives at +1, 40
+// negatives at +1 and 50 at -1. Of the 10 x 90 = 900 pairs, 10 x 50 = 500 rank
+// the positive higher and 10 x 40 = 400 tie for half each, (500 + 200)/900 =
+// 7/9 under every resample, so the interval is [7/9, 7/9] at any level and seed
+func TestBootstrapAUCKnownAnswer(t *testing.T) {
+	m := make([][]float64, 10)
+	for i := range m {
+		m[i] = make([]float64, 10)
+		for j := range m[i] {
+			m[i][j] = -1
+			if (j-i+10)%10 < 5 {
+				m[i][j] = 1
+			}
+		}
+	}
+	for _, seed := range []int64{1, 2, 99} {
+		for _, ci := range []metrics.Interval{
+			metrics.BootstrapAUC(matrixScores(m), 10, 500, seed),
+			metrics.BootstrapAUCLevel(matrixScores(m), 10, 500, seed, 1-0.05/3),
+		} {
+			if !near(ci.Point, 7.0/9) || !near(ci.Low, 7.0/9) || !near(ci.High, 7.0/9) {
+				t.Fatalf("seed %d: got %+v, want [7/9, 7/9] around 7/9", seed, ci)
+			}
+		}
+	}
+}
+
+// three flows over values 0 and 1. With k flows drawn, a positives at 1 and b
+// negatives at 1 among k positives and 2k negatives give AUC
+// (a(2k-b) + (ab + (k-a)(2k-b))/2) / 2k^2 = 1/2 + (2a-b)/4k: each flow adds
+// s = 2a-b to a sum S and AUC = 1/2 + S/4k, s = 2, 1, -2 for rows 0, 1, 2
+//
+//	27 equally likely draws of 3 flows, S by multiset (weight): 6 (1), 3 (1),
+//	-6 (1), 5 (3), 2 (3), 4 (3), 0 (3), -2 (3), -3 (3), 1 (6)
+//	cdf: -6 1/27, -3 4/27, -2 7/27, 0 10/27, 1 16/27, 2 19/27, 3 20/27,
+//	4 23/27, 5 26/27, 6 27/27
+//	point S = 1, AUC 7/12; z0 = Phi^-1((10 + 6/2)/27) = Phi^-1(13/27) = -0.046436
+//	jackknife: without flow 0 S/k = -1/2, AUC 3/8; without 1 0, 1/2; without
+//	2 3/2, 7/8; mean 7/12, mean - theta = 5/24, 2/24, -7/24
+//	a = (125 + 8 - 343) / (6 (25 + 4 + 49)^1.5) = -35 / 78^1.5 = -0.050807
+//	low: z0 + z(0.025) = -2.006400, / (1 - a(-2.006400)) = -2.234150, + z0 =
+//	-2.280586, Phi = 0.011287 < 1/27: S = -6, AUC 0
+//	high: z0 + z(0.975) = 1.913528, / (1 - a 1.913528) = 1.743975, + z0 =
+//	1.697539, Phi = 0.955203 in (23/27, 26/27]: S = 5, AUC 1/2 + 5/12 = 11/12
+//
+// the plain percentile 0.975 > 26/27 would read S = 6 and 1, so the high bound
+// is where the correction shows. Its margin to 26/27 is 0.0078, while with
+// 100000 resamples the estimated z0 and cdf move the percentile by about 0.001
+func TestBootstrapAUCBCaExact(t *testing.T) {
+	m := [][]float64{
+		{1, 0, 0},
+		{1, 1, 0},
+		{1, 1, 0},
+	}
+	s := []int{2, 1, -2}
+	const point = 1
+
+	weight := map[int]int{}
+	for _, i := range s {
+		for _, j := range s {
+			for _, k := range s {
+				weight[i+j+k]++
+			}
+		}
+	}
+	sums := make([]int, 0, len(weight))
+	for v := range weight {
+		sums = append(sums, v)
+	}
+	sort.Ints(sums)
+	below := 0
+	for _, v := range sums {
+		if v < point {
+			below += weight[v]
+		}
+	}
+	phi := func(x float64) float64 { return 0.5 * math.Erfc(-x/math.Sqrt2) }
+	phiInv := func(p float64) float64 { return -math.Sqrt2 * math.Erfcinv(2*p) }
+	z0 := phiInv((float64(below) + float64(weight[point])/2) / 27)
+
+	var jack [3]float64
+	var mean float64
+	for leave := range s {
+		jack[leave] = 0.5 + float64(s[0]+s[1]+s[2]-s[leave])/8
+		mean += jack[leave] / 3
+	}
+	var num, den float64
+	for _, v := range jack {
+		num += math.Pow(mean-v, 3)
+		den += math.Pow(mean-v, 2)
+	}
+	a := num / (6 * math.Pow(den, 1.5))
+	if !near(z0, phiInv(13.0/27)) || !near(a, -35/math.Pow(78, 1.5)) {
+		t.Fatalf("z0 %v, a %v disagree with the hand computation", z0, a)
+	}
+
+	read := func(level float64) float64 {
+		w := z0 + phiInv(level)
+		p := phi(z0 + w/(1-a*w))
+		cum := 0
+		for _, v := range sums {
+			cum += weight[v]
+			if c := float64(cum) / 27; p < c {
+				if c-p < 0.005 || p-float64(cum-weight[v])/27 < 0.005 {
+					t.Fatalf("level %v: percentile %v within 0.005 of a cdf step", level, p)
+				}
+				return 0.5 + float64(v)/12
+			}
+		}
+		return 1
+	}
+	low, high := read(0.025), read(0.975)
+	if !near(low, 0) || !near(high, 11.0/12) {
+		t.Fatalf("exact bounds [%v, %v], want [0, 11/12]", low, high)
+	}
+
+	for _, seed := range []int64{1, 2, 3} {
+		ci := metrics.BootstrapAUC(matrixScores(m), 3, 100000, seed)
+		if !near(ci.Point, 7.0/12) || !near(ci.Low, low) || !near(ci.High, high) {
+			t.Fatalf("seed %d: got %+v, want [%v, %v] around 7/12", seed, ci, low, high)
 		}
 	}
 }
