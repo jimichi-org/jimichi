@@ -78,11 +78,14 @@ const (
 var afterWindow func(current func(side, c int) *client.Client, ready func(c int) bool)
 
 // set only by tests: called on every path once the F and identities built so
-// far are released and closed
-var afterRelease func(fetch []*secmem.Buffer, ids []*e2e.Identity)
+// far are released and closed and the conversations started so far are closed
+var afterRelease func(fetch []*secmem.Buffer, ids []*e2e.Identity, convs []*conversation.Conversation)
 
-// set only by tests: an error ends the run after client i is built (stage
-// "side") or its conversation started (stage "conversation")
+// set only by tests: an error ends the run after side i is built (stage
+// "side"), in place of the first dial of the client at position i of the dial
+// order ("dial"), after the conversation at that position started
+// ("conversation") or after the conversation at position i of the pair order
+// is paired ("pair")
 var failAfter func(stage string, i int) error
 
 func defaultReadyWithin(cv ConversationConfig, hops int, period time.Duration) time.Duration {
@@ -108,6 +111,15 @@ func (c Config) checkConversation() error {
 		return fmt.Errorf("lab: %d hops, a request of the %v suite fits at most %d", c.Hops, c.Suite, maxHops)
 	case c.Flows < 2:
 		return fmt.Errorf("lab: %d conversations, the attack needs false pairs", c.Flows)
+	// every client links to the same entry relay, which caps its inbound links
+	case 2*c.Flows > relay.DefaultMaxLinks:
+		return fmt.Errorf("lab: %d conversations, the entry relay admits at most %d client links", c.Flows, relay.DefaultMaxLinks)
+	case c.Duration < 0:
+		return fmt.Errorf("lab: duration %v below 0", c.Duration)
+	case c.SendEvery < 0:
+		return fmt.Errorf("lab: send gap %v below 0", c.SendEvery)
+	case cv.ReadyWithin < 0:
+		return fmt.Errorf("lab: ready within %v below 0", cv.ReadyWithin)
 	case fast < minRate:
 		return fmt.Errorf("lab: request periods %v and %v, want at least %v", cv.ARate, cv.BRate, minRate)
 	case cv.CoverPuts && cv.ARate != cv.BRate:
@@ -293,6 +305,7 @@ func executeConversation(cfg Config) (*Run, error) {
 		if afterRelease != nil {
 			var fetch []*secmem.Buffer
 			var ids []*e2e.Identity
+			var convs []*conversation.Conversation
 			for _, s := range sides {
 				if s != nil && s.f != nil {
 					fetch = append(fetch, s.f)
@@ -300,8 +313,11 @@ func executeConversation(cfg Config) (*Run, error) {
 				if s != nil && s.id != nil {
 					ids = append(ids, s.id)
 				}
+				if s != nil && s.conv != nil {
+					convs = append(convs, s.conv)
+				}
 			}
-			afterRelease(fetch, ids)
+			afterRelease(fetch, ids, convs)
 		}
 	}
 	defer releaseKeys()
@@ -336,7 +352,7 @@ func executeConversation(cfg Config) (*Run, error) {
 	cr.PairOrder = mrand.New(mrand.NewSource(Derive(cfg.Seed, streamConvOrder, 1))).Perm(k)
 	phases := mrand.New(mrand.NewSource(Derive(cfg.Seed, streamConvPhases)))
 
-	for _, i := range cr.DialOrder {
+	for pos, i := range cr.DialOrder {
 		s := sides[i]
 		time.Sleep(time.Duration(phases.Int63n(int64(s.rate))))
 		dial := func() (conversation.Circuit, error) {
@@ -361,6 +377,11 @@ func executeConversation(cfg Config) (*Run, error) {
 			s.all = append(s.all, cl)
 			s.mu.Unlock()
 			return cl, nil
+		}
+		if failAfter != nil {
+			if err := failAfter("dial", pos); err != nil {
+				return nil, fmt.Errorf("client %d: %w", i, err)
+			}
 		}
 		first, err := dial()
 		if err != nil {
@@ -394,18 +415,23 @@ func executeConversation(cfg Config) (*Run, error) {
 		}
 		s.conv = conv
 		if failAfter != nil {
-			if err := failAfter("conversation", i); err != nil {
+			if err := failAfter("conversation", pos); err != nil {
 				return nil, err
 			}
 		}
 	}
-	for _, c := range cr.PairOrder {
+	for pos, c := range cr.PairOrder {
 		a, b := sides[c], sides[k+c]
 		if err := a.conv.Pair(b.id.Card()); err != nil {
 			return nil, fmt.Errorf("conversation %d, side A: %w", c, err)
 		}
 		if err := b.conv.Pair(a.id.Card()); err != nil {
 			return nil, fmt.Errorf("conversation %d, side B: %w", c, err)
+		}
+		if failAfter != nil {
+			if err := failAfter("pair", pos); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -491,6 +517,11 @@ func executeConversation(cfg Config) (*Run, error) {
 		}
 		load.mu.Unlock()
 	}
+	// a gap is cut short at the end of the window, otherwise the senders would
+	// return about SendEvery x H_K after it
+	windowEnd := make(chan struct{})
+	endTimer := time.AfterFunc(time.Until(end), func() { close(windowEnd) })
+	defer endTimer.Stop()
 	var senders, readers sync.WaitGroup
 	for c := range k {
 		a, b := sides[c], sides[k+c]
@@ -500,7 +531,13 @@ func executeConversation(cfg Config) (*Run, error) {
 			rng := mrand.New(mrand.NewSource(Derive(cfg.Seed, streamConvGaps, uint64(c))))
 			body := make([]byte, cfg.Payload)
 			for seq := uint64(0); time.Now().Before(end); seq++ {
-				time.Sleep(time.Duration(rng.ExpFloat64() * float64(cfg.SendEvery)))
+				gap := time.NewTimer(time.Duration(rng.ExpFloat64() * float64(cfg.SendEvery)))
+				select {
+				case <-gap.C:
+				case <-windowEnd:
+					gap.Stop()
+					return
+				}
 				if !time.Now().Before(end) {
 					return
 				}

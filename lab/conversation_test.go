@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jimichi-org/jimichi/client"
+	"github.com/jimichi-org/jimichi/conversation"
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
@@ -126,6 +127,13 @@ func TestConversationCheck(t *testing.T) {
 		{"five hops", func(c *Config) { c.Hops = 5 }, "fits at most 4"},
 		{"four hops of GOST", func(c *Config) { c.Hops, c.Suite = 4, jcrypto.SuiteGOST }, "fits at most 3"},
 		{"one conversation", func(c *Config) { c.Flows = 1 }, "false pairs"},
+		{"links of the entry", func(c *Config) { c.Flows = 257 }, "at most 512 client links"},
+		{"negative duration", func(c *Config) { c.Duration = -time.Second }, "duration"},
+		{"negative send gap", func(c *Config) { c.SendEvery = -time.Second }, "send gap"},
+		{"negative send gap with cover puts", func(c *Config) {
+			c.SendEvery, c.Conversation.CoverPuts = -time.Second, true
+		}, "send gap"},
+		{"negative ready within", func(c *Config) { c.Conversation.ReadyWithin = -time.Second }, "ready within"},
 		{"short period", func(c *Config) { c.Conversation.BRate = 10 * time.Millisecond }, "want at least"},
 		{"cover puts at two periods", func(c *Config) {
 			c.Conversation.CoverPuts, c.Conversation.BRate = true, 400*time.Millisecond
@@ -339,21 +347,21 @@ func TestConversationReleases(t *testing.T) {
 		t.Skip("runs two conversations over a live chain")
 	}
 	r := probeRate(t, jcrypto.SuiteC25519)
-	var calls, fetch, ids int
-	afterRelease = func(f []*secmem.Buffer, id []*e2e.Identity) {
+	var calls, fetch, ids, convs int
+	afterRelease = func(f []*secmem.Buffer, id []*e2e.Identity, cs []*conversation.Conversation) {
 		calls++
-		fetch, ids = len(f), len(id)
-		assertReleased(t, f, id)
+		fetch, ids, convs = len(f), len(id), len(cs)
+		assertReleased(t, f, id, cs)
 	}
 	defer func() { afterRelease = nil }()
 	runConversation(t, conversationConfig(r, 2, 500*time.Millisecond, ConversationConfig{}))
-	if calls != 1 || fetch != 4 || ids != 4 {
-		t.Fatalf("%d release calls with %d F and %d identities, want one with 4 each", calls, fetch, ids)
+	if calls != 1 || fetch != 4 || ids != 4 || convs != 4 {
+		t.Fatalf("%d release calls with %d F, %d identities and %d conversations, want one with 4 each", calls, fetch, ids, convs)
 	}
 }
 
-// an error after some clients are built still releases every F and closes
-// every identity built so far
+// an error at any step before the window still releases every F, closes every
+// identity built so far and closes every conversation started so far
 func TestConversationReleasesOnError(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts a live chain")
@@ -361,20 +369,25 @@ func TestConversationReleasesOnError(t *testing.T) {
 	r := probeRate(t, jcrypto.SuiteC25519)
 	failed := errors.New("injected")
 	for _, c := range []struct {
-		stage string
-		at    int
-		built int
+		stage   string
+		at      int
+		built   int
+		started int
 	}{
 		// sides are built in index order, side 1 is the second of four
-		{"side", 1, 2},
-		// every side is built before the first dial
-		{"conversation", 0, 4},
+		{"side", 1, 2, 0},
+		// every side is built before the first dial; positions count the dial order
+		{"dial", 0, 4, 0},
+		{"dial", 2, 4, 2},
+		{"conversation", 0, 4, 1},
+		// every conversation starts before the first pairing
+		{"pair", 0, 4, 4},
 	} {
-		var calls, fetch, ids int
-		afterRelease = func(f []*secmem.Buffer, id []*e2e.Identity) {
+		var calls, fetch, ids, convs int
+		afterRelease = func(f []*secmem.Buffer, id []*e2e.Identity, cs []*conversation.Conversation) {
 			calls++
-			fetch, ids = len(f), len(id)
-			assertReleased(t, f, id)
+			fetch, ids, convs = len(f), len(id), len(cs)
+			assertReleased(t, f, id, cs)
 		}
 		failAfter = func(stage string, i int) error {
 			if stage == c.stage && i == c.at {
@@ -387,14 +400,22 @@ func TestConversationReleasesOnError(t *testing.T) {
 		if !errors.Is(err, failed) {
 			t.Fatalf("%s %d: %v, want the injected error", c.stage, c.at, err)
 		}
-		if calls != 1 || fetch != c.built || ids != c.built {
-			t.Errorf("%s %d: %d release calls with %d F and %d identities, want one with %d each", c.stage, c.at, calls, fetch, ids, c.built)
+		if calls != 1 || fetch != c.built || ids != c.built || convs != c.started {
+			t.Errorf("%s %d: %d release calls with %d F, %d identities and %d conversations, want one with %d, %d and %d",
+				c.stage, c.at, calls, fetch, ids, convs, c.built, c.built, c.started)
 		}
 	}
 }
 
-func assertReleased(t *testing.T, fetch []*secmem.Buffer, ids []*e2e.Identity) {
+func assertReleased(t *testing.T, fetch []*secmem.Buffer, ids []*e2e.Identity, convs []*conversation.Conversation) {
 	t.Helper()
+	for i, c := range convs {
+		select {
+		case <-c.Done():
+		default:
+			t.Errorf("conversation %d still runs", i)
+		}
+	}
 	for i, f := range fetch {
 		if f.Bytes() != nil {
 			t.Errorf("F %d still readable", i)
