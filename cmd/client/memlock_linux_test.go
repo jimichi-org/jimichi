@@ -212,6 +212,7 @@ func vaultAtTheMinimum(t *testing.T, s jcrypto.Suite) bool {
 	mustCall(t, http.MethodPut, "http://"+b.admin(t)+"/contact", cardA.String(), http.StatusNoContent)
 	if !secondChecksAsInitiator(t, bed.p, path, decoyPassword, decoy) {
 		a.terminate(t)
+		b.terminate(t)
 		return false
 	}
 
