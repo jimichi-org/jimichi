@@ -331,9 +331,11 @@ English | [Русский](../ru/LIMITATIONS.md)
   refused with 10 and the peer goes over to stall mode (a refused message is sent again, possibly
   out of order), so a record waits at most 16 ticks longer, 3.2 s at a rate of 200 ms. Without
   cover puts the queue drains between messages.
-- Without cover puts (-cover-puts=false) a tick that carries a message seals its record before it
-  sends, while an empty tick sends at once: the lag of the request after the tick can mark the
-  ticks with a message to an observer of the entry link. The size of the lag is not measured, the
+- Without cover puts (-cover-puts=false) a tick that seals a record (a message, a keepalive dummy
+  or a record the session asks for) sends after the seal, while other ticks send at once: the lag
+  of the request after the tick can mark the ticks with a record, and among them the ticks with a
+  message, to an observer of the entry link. With cover puts, the default, a record is sealed on
+  every tick. The size of the lag is not measured, the
   conversation set records it only descriptively (EXPERIMENT, block 1). Sealing a dummy record on
   every tick or sending at a fixed offset after the tick would keep the switch a pure baseline;
   neither is done.
@@ -678,8 +680,9 @@ English | [Русский](../ru/LIMITATIONS.md)
     and nothing is claimed of an observer without it;
   - the AUC corridor is out of reach with few conversations: the spread of the AUC of a run is
     wider than the corridor;
-  - without CoverPuts a tick with a message seals its record before it sends, and an empty tick
-    sends at once, so the frame with a message can be late; on GOST this time is not estimated,
+  - without CoverPuts a tick that seals a record (a message, a keepalive dummy or a record the
+    session asks for) sends after the seal, and other ticks send at once, so the frame with a
+    message can be late; on GOST this time is not estimated,
     and a distinction at a small window may be a leak of the implementation rather than a fault of
     the instrument;
   - a failed seal leaves the message in the client queue without a counter; such a run falls among

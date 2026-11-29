@@ -35,7 +35,7 @@ series is recorded: the variants A2 and A1 do not distinguish, the controls pass
 
 | Code | Adversary | What it sees and can do |
 |---|---|---|
-| A1 | Passive on both sides | timestamps and packet sizes on the client-to-entry and exit-to-recipient links. The observation point is measured in two topologies (block 1): in the echo topology the lab observer takes the link into the last node as the far side, and the last node echoes the message back; in the conversation topology the observer sees the entry links of both sides of a conversation through a mailbox |
+| A1 | Passive on both sides | timestamps and packet sizes on the client-to-entry and exit-to-recipient links. The observation point is implemented in two topologies (block 1): in the echo topology the lab observer takes the link into the last node as the far side, and the last node echoes the message back; in the conversation topology the observer sees the entry links of both sides of a conversation through a mailbox, and the series of the conversation topology is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)) |
 | A2 | Passive on one side | the same, but only at the entry |
 | A3 | Active network | delays, duplicates and drops cells, embeds a timing watermark in a flow |
 | A4 | Node compromise | full access to some of the nodes, including process memory: one or two of the three nodes of a chain, k of the N nodes a client draws its chains from |
@@ -248,10 +248,10 @@ of its own and fetches one per tick of its own.
 | Flag | Rule |
 |---|---|
 | `-peer-rate` | only with `-set conversation`; at least the MinRate of a conversation |
-| `-flows` | K, 32 by default, at least 2 |
-| `-duration` | 30 s by default, at most 4 min: a record of the mailbox lives 5 min |
+| `-flows` | K, 32 by default, 2 to 256: the entry relay admits at most 512 client links |
+| `-duration` | 30 s by default, at most 4 min: a record of the mailbox lives 5 min; a multiple of every bin of `-bins`, or a short last bin moves the mean of its phase class and leaves a trace of the tick after the schedule is removed |
 | `-send` | 4R by default, shared by every level for the pairs; below 4R refused (the load rule 2 max(ARate, BRate) at the fetch-2x level) |
-| `-bins` | 10ms,100ms by default; R must be a multiple of the bin, or the tick is not removed; a bin with n - L < n/2 is refused |
+| `-bins` | 10ms,100ms by default; R must be a multiple of the bin, or the tick is not removed; a bin with n - L < n/2 is refused, L being the span of the slowest level (the largest over the levels of the set, at fetch-2x) |
 | `-hops`, `-suite` | checks of the configuration before the first run |
 | `-corridor`, `-claims` | s and m of the claim; with `-repeats` above 1 `-claims` must be given, with one repeat it defaults to 3 x the number of bins; m is written in every row |
 | `-base`, `-repeats`, `-seed`, `-rev`, `-out` | as in the other sets of block 1 |
@@ -279,7 +279,7 @@ removal, the sums S and the K x K score matrix).
 | readiness | sessions_ready, ready_after, unready_conversations |
 | load | messages_a, messages_b, delivered_a2b, delivered_b2a, undelivered_a2b, undelivered_b2a, leak_a, leak_b, their shares in the window, leak_failed |
 | cost | frames_a, frames_a_back, frames_b, frames_b_back, entry_multiplier_a, entry_multiplier_b, delivery latency A->B and B->A (p50, p95, p99) |
-| noise | tick_lag_p99_a, tick_lag_p99_b: the 99th percentile of the tick lag over the forward frames of the traces of a side; tick_lag_p50_message_a, tick_lag_p50_empty_a and the same for B: the median lag of the first frame after a send and of the other frames; all null on leak levels, where a leak cell is not a tick |
+| noise | tick_lag_p99_a, tick_lag_p99_b: the 99th percentile of the tick lag over the forward frames of the traces of a side; tick_lag_p50_message_a, tick_lag_p50_empty_a and the same for B: the median offset of a frame from the tick grid of its trace for the first frames after a send and for the other frames; the client ticks on a timer with a fixed grid, which is placed at the median offset of the trace, so a late frame does not move the next one as a gap would; all null on leak levels, where a leak cell is not a tick |
 | health | circuits closed and broken by relays and clients, rebuilds, refusals, bad replies, conversation errors, refused and full puts, client queues dropped, stale sessions, the mailbox counters and the records left in it, keys_locked, fetch_locked |
 
 | Run class | Condition |
@@ -1819,7 +1819,7 @@ Rules:
 | Construct | the leak control emulates a send-at-once schedule the system does not have | the control checks the instrument, not the system: it shows that an extra cell per message is visible through the real path |
 | External | conversation topology: one chain, one process, loopback, no connection signals | shared pauses of the process shift every trace at once and do not depend on the truth; network noise ([#46](https://github.com/jimichi-org/jimichi/issues/46)) and the moments connections open and close ([#43](https://github.com/jimichi-org/jimichi/issues/43)) are outside the measure; the joint view of the mailbox and the entries is not measured |
 | Internal | conversation topology: there is no baseline without the constant tick, relay clocks are outside the set | the contribution of the tick is not measured, the levels compare measures on top of the tick; the stand setting with relay clocks is measured separately, and a control for it must replace the tick rather than add a cell |
-| Internal | conversation topology: without CoverPuts a tick with a message seals its record before it sends, an empty one does not | the share of ticks whose cell slips into the next bin is about the seal time over the bin; on GOST this time is not estimated, so a distinction at a small bin without CoverPuts may be a leak of the implementation; beside it, descriptively, the frame lag on ticks with and without a message |
+| Internal | conversation topology: without CoverPuts a tick that seals a record (a message, a keepalive dummy or a record the session asks for) sends after the seal, other ticks at once | the share of ticks whose cell slips into the next bin is about the seal time over the bin; on GOST this time is not estimated, so a distinction at a small bin without CoverPuts may be a leak of the implementation; beside it, descriptively, the frame lag on ticks with and without a message |
 | Construct | AUC alone does not imply a practical attack | TPR at FPR 0.01 and top-1 accuracy are reported alongside; the precision at the base rate is in the summary: for linking at the F of the testbed and at a pi fixed before the series, for cells at the share of payload cells on the testbed |
 | Internal | block 6: foreign work on the CPUs of the run, and a load generator that runs out before the node | the node and the load are pinned to different CPUs, noise as extra cores from /proc/stat without irq and softirq with a threshold set before the series, noisy runs out of the medians, bottleneck classes, other not charged to the node, the cells of a repeat in random order |
 | Internal | block 6: with interrupt time accounting the softirq of the run's own loopback traffic is not in getrusage | the class of the node from the busy time of its CPUs in /proc/stat with irq and softirq; c from getrusage describes the process without softirq, which is written beside the number |
