@@ -152,7 +152,8 @@ func TestBootstrapAUCLevelRejectsLevelOutsideUnitInterval(t *testing.T) {
 // at -1. A resample draws ten flows whatever they are: 10 positives at +1, 40
 // negatives at +1 and 50 at -1. Of the 10 x 90 = 900 pairs, 10 x 50 = 500 rank
 // the positive higher and 10 x 40 = 400 tie for half each, (500 + 200)/900 =
-// 7/9 under every resample, so the interval is [7/9, 7/9] at any level and seed
+// 7/9 under every resample, so the interval is [7/9, 7/9] at any level and seed.
+// This covers the point and the all-tied path, TestBootstrapAUCBCaExact the BCa one
 func TestBootstrapAUCKnownAnswer(t *testing.T) {
 	m := make([][]float64, 10)
 	for i := range m {
@@ -193,10 +194,16 @@ func TestBootstrapAUCKnownAnswer(t *testing.T) {
 //	-2.280586, Phi = 0.011287 < 1/27: S = -6, AUC 0
 //	high: z0 + z(0.975) = 1.913528, / (1 - a 1.913528) = 1.743975, + z0 =
 //	1.697539, Phi = 0.955203 in (23/27, 26/27]: S = 5, AUC 1/2 + 5/12 = 11/12
+//	level 0.70, low: z0 + z(0.15) = -1.082869, / (1 - a(-1.082869)) =
+//	-1.145915, + z0 = -1.192350, Phi = 0.116562 in (1/27, 4/27]: S = -3, AUC 1/4
+//	level 0.70, high: z0 + z(0.85) = 0.989998, / (1 - a 0.989998) = 0.942586,
+//	+ z0 = 0.896151, Phi = 0.814914 in (20/27, 23/27]: S = 4, AUC 5/6
 //
-// the plain percentile 0.975 > 26/27 would read S = 6 and 1, so the high bound
-// is where the correction shows. Its margin to 26/27 is 0.0078, while with
-// 100000 resamples the estimated z0 and cdf move the percentile by about 0.001
+// at 0.95 the plain percentile 0.975 > 26/27 would read S = 6, AUC 1, and so
+// would BCa without acceleration. At 0.70 the plain 0.15 reads S = -2, AUC 1/3,
+// and z0 without half the ties, Phi^-1(10/27) = -0.330873, reads S = -6 and 2.
+// Every BCa percentile is at least 0.0078 from a cdf step, while with 100000
+// resamples the estimated z0 and cdf move it by about 0.001
 func TestBootstrapAUCBCaExact(t *testing.T) {
 	m := [][]float64{
 		{1, 0, 0},
@@ -245,30 +252,71 @@ func TestBootstrapAUCBCaExact(t *testing.T) {
 		t.Fatalf("z0 %v, a %v disagree with the hand computation", z0, a)
 	}
 
-	read := func(level float64) float64 {
-		w := z0 + phiInv(level)
+	read := func(q, z0, a float64) (auc, margin float64) {
+		w := z0 + phiInv(q)
 		p := phi(z0 + w/(1-a*w))
 		cum := 0
 		for _, v := range sums {
 			cum += weight[v]
 			if c := float64(cum) / 27; p < c {
-				if c-p < 0.005 || p-float64(cum-weight[v])/27 < 0.005 {
-					t.Fatalf("level %v: percentile %v within 0.005 of a cdf step", level, p)
-				}
-				return 0.5 + float64(v)/12
+				return 0.5 + float64(v)/12, math.Min(c-p, p-float64(cum-weight[v])/27)
 			}
 		}
-		return 1
+		return 1, 0
 	}
-	low, high := read(0.025), read(0.975)
-	if !near(low, 0) || !near(high, 11.0/12) {
-		t.Fatalf("exact bounds [%v, %v], want [0, 11/12]", low, high)
+	bounds := func(level, z0, a float64) [2]float64 {
+		low, _ := read((1-level)/2, z0, a)
+		high, _ := read((1+level)/2, z0, a)
+		return [2]float64{low, high}
+	}
+
+	levels := []struct {
+		level     float64
+		low, high float64
+	}{
+		{0.95, 0, 11.0 / 12},
+		{0.70, 1.0 / 4, 5.0 / 6},
+	}
+	for _, c := range levels {
+		for _, q := range []float64{(1 - c.level) / 2, (1 + c.level) / 2} {
+			if _, margin := read(q, z0, a); margin < 0.005 {
+				t.Fatalf("level %v: percentile for %v within 0.005 of a cdf step", c.level, q)
+			}
+		}
+		if got := bounds(c.level, z0, a); !near(got[0], c.low) || !near(got[1], c.high) {
+			t.Fatalf("level %v: exact bounds %v, want [%v, %v]", c.level, got, c.low, c.high)
+		}
+	}
+
+	for name, v := range map[string][2]float64{
+		"percentile":        {0, 0},
+		"no acceleration":   {z0, 0},
+		"ties not halved":   {phiInv(float64(below) / 27), a},
+		"acceleration sign": {z0, -a},
+		"bias sign":         {-z0, a},
+	} {
+		same := true
+		for _, c := range levels {
+			if got := bounds(c.level, v[0], v[1]); !near(got[0], c.low) || !near(got[1], c.high) {
+				same = false
+			}
+		}
+		if same {
+			t.Fatalf("%s reads the same bounds as BCa, the case would not catch it", name)
+		}
 	}
 
 	for _, seed := range []int64{1, 2, 3} {
-		ci := metrics.BootstrapAUC(matrixScores(m), 3, 100000, seed)
-		if !near(ci.Point, 7.0/12) || !near(ci.Low, low) || !near(ci.High, high) {
-			t.Fatalf("seed %d: got %+v, want [%v, %v] around 7/12", seed, ci, low, high)
+		for _, c := range levels {
+			var ci metrics.Interval
+			if c.level == 0.95 {
+				ci = metrics.BootstrapAUC(matrixScores(m), 3, 100000, seed)
+			} else {
+				ci = metrics.BootstrapAUCLevel(matrixScores(m), 3, 100000, seed, c.level)
+			}
+			if !near(ci.Point, 7.0/12) || !near(ci.Low, c.low) || !near(ci.High, c.high) {
+				t.Fatalf("seed %d level %v: got %+v, want [%v, %v] around 7/12", seed, c.level, ci, c.low, c.high)
+			}
 		}
 	}
 }
