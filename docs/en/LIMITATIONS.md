@@ -331,6 +331,14 @@ English | [Русский](../ru/LIMITATIONS.md)
   refused with 10 and the peer goes over to stall mode (a refused message is sent again, possibly
   out of order), so a record waits at most 16 ticks longer, 3.2 s at a rate of 200 ms. Without
   cover puts the queue drains between messages.
+- Without cover puts (-cover-puts=false) a tick that seals a record (a message, a keepalive dummy
+  or a record the session asks for) sends after the seal, while other ticks send at once: the lag
+  of the request after the tick can mark the ticks with a record, and among them the ticks with a
+  message, to an observer of the entry link. With cover puts, the default, a record is sealed on
+  every tick. The size of the lag is not measured, the
+  conversation set records it only descriptively (EXPERIMENT, block 1). Sealing a dummy record on
+  every tick or sending at a fixed offset after the tick would keep the switch a pure baseline;
+  neither is done.
 - The mailbox removes a record when it hands it out, and the conversation driver does not put a
   record again once a copy of it got 01: a record whose every stored copy is lost in fetch replies
   with the receiver's circuit is gone (ARCHITECTURE, subsection "Conversation", Rebuild). A real
@@ -387,9 +395,11 @@ English | [Русский](../ru/LIMITATIONS.md)
   of a put, the kind of a record (kk1, kk2, data), its number and the copies of one record.
   Together with the entries it gets the graph of the pair, and together with an observer of the
   links of both entries it may link client-a and client-b by a correlation attack. How well such
-  an attack does is not measured: the README numbers describe the echo topology, and measuring
-  the topology of a conversation is planned
-  ([#47](https://github.com/jimichi-org/jimichi/issues/47)). Queues without a lasting identifier
+  an attack does is not measured: the README numbers describe the echo topology. The external
+  observation of the entries of a conversation is implemented by the set `cmd/lab -set
+  conversation` (EXPERIMENT, block 1), its series is planned
+  ([#23](https://github.com/jimichi-org/jimichi/issues/23)); the joint view of the mailbox and the
+  entries is not measured. Queues without a lasting identifier
   and circuits per contact are planned
   ([#84](https://github.com/jimichi-org/jimichi/issues/84),
   [#96](https://github.com/jimichi-org/jimichi/issues/96)).
@@ -648,12 +658,38 @@ English | [Русский](../ru/LIMITATIONS.md)
 - The cell distinguisher of block 7 (EXPERIMENT) applies only to a client without -peer: its cover
   cells travel on the link to the entry, and the exit answers every data cell. A -peer client sends
   a request on every tick. A request can contain a real or dummy record.
-  Block 3 measures the request and record views at the cooperating mailbox. Measuring conversation
-  topology at entries remains planned ([#47](https://github.com/jimichi-org/jimichi/issues/47)). The
+  Block 3 measures the request and record views at the cooperating mailbox. The observation of the
+  entry links of a conversation is implemented (`cmd/lab -set conversation`, block 1), its series is
+  planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)). The
   distinguisher sees ideal timestamps, on loopback in one process, without network noise
   ([#46](https://github.com/jimichi-org/jimichi/issues/46)), and the labels of cells come from a
   wrapper of the client's provider in the lab, which the observer does not have: this estimates
   distinguishability with the truth known on the testbed, not an attack in a network.
+- The conversation topology (EXPERIMENT, block 1, `cmd/lab -set conversation`) measures only the
+  external observation of the entry links of one conversation, its series is planned
+  ([#23](https://github.com/jimichi-org/jimichi/issues/23)). Bounds of the set:
+  - there is no baseline without the measure: the constant tick of a -peer client cannot be
+    switched off, so the contribution of the tick is not measured, and the levels of the set
+    compare measures on top of the tick;
+  - relay clocks are outside the set: a leak cell on top of the tick would load a relay with a
+    clock above one cell per period, so the stand setting with `-period` is not measured by it;
+  - with CoverPuts and equal periods the queue of the peer is fully loaded, the delay tail grows
+    on missed ticks and may leave the span of the correlator, and then the control weakens;
+  - the correlator knows the tick period (on the wire it shows in the gaps between frames) and
+    knows which entry belongs to side A and which to side B: this knowledge favours the observer,
+    and nothing is claimed of an observer without it;
+  - the AUC corridor is out of reach with few conversations: the spread of the AUC of a run is
+    wider than the corridor;
+  - without CoverPuts a tick that seals a record (a message, a keepalive dummy or a record the
+    session asks for) sends after the seal, and other ticks send at once, so the frame with a
+    message can be late; on GOST this time is not estimated,
+    and a distinction at a small window may be a leak of the implementation rather than a fault of
+    the instrument;
+  - a failed seal leaves the message in the client queue without a counter; such a run falls among
+    the limited runs by the messages undelivered after the drain;
+  - every client and relay runs in one process on loopback, without network noise
+    ([#46](https://github.com/jimichi-org/jimichi/issues/46)) and without connection signals
+    ([#43](https://github.com/jimichi-org/jimichi/issues/43)).
 - The block 7 set runs relays without own-clock sending, so its result does not describe the testbed
   relays, which send on their own clocks. Without it the exit answers a payload cell after handling
   it and a cover cell at once, and the features r_next and r_idx see that difference at a constant

@@ -127,6 +127,9 @@ func sweepRev(t *testing.T, change func(t *testing.T, env []string, root string)
 	if len(f) < 4 || f[0] != "run" || f[len(f)-4] != "-rev" || f[len(f)-2] != "-flows" || f[len(f)-1] != "3" {
 		t.Fatalf("docker run: %s", calls[1])
 	}
+	if !strings.Contains(calls[1], "--ulimit memlock=-1 ") {
+		t.Fatalf("docker run without the memlock limit lifted: %s", calls[1])
+	}
 	return f[len(f)-3], head
 }
 

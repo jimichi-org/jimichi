@@ -75,3 +75,18 @@ English | [Русский](../ru/GLOSSARY.md)
 | Degree of anonymity | the entropy of the adversary's distribution of the sender divided by log2 F, from 0 to 1; computed from ranks, an upper bound, and from the posterior distribution (EXPERIMENT, "Linking sender and recipient") |
 | Effective anonymity set size | 2^H, the number of equally likely candidates with the same entropy H, from 1 to F |
 | Bootstrap | a resampling method for confidence intervals |
+| Echo topology | the measured path in which the last relay of the chain returns each message as an echo; the main, rates and paced sets (block 1), cover (block 7), mark, perf and the three-relay echo of keymem run over it (EXPERIMENT) |
+| Conversation topology | the measured path of K conversations: 2K -peer clients over one chain of Hops relays whose last relay holds the mailbox, with taps only on the entry links of the clients (EXPERIMENT, block 1, "Conversation topology") |
+| Side A, side B | the load roles of a conversation: A sends messages, B answers each one; the protocol picks the initiator of the end-to-end layer, not the harness |
+| Client entry | the TCP connection of a client to the first relay; after a circuit rebuild a new connection through the same tap |
+| Harness tap | a wrapper of the client connection in the lab harness that records the moments of the frames of each direction after the link handshake |
+| Trace | the frame moments of one client in one direction over all its circuits of a run |
+| Pair truth | conversation c is side A_c and side B_c with one index; only the scoring reads it, the correlator never sees it |
+| Direction | forward: from the client to the entry; backward: from the entry to the client |
+| Schedule removal | subtracting from a series of frame counts the mean of its phase class t mod p, where p is the client tick period in bins; removes a series repeating with the tick |
+| Span L | the number of bins over which the correlator sums the series of side B forward from a bin of side A |
+| Fetch schedule | the request period of a -peer client: one request per tick, each fetching one record; for the recipient it is BRate |
+| Leak control | a level on which the harness sends a cover cell on the current circuit of A at each send and on the circuit of B at each delivery; the system has no such send-at-once schedule, it is the positive control of the instrument |
+| Conversation readiness | both sides are paired with the contact, neither is handshaking or stale, and one is confirmed (only the responder is ever confirmed) |
+| Tick lag | \|g - R round(g/R)\| for a gap g between consecutive forward frames of one trace with period R; descriptive, on levels without the leak |
+| Run classes | broken, limited, unready, degenerate and clean; only clean runs enter the values (EXPERIMENT, block 1) |
