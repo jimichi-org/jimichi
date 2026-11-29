@@ -622,7 +622,9 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	}
 	row.LocalRelays, row.PayloadBytes = run.LocalRelays, run.Payload
 	if run.LocalRelays > 0 {
-		row.KeysLocked = &run.KeysLocked
+		// a copy: a pointer into run would keep its traces alive in every row
+		locked := run.KeysLocked
+		row.KeysLocked = &locked
 	}
 
 	first, last := res.first, res.last
