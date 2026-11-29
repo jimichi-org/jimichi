@@ -42,8 +42,9 @@ type ConversationRun struct {
 	PairOrder []int
 	ReadyAt   time.Duration
 	Unready   int
-	// handed to Send inside the window
+	// handed to Send inside the window, and when on the trace clock, per conversation
 	SentA, SentB                 int
+	SendA, SendB                 [][]time.Duration
 	DeliveryAB, DeliveryBA       []time.Duration
 	UndeliveredAB, UndeliveredBA int
 	// a body of another conversation; any is an error of the run
@@ -179,6 +180,7 @@ type conversationLoad struct {
 	misdelivered           int
 	misdeliveredErr        error
 	sentA, sentB           int
+	sendA, sendB           [][]time.Duration
 }
 
 func (l *conversationLoad) pending() int {
@@ -440,7 +442,8 @@ func executeConversation(cfg Config) (*Run, error) {
 	}
 	end := start.Add(run.Origin + cfg.Duration)
 
-	load := &conversationLoad{toB: make([]map[uint64]time.Time, k), toA: make([]map[uint64]time.Time, k)}
+	load := &conversationLoad{toB: make([]map[uint64]time.Time, k), toA: make([]map[uint64]time.Time, k),
+		sendA: make([][]time.Duration, k), sendB: make([][]time.Duration, k)}
 	for c := range k {
 		load.toB[c], load.toA[c] = map[uint64]time.Time{}, map[uint64]time.Time{}
 	}
@@ -476,6 +479,7 @@ func executeConversation(cfg Config) (*Run, error) {
 				load.mu.Lock()
 				load.toB[c][seq] = time.Now()
 				load.mu.Unlock()
+				at := since()
 				if err := a.conv.Send(body); err != nil {
 					load.mu.Lock()
 					delete(load.toB[c], seq)
@@ -484,6 +488,7 @@ func executeConversation(cfg Config) (*Run, error) {
 				}
 				load.mu.Lock()
 				load.sentA++
+				load.sendA[c] = append(load.sendA[c], at)
 				load.mu.Unlock()
 				if cv.Leak {
 					leak(a, &load.leakA)
@@ -529,12 +534,14 @@ func executeConversation(cfg Config) (*Run, error) {
 				load.mu.Lock()
 				load.toA[c][seq] = time.Now()
 				load.mu.Unlock()
+				at := since()
 				err := b.conv.Send(reply)
 				load.mu.Lock()
 				if err != nil {
 					delete(load.toA[c], seq)
 				} else {
 					load.sentB++
+					load.sendB[c] = append(load.sendB[c], at)
 				}
 				load.mu.Unlock()
 			}
@@ -626,7 +633,7 @@ func executeConversation(cfg Config) (*Run, error) {
 	if load.misdeliveredErr != nil {
 		return nil, load.misdeliveredErr
 	}
-	cr.SentA, cr.SentB = load.sentA, load.sentB
+	cr.SentA, cr.SentB, cr.SendA, cr.SendB = load.sentA, load.sentB, load.sendA, load.sendB
 	cr.DeliveryAB, cr.DeliveryBA = load.deliveryAB, load.deliveryBA
 	for c := range k {
 		cr.UndeliveredAB += len(load.toB[c])

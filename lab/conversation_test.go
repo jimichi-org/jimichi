@@ -190,6 +190,13 @@ func TestConversationTapsAndTruth(t *testing.T) {
 	if cr.Unready != 0 || cr.Misdelivered != 0 || cr.LeakFailed != 0 {
 		t.Fatalf("unready %d, misdelivered %d, leaks failed %d", cr.Unready, cr.Misdelivered, cr.LeakFailed)
 	}
+	sends := 0
+	for _, s := range cr.SendA {
+		sends += len(s)
+	}
+	if sends != cr.SentA || len(cr.SendA) != 2 || len(cr.SendB) != 2 {
+		t.Errorf("%d send moments of A for %d sends", sends, cr.SentA)
+	}
 	if len(cr.LeakA) != cr.SentA || len(cr.LeakB) != len(cr.DeliveryAB) || cr.SentA == 0 {
 		t.Errorf("%d leaks of A for %d sends, %d leaks of B for %d deliveries", len(cr.LeakA), cr.SentA, len(cr.LeakB), len(cr.DeliveryAB))
 	}

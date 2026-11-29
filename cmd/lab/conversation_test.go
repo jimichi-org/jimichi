@@ -68,6 +68,20 @@ func TestConversationFlagsAreRefused(t *testing.T) {
 	}
 }
 
+// frames at 0, 100, 203, 301 and 400 ms with a tick of 100 ms: gaps 100, 103,
+// 98 and 99 lag 0, 3, 2 and 1 ms; a Send at 150 ms falls between 100 and 203,
+// so the frame at 203 carries it: message {3 ms}, empty {0, 2, 1 ms}. A frame
+// at 450 ms is past the window
+func TestSealLagKnownAnswer(t *testing.T) {
+	ms := time.Millisecond
+	traces := [][]time.Duration{{0, 100 * ms, 203 * ms, 301 * ms, 400 * ms, 450 * ms}}
+	sends := [][]time.Duration{{150 * ms}}
+	message, empty := sealLag(traces, sends, 450*ms, 100*ms)
+	if !slices.Equal(message, []time.Duration{3 * ms}) || !slices.Equal(empty, []time.Duration{0, 2 * ms, ms}) {
+		t.Errorf("message %v, empty %v", message, empty)
+	}
+}
+
 // need = 2K x 96 KiB + Hops x 2K x 6 pages; at K = 2, 3 hops and 4 KiB pages
 // 393216 + 294912 = 688128 bytes
 func TestConversationMemlock(t *testing.T) {

@@ -293,6 +293,12 @@ type conversationRow struct {
 
 	TickLagA *string `json:"tick_lag_p99_a"`
 	TickLagB *string `json:"tick_lag_p99_b"`
+	// the lag of the first frame after a Send against the other frames: a tick
+	// that carries a message seals its record before it sends
+	MessageLagA *string `json:"tick_lag_p50_message_a"`
+	EmptyLagA   *string `json:"tick_lag_p50_empty_a"`
+	MessageLagB *string `json:"tick_lag_p50_message_b"`
+	EmptyLagB   *string `json:"tick_lag_p50_empty_b"`
 
 	RelayBrokenCircuits uint64   `json:"relay_broken_circuits"`
 	RelayDroppedCells   uint64   `json:"relay_dropped_cells"`
@@ -387,6 +393,48 @@ func inWindow(events []time.Duration, from, to time.Duration) int {
 		}
 	}
 	return n
+}
+
+// the lag of each forward frame against the tick of its side, split by
+// whether a Send of its client came after the frame before it
+func sealLag(traces, sends [][]time.Duration, window, period time.Duration) (message, empty []time.Duration) {
+	for c, t := range traces {
+		var in []time.Duration
+		for _, e := range t {
+			if e < window {
+				in = append(in, e)
+			}
+		}
+		lags := metrics.GapDeviation(in, period)
+		for i, lag := range lags {
+			from, to := in[i], in[i+1]
+			carries := false
+			if c < len(sends) {
+				for _, s := range sends[c] {
+					if s > from && s <= to {
+						carries = true
+						break
+					}
+				}
+			}
+			if carries {
+				message = append(message, lag)
+			} else {
+				empty = append(empty, lag)
+			}
+		}
+	}
+	return message, empty
+}
+
+func relativeTo(moments [][]time.Duration, origin time.Duration) [][]time.Duration {
+	out := make([][]time.Duration, len(moments))
+	for i, m := range moments {
+		for _, v := range m {
+			out[i] = append(out[i], v-origin)
+		}
+	}
+	return out
 }
 
 // the gaps of the forward frames of every trace in the window against the
@@ -485,6 +533,12 @@ func analyseConversation(run *lab.Run, level conversationLevel, bin time.Duratio
 	if !cv.Leak {
 		row.TickLagA, row.tickLagA = tickLag(aEvents, window, cv.ARate)
 		row.TickLagB, row.tickLagB = tickLag(bEvents, window, cv.BRate)
+		message, empty := sealLag(aEvents, relativeTo(cr.SendA, run.Origin), window, cv.ARate)
+		row.MessageLagA, _ = percentileOf(message, 0.5)
+		row.EmptyLagA, _ = percentileOf(empty, 0.5)
+		message, empty = sealLag(bEvents, relativeTo(cr.SendB, run.Origin), window, cv.BRate)
+		row.MessageLagB, _ = percentileOf(message, 0.5)
+		row.EmptyLagB, _ = percentileOf(empty, 0.5)
 	}
 	for i, c := range cr.Closures {
 		if c.Closed {

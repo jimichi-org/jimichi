@@ -270,7 +270,7 @@ R это `-peer-rate`, по умолчанию 200 мс, как `-rate` стен
 | готовность | sessions_ready, ready_after, unready_conversations |
 | нагрузка | messages_a, messages_b, delivered_a2b, delivered_b2a, undelivered_a2b, undelivered_b2a, leak_a, leak_b, их доли в окне, leak_failed |
 | цена | frames_a, frames_a_back, frames_b, frames_b_back, entry_multiplier_a, entry_multiplier_b, задержка доставки A->B и B->A (p50, p95, p99) |
-| шум | tick_lag_p99_a, tick_lag_p99_b: 99-й процентиль опоздания тика по кадрам вперёд следов стороны; null на уровнях с утечкой, где ячейка утечки не тик |
+| шум | tick_lag_p99_a, tick_lag_p99_b: 99-й процентиль опоздания тика по кадрам вперёд следов стороны; tick_lag_p50_message_a, tick_lag_p50_empty_a и то же у B: медиана опоздания первого кадра после отправки и остальных кадров; все null на уровнях с утечкой, где ячейка утечки не тик |
 | здоровье | закрытые и разорванные цепочки узлов и клиентов, пересборки, отказы, плохие ответы, ошибки разговора, отказы и переполнения put, сброшенные очереди клиента, устаревшие сессии, счётчики mailbox и записи, оставшиеся в нём, keys_locked, fetch_locked |
 
 | Класс прогона | Условие |
