@@ -414,6 +414,17 @@ func TestPooledRankCorrelationKnownAnswer(t *testing.T) {
 	if !near(rho, 0.5) || n != 6 {
 		t.Fatalf("PooledRankCorrelation = %v over %d, want 0.5 over 6", rho, n)
 	}
+	// the same groups with a pair (NaN, 5) in A and (6, NaN) in B: both pairs
+	// go before ranking, so A is again {1, 2, 3} against {10, 30, 20}, B is
+	// again {5, 4, 6} against {7, 8, 9}, and rho 0.5 over 6 pairs. Ranked with
+	// the pairs in, A would hold 4 ranks and the answer would differ
+	rho, n = metrics.PooledRankCorrelation([]metrics.Paired{
+		{X: []float64{1, math.NaN(), 2, 3}, Y: []float64{10, 5, 30, 20}},
+		{X: []float64{5, 4, 6, 6}, Y: []float64{7, 8, math.NaN(), 9}},
+	})
+	if !near(rho, 0.5) || n != 6 {
+		t.Fatalf("PooledRankCorrelation with NaN pairs = %v over %d, want 0.5 over 6", rho, n)
+	}
 	// a group of one pair is skipped; x {1, 1} ties at rank 1.5, centred 0, so
 	// x has no spread: NaN
 	rho, n = metrics.PooledRankCorrelation([]metrics.Paired{

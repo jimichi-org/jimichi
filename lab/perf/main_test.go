@@ -10,7 +10,8 @@ import (
 const (
 	// reads stdin to its end and never answers
 	silentArg = "--perf-test-silent-v1"
-	// bursts of 0.2 ms with pauses of 1.8 ms for 3 s on the CPU given next
+	// bursts of 0.2 ms with pauses of 1.8 ms for 3 s on the CPU given next,
+	// after printing its processor time in ns at the moment it was pinned
 	burstArg = "--perf-test-burst-v1"
 )
 

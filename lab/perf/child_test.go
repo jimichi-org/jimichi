@@ -2,6 +2,7 @@ package perf
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"runtime"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/lab"
+	"github.com/jimichi-org/jimichi/lab/cputime"
 )
 
 // the protocol without pinning, on any system: the child serves a chain of one
@@ -175,6 +177,8 @@ func burst(cpu int) int {
 		return 1
 	}
 	runtime.GOMAXPROCS(1)
+	pinned, _ := cputime.Process()
+	fmt.Println(int64(pinned))
 	end := time.Now().Add(3 * time.Second)
 	for time.Now().Before(end) {
 		spin := time.Now().Add(200 * time.Microsecond)
