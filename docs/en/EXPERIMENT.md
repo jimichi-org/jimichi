@@ -1291,7 +1291,7 @@ more than three layers into a setup cell, so the block has no level above three 
 | Setup during the grace period | a model, not a measurement: s̄ = (1 - d) s_1 + d s_2, d = (TTL + Skew)/R, s_2 the mean of the setup medians under the current and under the previous key, that is the setups of the grace period split evenly between the keys; on the testbed TTL is 20 minutes, Skew 2 minutes, R 1 hour, d = 22/60. It holds when setups arrive evenly, and `-set bench` writes it with the label model_uniform_arrivals. The testbed clients build their circuits at start, so s̄ describes a node with even setups, not the testbed |
 | Layer operations | nanoseconds, bytes and allocations per cell, by position: the client BenchmarkSeal `hops=1, 2, 3` with the full payload MaxPayload(h) and BenchmarkOpenExit `hops=3`; the entry and the middle BenchmarkPeel `pos=entry, middle`; the exit BenchmarkOpenLast and BenchmarkSealReply with a reply of 128 bytes; the middle and the entry on the way back BenchmarkWrap `pos=middle, entry`. Link encryption, system calls and node mutexes are not in it; the random refill inside Peel and Wrap is |
 | Latency by hop count | the latency part: 1, 2 and 3 nodes, immediate sending, nodes forwarding at once, `-flows` flows with exponential gaps of mean `-send`, every echo of the run; p50, p95, p99 of the run with the tail rule; the increment per hop Δ_r(h) = L_r(h) - L_r(h - 1) within the pair of one repeat, the median of the differences |
-| Chain throughput | the chain part: a chain of three nodes, every node and client in one process, a closed loop, no cover and no pinning; X = N/(D - w) messages per second from the echoes that arrived in the window, on a ladder of the number of flows F; U_proc = ΔCPU of the process / ((D - w) GOMAXPROCS). It is the capacity of the whole testbed process on the host, not a figure of a node |
+| Chain throughput | the chain part: a chain of three nodes, every node and client in one process, a closed loop, no cover; the process is pinned to the allowed mask without the reserved core, GOMAXPROCS the number of its CPUs; X = N/(D - w) messages per second from the echoes that arrived in the window, on a ladder of the number of flows F; U_proc = ΔCPU of the process / ((D - w) GOMAXPROCS). It is the capacity of the whole testbed process on the host, not a figure of a node |
 | Goodput | in the chain and node parts: G_mean = Σ_f N_f P / ((D - w) F) and G_min = min_f N_f P / (D - w) bytes per second per client, P = MaxPayload(h) bytes one way, an echo not counted a second time |
 | Node throughput | the node part, linux only: the exit of a one-node chain in a child process on n pinned logical CPUs, one per core and in one L3 group by the topology the OS sees, the SMT siblings of the node CPUs given to nobody; under a hypervisor these are guest vCPUs with no promise of physical cores, and the row writes virtualized. The load generator runs on other CPUs, k circuits per CPU. T cells forward per second, each with a reply, from the node's counters and clock; c = ΔCPU of the node / Δcells, core-nanoseconds per cell; the bottleneck class node_cpu, generator or other, other not telling the node from the generator; T_sat is given only with a plateau and a node_cpu majority; c is compared and summarised only at the saturated step K, that is with T_sat on every line of the comparison, among node_cpu runs, otherwise null with the reason unsaturated; E_n = T(n)/(n T(1)) is descriptive, over pairs of node_cpu runs at step K with T_sat on lines n and 1, the dropped pairs in dropped_pairs, and the frequency and the shared resources of the processor are in it |
 | Cost of mlock | the levels all (every memory measure) and nolock (the same measures without locking), which differ in locking alone; in the chain and latency parts the level holds for the whole testbed process, in the node part for the child node only, the generator never locks. The setup descriptively from the benchmarks; the cell by equivalence of the ratio all/nolock of X and T at the last step and of p50 at three hops, of X and T only when both levels saturate. No secmem buffer is on the path of a cell, which TestCellPathCreatesNoKey (wire) and TestEchoPathCreatesNoKey (relay, a live chain) check |
@@ -1353,30 +1353,97 @@ run.
   T_sat is given only when the plateau is reached and a strict majority of the clean runs of step K
   are of class node_cpu; otherwise the reason is generator or unattributed. The summary writes the
   number of clean runs of every step (ladder_clean_runs).
-- Bottleneck class: U_node is the busy share of the node CPUs from /proc/stat (user, nice, system,
-  irq, softirq), U_par the load of the generator CPUs; node_cpu when U_node >= 0.9, generator when
-  U_node < 0.9 and U_par >= 0.9, other otherwise. other does not separate a node held by something
-  other than the processor (node mutexes, system calls, the scheduler) from a generator with serial
-  steps per circuit at U_par far below the threshold, so it is not charged to the node. U_node comes
-  from /proc/stat and not from getrusage: the node CPUs belong to the node alone, and with interrupt
-  time accounting in the kernel the softirq of its own loopback sends is not in getrusage; U from
-  getrusage is written beside it.
-- Host noise: foreign_cores = max(0, busy - own)/Δt, where busy is user + nice + system + steal over
-  the CPUs of the run (in the node part the node CPUs, their SMT siblings and the load CPUs, in the
-  chain and latency parts the allowed mask) and own is the processor time of the parent and the
-  child node. irq and softirq are not in busy: they hold the loopback work of the run itself, and
-  foreign_cores would grow with the throughput; they are written as fields of their own. A run with
-  foreign_cores above `-perf-max-foreign` is noisy: it is counted and stays out of the medians.
-  Without interrupt time accounting ksoftirqd may run the softirq, and its time lands in system, so
-  the summary writes foreign_trend, the median of foreign_cores at the last step minus that at the
-  first, clean and noisy runs together. On the pilot on a quiet host foreign_trend must stay at most
-  0.1 core on every saturation line, otherwise the formula and the threshold are revised before the
-  series. loadavg before and after is written and is no threshold. A series run whose /proc/stat
-  was not read (noise_checked = false) is not clean, and the summary counts such runs
-  (noise_unchecked_runs). Without interrupt time accounting a softirq handled in the context of a
-  task lands in its system time by getrusage, and in /proc/stat in the softirq column, which busy
-  leaves out: own then exceeds busy, foreign_cores is 0 and hides foreign work up to that amount.
-  The pilot checks whether foreign_cores is 0 in every run of the chain part.
+- Bottleneck class: U_node is the share of the node CPUs' time outside idle, from the idle and
+  iowait columns of /proc/stat over the interval between the host reading brackets, U_par the load
+  of the generator CPUs; node_cpu when U_node >= 0.9, generator when U_node < 0.9 and U_par >= 0.9,
+  other otherwise. other does not separate a node held by something other than the processor (node
+  mutexes, system calls, the scheduler) from a generator with serial steps per circuit at U_par far
+  below the threshold, so it is not charged to the node. idle and iowait are exact only when idle
+  runs without the tick (tickless idle): the kernel then takes them from the clocks of leaving
+  idle, while the other columns are sampled at the tick and undercount on CPUs with short bursts.
+  Without exact idle U_node is undefined and no class is set. The node CPUs belong to the child
+  node alone, so all that is not idle there is the node's work or noise. U from getrusage, task
+  time from /proc/schedstat (node_task_utilisation) and the tick share (node_tick_utilisation) are
+  written beside it.
+- Host noise: foreign work is measured in two quiet windows of length q (`-perf-quiet`) before and
+  after the run, while the testbed sends nothing; in the node part the window before comes after
+  the child node starts, while it is idle, and the window after comes after it stops. In a window
+  Q = (|S| Δt - Δ(idle + iowait) - X - own)/Δt, signed: S is the CPUs of the run (in the node part
+  the node CPUs, their SMT siblings and the load CPUs, in the chain and latency parts the allowed
+  mask without the reserved core, or the whole allowed mask when no CPU is left outside it), Δt is
+  taken over the host reading brackets, own is the processor time of the parent, of
+  the child node while it lives and of the heartbeat process when its CPU is in S. With interrupt
+  time accounting in the kernel X = Δ(irq + softirq): those columns are then exact and getrusage
+  leaves them out; otherwise X = 0. In the chain and node parts foreign_cores = max(Q before,
+  Q after), in the latency part foreign_cores = max(Q before, Q of the run, Q after); a run with
+  foreign_cores above `-perf-max-foreign` is noisy: it is counted and stays out of the medians. In
+  the chain and node parts the figure inside the run is no rule: its residual holds the wakeups from
+  idle, interrupts and kernel threads over the run's own traffic, it grows with the throughput, and
+  the rule would drop runs by their outcome. In the latency part the stand's own traffic is light
+  and goes at a constant rate, the same for every level and suite, so the window of the run judges
+  alongside the quiet ones and catches a host slowdown inside the run that the quiet windows missed.
+  The figure inside the run is written as foreign_run_cores and checks the accounting; beside it the
+  former tick residual, the residual by /proc/schedstat and the time of the ksoftirqd threads when
+  they are visible.
+- Bound and kernel accounting: with exact accounting Q is not below minus a bound from the
+  truncation of the columns to the tick on every CPU and from the moments of reading (the host
+  reading bracket, the child node read after it). A value below the bound, kernel accounting that
+  was not read, or a kernel without tickless idle give noise_checked = false: such a series run is
+  not clean, and the summary counts them (noise_unchecked_runs). The kernel accounting (config,
+  command line, the nohz mode of each CPU, clocksource) is written in environment; a kernel that
+  turns interrupt time accounting off at run time on an unstable TSC is not visible from the config.
+  loadavg before and after is written and is no threshold.
+- foreign_trend is the median of foreign_cores at the last step minus that at the first, over
+  checked runs without stalled ones, clean and noisy together: it catches a tail of the run itself
+  in the window after it (sockets, timers, kernel threads) that grows with the step. On the pilot on
+  a quiet host foreign_trend must stay at most 0.1 core on every saturation line. If it does not,
+  the rule moves to the single window before the run: the tail of the previous run falls into the
+  window of the next, and the order of the cells is random, so this is noise without a bias by
+  step. The move is recorded before the series on the harness signal, without outcomes. The summary
+  checks the link of noise to outcome by the rank correlation of foreign_cores with the main metric
+  of the part within cells (noise_outcome) and by the list of what would move if noisy runs stayed
+  in (noise_sensitivity): a median or an interval bound by more than tol, a verdict or a reason
+  (unsaturated among them) by any change. An equivalence verdict turns on the bounds, and noisy runs
+  may change it without moving the median. The list covers the mlock ratios, the GOST over X25519
+  ratios, the cost per cell, the scaling efficiency and the saturation points. The increments per
+  hop are not in the list: a relative tolerance is not defined for a difference near zero.
+- Host stop: the guest's monotonic clock runs while the virtual machine is stopped, and steal may
+  stay 0 under a hypervisor, so a stop shows as a late timer. A heartbeat process of the same
+  binary for the whole invocation is pinned to the reserved CPU, the smallest allowed. The reserved
+  core (that CPU and its SMT siblings) goes to the load in no part: in the node part the load has
+  its CPUs by the topology, in the chain and latency parts the parent is pinned to the allowed mask
+  without that core, so the lateness of a wakeup does not grow with the run's own load. When no CPU
+  is left outside the core, the heartbeat shares a CPU with the load and the row writes
+  stall_shared = true; the same flag marks a parent that left its mask. A heartbeat without pinning
+  (off linux, or with a mask that did not hold) gives stall_pinned = false. The summary counts such
+  runs per line (stall_shared_runs, stall_unpinned_runs). The heartbeat sleeps p from its last
+  wakeup and sums the lateness of wakeups above f (stall_lost_ms) from the opening of the window to
+  the last snapshot, in the latency part to the return of the run: the echoes of the drain enter
+  p99. A stop of length s gives one late wakeup, not s/p. The lateness of the parent probe's own
+  timers, at the end of the warmup and of the window, is written apart (probe_late_ms): it catches a
+  stop of the parent's vCPU at the snapshots and depends neither on the send schedule nor on the
+  answer of the child node. A run where either figure is above the limit of its part is stalled: it
+  is not clean, it is counted (stalled_runs) and it stays out of foreign_trend. The limits are
+  constants, set by flags and chosen at the values set before the series: for chain and node a
+  quarter of the equivalence margin over the window, δ (D - w)/4 (`-perf-max-stall`); for latency a
+  quarter of the p99 tail over the run, (1 - 0.99) D/4 (`-perf-max-stall-latency`). The latency
+  argument holds for a stop of some vCPUs while the senders go on: it delays a share of about s/D of
+  the messages, and p99 moves when that share nears 1%. A stop of the whole machine stops the
+  senders too, delays only the messages in flight and barely moves p99, so for it the limit is
+  conservative. At another D, w or δ the defaults are not recomputed; the flags set them. Every stop
+  longer than the limit plus p and f is marked. The heartbeat holds no key, writes nothing to disk,
+  and its stderr stays in the parent's memory. A vCPU slowed down without stopping the guest's time
+  is not seen by the timer, nor are frequent stops each shorter than p + f.
+- Abort: any failure of the child node, the heartbeat, the protocol, the pinning or the run ends
+  the invocation. The report is written with the rows before the failure and complete = false, and
+  the summary carries failure with the stage, repeat, order, part, suite, level, step, the start of
+  the run, the time of the failure and the heartbeat's loss since the start of the run; the error
+  prints the same context. failure.error carries the error of the stage and, on a failure of the
+  child node or of the heartbeat, its stderr up to 64 KiB and up to its first stack: on a fatal
+  error the Go runtime prints stacks with their arguments whatever GOTRACEBACK says, and they are
+  cut. Rows carry started_at and ended_at (UTC), elapsed_s by the monotonic clock and the window
+  bounds window_started_at and window_ended_at: they set a run against the host's logs. The guest's
+  wall clock may jump after a resume, so durations come from elapsed_s.
 - A CPU here is a logical CPU as the OS sees it. Under a hypervisor (WSL2, Docker Desktop, any VM)
   it is a guest vCPU: pinning holds a thread on a vCPU, not on a physical core, the hypervisor sets
   the SMT and L3 topology, and the host's work outside the guest is not visible. The row carries
@@ -1385,7 +1452,9 @@ run.
 - Pinning: every thread of the child node is moved to its CPUs until a pass changes nothing, and
   the masks of all threads are checked at every snapshot; for a node cell the parent is pinned to
   the load CPUs and its mask is checked at the end of the window. A run with affinity_ok = false
-  does not count (unpinned_runs). Every node run goes in a fresh child process.
+  does not count (unpinned_runs). For a chain or latency cell the parent is pinned to the allowed
+  mask without the reserved core, its mask is checked after the window, and stall_shared marks a
+  parent that left it. Every node run goes in a fresh child process.
 - Order: the cells of a repeat run in a permutation of the seed and the repeat number, so drift of
   the host falls on every level alike on average. A pair is the two levels of one repeat. In the
   latency part a pair shares the seed and so the message gaps (common random numbers). In the chain
@@ -1411,15 +1480,40 @@ run.
 - Goodput at a constant client rate: the ceiling MaxPayload(h)/Rate by construction of the
   schedule, one cell per tick. This is a formula, not a measurement.
 - Values set before the series: the equivalence margin δ 0.05, tol 0.05, the class threshold 0.9,
-  noise 0.25 core, warmup 2 s, D 10 s, F 4, 8, 16, 32, 64, k 1, 2, 4 circuits per CPU, W 8, n 1, 2,
-  4 CPUs, for latency 4 flows and a mean gap of 20 ms. The size of the series comes from a pilot of
-  five repeats on the same revision and the same host: resampling the ratios of the pilot with the
-  same interval of the median at the same level (repeats_for_power in the summary), at least 30
-  repeats. The pilot ratios are divided by their median before resampling, so repeats_for_power is
-  the size at no effect with the spread of the pilot; at a true ratio other than 1 the power is
-  lower. A pilot claim with the reason unsaturated first calls for a revised ladder. The series
-  runs on linux entirely, with the cluster stopped and no builds on the host; rows of other systems
-  are marked series_eligible = false, and summaries of different systems are not mixed.
+  noise 0.25 core, the quiet window q 1 s, the stall limit 100 ms for chain and node and 25 ms for
+  latency, the heartbeat period p 10 ms and floor f 5 ms, warmup 2 s, D 10 s, F 4, 8, 16, 32, 64,
+  k 1, 2, 4, 8, 16 circuits per CPU, W 8, n 1, 2, 4 CPUs, for latency 4 flows and a mean gap of
+  20 ms. The size of the series comes from a pilot of five repeats on the same revision and the
+  same host: resampling the ratios of the pilot with the same interval of the median at the same
+  level (repeats_for_power in the summary), at least 30 repeats. The pilot ratios are divided by
+  their median before resampling, so repeats_for_power is the size at no effect with the spread of
+  the pilot; at a true ratio other than 1 the power is lower. A pilot claim with the reason
+  unsaturated first calls for a revised ladder. The series runs on linux entirely, with the cluster
+  stopped and no builds on the host; rows of other systems are marked series_eligible = false, and
+  summaries of different systems are not mixed.
+- Acceptance of an invocation, on the pilot and on every invocation of the series: the invocation
+  completed; stall_shared_runs and stall_unpinned_runs are 0 on every line; every gap longer than
+  15 s in the log of the virtual machine that overlaps the window of a run
+  [window_started_at, window_ended_at] coincides with that run's exclusion (stalled, noisy or
+  noise_checked = false) or with an abort whose [failure.started_at, failure.failed_at] covers it.
+  The check against the log catches what the rules inside an invocation may miss: a slowdown of the
+  machine with no late probe timer in the chain and node parts while the quiet windows are clean.
+  An invocation that fails acceptance is dropped whole and run again; rows are not excluded one by
+  one.
+- The pilot runs on a quiet guest: no other containers and no builds, the cluster stopped, the
+  binary in the container's own file system and not on a mount of the host
+  (environment.executable); the nohz mode of the running kernel is read from /proc/timer_list
+  outside the container and kept beside the report. Before the series the pilot meets the
+  conditions of the instrument: the acceptance of the invocation; the kernel accounting was read and
+  idle is exact; environment.heartbeat.pinned = true; no run is unchecked; foreign_trend is within
+  its limit; at most one stalled run per saturation line, and stalled runs do not gather at the
+  last step, while the largest heartbeat loss and the largest probe lateness of the clean runs of
+  each part stay under half of the limit of the part; at most one noisy run per line, |rho| of each
+  part of noise_outcome at most 0.3 and noise_sensitivity empty. The limit 0.3 is a fixed size of
+  the link, not a hypothesis test: the spread of rho under independence depends on the number of
+  pairs of the part, it is wider in latency, and a false failure is likelier there than in chain
+  and node. A failed condition leads to a recorded revision before the series, not to tuned
+  thresholds.
 
 Not measured in block 6:
 
@@ -1821,8 +1915,11 @@ Rules:
 | Internal | conversation topology: there is no baseline without the constant tick, relay clocks are outside the set | the contribution of the tick is not measured, the levels compare measures on top of the tick; the stand setting with relay clocks is measured separately, and a control for it must replace the tick rather than add a cell |
 | Internal | conversation topology: without CoverPuts a tick that seals a record (a message, a keepalive dummy or a record the session asks for) sends after the seal, other ticks at once | the share of ticks whose cell slips into the next bin is about the seal time over the bin; on GOST this time is not estimated, so a distinction at a small bin without CoverPuts may be a leak of the implementation; beside it, descriptively, the frame lag on ticks with and without a message |
 | Construct | AUC alone does not imply a practical attack | TPR at FPR 0.01 and top-1 accuracy are reported alongside; the precision at the base rate is in the summary: for linking at the F of the testbed and at a pi fixed before the series, for cells at the share of payload cells on the testbed |
-| Internal | block 6: foreign work on the CPUs of the run, and a load generator that runs out before the node | the node and the load are pinned to different CPUs, noise as extra cores from /proc/stat without irq and softirq with a threshold set before the series, noisy runs out of the medians, bottleneck classes, other not charged to the node, the cells of a repeat in random order |
-| Internal | block 6: with interrupt time accounting the softirq of the run's own loopback traffic is not in getrusage | the class of the node from the busy time of its CPUs in /proc/stat with irq and softirq; c from getrusage describes the process without softirq, which is written beside the number |
+| Internal | block 6: foreign work on the CPUs of the run, and a load generator that runs out before the node | the node and the load are pinned to different CPUs, noise as extra cores from idle time in quiet windows with a threshold set before the series, noisy runs out of the medians, the link of noise to outcome in the summary, bottleneck classes, other not charged to the node, the cells of a repeat in random order |
+| Internal | block 6: how the kernel accounts processor time: the tick columns of /proc/stat undercount short bursts, and without interrupt time accounting a softirq in task context is in the task's getrusage | the class of the node and the noise from idle time with tickless idle, the kernel accounting in the report; without exact idle U_node and the noise check are undefined; c from getrusage, the tick share and task time are written beside them |
+| Internal | block 6: a stop of the host's virtual machine, steal 0 | a heartbeat process on the reserved CPU and the probe timers, a stalled run out of the medians and counted; on the pilot the gaps in the log of the virtual machine are set against the excluded runs |
+| Internal | block 6: the host preempting a vCPU, invisible in the guest: the preempted time is charged to a task or to idle, and no timer is late | not excluded by the heartbeat; visible as noise in a quiet window, and in the latency part in the window of the run; the acceptance of every invocation sets the log of the virtual machine against the excluded runs |
+| Internal | block 6: foreign work only inside the run, with no trace in the quiet windows | in the latency part excluded by the window of the run; in the chain and node parts not excluded, foreign_run_cores in the row as a diagnostic |
 | Internal | block 6: frequency and boost, one core under load runs faster than several | frequency and governor are not controlled, the governor is written; E_n is descriptive, and the frequency and the shared resources of the processor are in it |
 | External | block 6: under a hypervisor a CPU is a guest vCPU, and the host's work outside the guest is not visible | virtualized, topology_known and noise_scope in every row and in the summary; physical cores only when virtualized = false |
 | External | block 6: the chain and latency parts share the process and the CPUs of the testbed, the observer's taps are inside the measurement, and the increment from one to two nodes includes one more link with a tap | the chain figure is named the capacity of the testbed process, not a figure of a node; the increment from two to three nodes carries no extra tap |

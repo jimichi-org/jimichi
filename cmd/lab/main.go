@@ -210,13 +210,16 @@ func command(args []string, stdout, stderr io.Writer) int {
 	perfParts := fs.String("perf-parts", "latency,chain,node", "perf set: parts to run; node needs linux")
 	perfKeymem := fs.String("perf-keymem", "all,nolock", "perf set: key memory levels, linux only")
 	perfCores := fs.String("perf-cores", "1,2,4", "perf set: node CPUs of the node part")
-	perfCircuits := fs.String("perf-circuits", "1,2,4", "perf set: circuits per node CPU, the ladder of the node part")
+	perfCircuits := fs.String("perf-circuits", "1,2,4,8,16", "perf set: circuits per node CPU, the ladder of the node part")
 	perfFlows := fs.String("perf-flows", "4,8,16,32,64", "perf set: flows, the ladder of the chain part")
 	perfInflight := fs.Int("perf-inflight", 8, "perf set: messages a flow keeps without an echo, 1..64")
 	perfWarmup := fs.Duration("perf-warmup", 2*time.Second, "perf set: start of the measured window after it opens")
 	perfPlateau := fs.Float64("perf-plateau", 0.05, "perf set: tolerance of the plateau of the last ladder step")
 	perfMargin := fs.Float64("perf-margin", 0.05, "perf set: margin of the mlock equivalence around 1")
 	perfMaxForeign := fs.Float64("perf-max-foreign", 0.25, "perf set: foreign cores on the run's CPUs that make it noisy")
+	perfMaxStall := fs.Duration("perf-max-stall", 100*time.Millisecond, "perf set: lost heartbeat time or late probe timers that make a chain or node run stalled")
+	perfMaxStallLatency := fs.Duration("perf-max-stall-latency", 25*time.Millisecond, "perf set: the same limit for a latency run")
+	perfQuiet := fs.Duration("perf-quiet", time.Second, "perf set: each of the two quiet windows around a run, where foreign work is measured")
 	benchIn := fs.String("bench-in", "", "bench set: directory of call-<k>.txt files, one go test call each")
 	benchGrace := fs.Duration("bench-grace", 22*time.Minute, "bench set: time a node holds two onion keys per rotation")
 	benchRotate := fs.Duration("bench-rotate", time.Hour, "bench set: onion key rotation period")
@@ -272,6 +275,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 		f := perfFlags{explicit: explicit, positional: fs.NArg(), parts: *perfParts, keymem: *perfKeymem, cores: *perfCores,
 			circuits: *perfCircuits, ladder: *perfFlows, inflight: *perfInflight, warmup: *perfWarmup, duration: *duration,
 			flows: *flows, send: *send, plateau: *perfPlateau, margin: *perfMargin, maxForeign: *perfMaxForeign,
+			maxStall: *perfMaxStall, maxStallLatency: *perfMaxStallLatency, quiet: *perfQuiet,
 			claims: *claims, repeats: *repeats, seed: *seed, rev: *rev, out: *out}
 		// the perf set has defaults of its own for the flags it shares
 		if !explicit["duration"] {

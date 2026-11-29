@@ -1,8 +1,11 @@
 package metrics
 
 import (
+	"cmp"
 	"math"
 	"math/rand/v2"
+	"slices"
+	"sync"
 	"time"
 )
 
@@ -170,12 +173,171 @@ func TailPercentile(samples []time.Duration, q float64) (time.Duration, bool) {
 	return Percentile(samples, q)
 }
 
-// cores of work on the run's CPUs that its own processes did not account for
+// cores of work on the run's CPUs that its own processes did not account for,
+// signed: below 0 the measure undercounts, and a clamp would hide that
 func ForeignCores(busy, own, wall time.Duration) float64 {
 	if wall <= 0 {
 		return math.NaN()
 	}
-	return float64(max(0, busy-own)) / float64(wall)
+	return float64(busy-own) / float64(wall)
+}
+
+// the time cpus were not idle over wall, without exclude; signed, since idle
+// read at the tick can overshoot by a fraction of a tick per CPU
+func BusyFromIdle(cpus int, wall, idle, exclude time.Duration) (time.Duration, bool) {
+	if cpus < 1 || wall <= 0 {
+		return 0, false
+	}
+	return time.Duration(cpus)*wall - idle - exclude, true
+}
+
+// how far below 0 an exact measure of foreign cores can fall: each of cols
+// columns of each CPU is printed truncated to a tick, and slack covers the
+// moments of reading
+func NoiseBound(cols, cpus int, tick, slack, wall time.Duration) float64 {
+	if wall <= 0 || cols < 1 || cpus < 1 {
+		return math.NaN()
+	}
+	return (float64(cols)*float64(cpus)*float64(tick) + float64(slack)) / float64(wall)
+}
+
+// the error of the moments of reading: a host reading lies somewhere in its
+// bracket, and the child's processor time is read after the host by off, while
+// the child runs on at most child cores
+func ReadSlack(cpus int, spanA, spanB time.Duration, child int, offA, offB time.Duration) time.Duration {
+	return time.Duration(cpus)*(spanA+spanB)/2 + time.Duration(child)*max(offA, offB, 0)
+}
+
+// foreign cores of one window with its bound
+type NoiseReading struct{ Foreign, Bound float64 }
+
+// a run is checked when the measure is exact and no window falls below its
+// bound, and noisy when a window in quiet exceeds limit; run only checks the
+// accounting, since where the stand's own traffic is heavy its residual grows
+// with that traffic
+func NoiseVerdict(quiet []NoiseReading, run NoiseReading, limit float64, exact bool) (checked, noisy bool) {
+	if !exact || len(quiet) == 0 {
+		return false, false
+	}
+	worst := math.Inf(-1)
+	for _, r := range append(slices.Clone(quiet), run) {
+		if math.IsNaN(r.Foreign) || math.IsNaN(r.Bound) || !(r.Foreign >= -r.Bound) {
+			return false, false
+		}
+	}
+	for _, r := range quiet {
+		worst = max(worst, r.Foreign)
+	}
+	return true, worst > limit
+}
+
+func StallExcess(late, floor time.Duration) time.Duration { return max(0, late-floor) }
+
+// the lateness of a sleep loop of period p: a wakeup late by more than floor
+// adds the excess to lost. A stop of length s gives one late wakeup, not s/p
+type StallMeter struct {
+	mu                 sync.Mutex
+	period, floor      time.Duration
+	last, lastMark     time.Time
+	committed, maxLate time.Duration
+	ticks              int64
+}
+
+func NewStallMeter(start time.Time, period, floor time.Duration) *StallMeter {
+	return &StallMeter{period: period, floor: floor, last: start, lastMark: start, maxLate: math.MinInt64}
+}
+
+// a mark answered between a wakeup and its Tick already counted the running
+// lateness up to the mark, so the wakeup is taken no earlier than the mark and
+// lost never goes down
+func (m *StallMeter) Tick(now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if now.Before(m.lastMark) {
+		now = m.lastMark
+	}
+	late := now.Sub(m.last) - m.period
+	m.committed += StallExcess(late, m.floor)
+	m.maxLate = max(m.maxLate, late)
+	m.ticks++
+	m.last = now
+}
+
+// lost up to now, the running wakeup included; maxLate since the previous
+// mark, never below 0
+func (m *StallMeter) Mark(now time.Time) (lost, maxLate time.Duration, ticks int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if now.Before(m.lastMark) {
+		now = m.lastMark
+	}
+	running := now.Sub(m.last) - m.period
+	maxLate = max(0, m.maxLate, running)
+	m.maxLate = math.MinInt64
+	m.lastMark = now
+	return m.committed + StallExcess(running, m.floor), maxLate, m.ticks
+}
+
+func TimerLate(due, fired time.Duration) time.Duration { return max(0, fired-due) }
+
+// strict, as noisy is
+func Stalled(lost, probeLate, limit time.Duration) bool { return lost > limit || probeLate > limit }
+
+type Paired struct{ X, Y []float64 }
+
+// Pearson over ranks taken within each group and centred on the group, pooled
+// over the groups: a cell's own level does not enter. Ties take the average
+// rank; a pair with NaN and a group under 2 pairs are skipped; NaN when either
+// side has no spread
+func PooledRankCorrelation(groups []Paired) (rho float64, n int) {
+	var sxy, sxx, syy float64
+	for _, g := range groups {
+		var x, y []float64
+		for i := range min(len(g.X), len(g.Y)) {
+			if !math.IsNaN(g.X[i]) && !math.IsNaN(g.Y[i]) {
+				x, y = append(x, g.X[i]), append(y, g.Y[i])
+			}
+		}
+		if len(x) < 2 {
+			continue
+		}
+		rx, ry := centredRanks(x), centredRanks(y)
+		for i := range rx {
+			sxy += rx[i] * ry[i]
+			sxx += rx[i] * rx[i]
+			syy += ry[i] * ry[i]
+		}
+		n += len(x)
+	}
+	if !(sxx > 0) || !(syy > 0) {
+		return math.NaN(), n
+	}
+	return sxy / math.Sqrt(sxx*syy), n
+}
+
+func centredRanks(v []float64) []float64 {
+	idx := make([]int, len(v))
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortStableFunc(idx, func(a, b int) int { return cmp.Compare(v[a], v[b]) })
+	r := make([]float64, len(v))
+	for i := 0; i < len(idx); {
+		j := i
+		for j+1 < len(idx) && v[idx[j+1]] == v[idx[i]] {
+			j++
+		}
+		avg := float64(i+j)/2 + 1
+		for k := i; k <= j; k++ {
+			r[idx[k]] = avg
+		}
+		i = j + 1
+	}
+	mean := float64(len(v)+1) / 2
+	for i := range r {
+		r[i] -= mean
+	}
+	return r
 }
 
 // the share of time a node holds two onion keys

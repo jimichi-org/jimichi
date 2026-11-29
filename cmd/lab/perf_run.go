@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"runtime"
 	"slices"
 	"time"
@@ -19,32 +20,48 @@ import (
 // one row per run of the perf set; the part decides which of the embedded
 // groups it carries, and an undefined value is null, never zero
 type perfRow struct {
-	Part           string   `json:"part"`
-	Warmup         bool     `json:"warmup"`
-	Repeat         int      `json:"repeat"`
-	OrderIndex     int      `json:"order_index"`
-	BaseSeed       int64    `json:"base_seed"`
-	Seed           int64    `json:"seed"`
-	Suite          string   `json:"suite"`
-	KeyMemLevel    string   `json:"keymem_level"`
-	KeyMemPolicy   string   `json:"keymem_policy"`
-	LocalRelays    int      `json:"local_relays"`
-	KeysLocked     *bool    `json:"keys_locked"`
-	MemlockBudget  *uint64  `json:"memlock_budget"`
-	Rev            string   `json:"rev"`
-	GOOS           string   `json:"goos"`
-	GOARCH         string   `json:"goarch"`
-	GoVersion      string   `json:"go_version"`
-	NumCPU         int      `json:"num_cpu"`
-	GOMAXPROCS     int      `json:"gomaxprocs"`
-	CPUModel       string   `json:"cpu_model"`
-	Kernel         string   `json:"kernel"`
-	Governors      []string `json:"governors"`
-	Virtualized    *bool    `json:"virtualized"`
-	NoiseScope     *string  `json:"noise_scope"`
-	LoadBefore     string   `json:"loadavg_before"`
-	LoadAfter      string   `json:"loadavg_after"`
-	ForeignCores   *float64 `json:"foreign_cores"`
+	Part          string   `json:"part"`
+	Warmup        bool     `json:"warmup"`
+	Repeat        int      `json:"repeat"`
+	OrderIndex    int      `json:"order_index"`
+	StartedAt     string   `json:"started_at"`
+	EndedAt       string   `json:"ended_at"`
+	ElapsedS      float64  `json:"elapsed_s"`
+	BaseSeed      int64    `json:"base_seed"`
+	Seed          int64    `json:"seed"`
+	Suite         string   `json:"suite"`
+	KeyMemLevel   string   `json:"keymem_level"`
+	KeyMemPolicy  string   `json:"keymem_policy"`
+	LocalRelays   int      `json:"local_relays"`
+	KeysLocked    *bool    `json:"keys_locked"`
+	MemlockBudget *uint64  `json:"memlock_budget"`
+	Rev           string   `json:"rev"`
+	GOOS          string   `json:"goos"`
+	GOARCH        string   `json:"goarch"`
+	GoVersion     string   `json:"go_version"`
+	NumCPU        int      `json:"num_cpu"`
+	GOMAXPROCS    int      `json:"gomaxprocs"`
+	CPUModel      string   `json:"cpu_model"`
+	Kernel        string   `json:"kernel"`
+	Governors     []string `json:"governors"`
+	Virtualized   *bool    `json:"virtualized"`
+	NoiseScope    *string  `json:"noise_scope"`
+	LoadBefore    string   `json:"loadavg_before"`
+	LoadAfter     string   `json:"loadavg_after"`
+	// the rule: the larger of the two quiet windows around the run
+	ForeignCores *float64 `json:"foreign_cores"`
+	ForeignPre   *float64 `json:"foreign_pre_cores"`
+	ForeignPost  *float64 `json:"foreign_post_cores"`
+	// diagnostics over the measured window [S1, S2]
+	ForeignRun     *float64 `json:"foreign_run_cores"`
+	ForeignTick    *float64 `json:"foreign_tick_cores"`
+	ForeignSched   *float64 `json:"foreign_sched_cores"`
+	NoiseBoundRun  *float64 `json:"noise_bound_run"`
+	HostIdleS      *float64 `json:"host_idle_s"`
+	HostIowaitS    *float64 `json:"host_iowait_s"`
+	HostTaskS      *float64 `json:"host_task_s"`
+	HostKsoftirqdS *float64 `json:"host_ksoftirqd_s"`
+	ReadSpanUs     *float64 `json:"read_span_us"`
 	HostUserS      *float64 `json:"host_user_s"`
 	HostSystemS    *float64 `json:"host_system_s"`
 	HostIrqS       *float64 `json:"host_irq_s"`
@@ -53,6 +70,17 @@ type perfRow struct {
 	NoiseChecked   bool     `json:"noise_checked"`
 	Noisy          bool     `json:"noisy"`
 	SeriesEligible bool     `json:"series_eligible"`
+
+	WindowStartedAt string   `json:"window_started_at"`
+	WindowEndedAt   string   `json:"window_ended_at"`
+	StallLostMs     *float64 `json:"stall_lost_ms"`
+	StallMaxMs      *float64 `json:"stall_max_ms"`
+	StallTicks      *int64   `json:"stall_ticks"`
+	StallPinned     bool     `json:"stall_pinned"`
+	// the heartbeat's CPU was in the run's CPUs, or the parent left them
+	StallShared bool     `json:"stall_shared"`
+	ProbeLateMs *float64 `json:"probe_late_ms"`
+	Stalled     bool     `json:"stalled"`
 
 	Messages            int    `json:"messages"`
 	Unanswered          int    `json:"unanswered"`
@@ -113,6 +141,8 @@ type perfNode struct {
 	NodeCPUS       *float64 `json:"node_cpu_s"`
 	NodeUtil       *float64 `json:"node_utilisation"`
 	NodeBusyUtil   *float64 `json:"node_busy_utilisation"`
+	NodeTaskUtil   *float64 `json:"node_task_utilisation"`
+	NodeTickUtil   *float64 `json:"node_tick_utilisation"`
 	ParentUtil     *float64 `json:"parent_utilisation"`
 	CorePerCell    *float64 `json:"node_core_ns_per_cell"`
 	Step           int      `json:"step"`
@@ -143,25 +173,45 @@ func (r perfRow) unpinned() bool { return r.perfNode != nil && !r.AffinityOK }
 func (r perfRow) unchecked() bool { return r.SeriesEligible && !r.NoiseChecked }
 
 func (r perfRow) clean() bool {
-	return !r.Warmup && !r.broken() && !r.limited() && !r.Noisy && !r.unchecked() && !r.unpinned()
+	return !r.Warmup && !r.broken() && !r.limited() && !r.Noisy && !r.unchecked() && !r.unpinned() && !r.Stalled
 }
 
 type perfEnv struct {
-	CPUModel       string   `json:"cpu_model"`
-	Kernel         string   `json:"kernel"`
-	NumCPU         int      `json:"num_cpu"`
-	AllowedCPUs    []int    `json:"allowed_cpus"`
-	NodeCPUs       []int    `json:"node_cpus"`
-	NodeSiblings   []int    `json:"node_siblings"`
-	LoadCPUs       []int    `json:"load_cpus"`
-	TopologyKnown  bool     `json:"topology_known"`
-	Virtualized    *bool    `json:"virtualized"`
-	NoiseScope     *string  `json:"noise_scope"`
-	Governors      []string `json:"governors"`
-	GoVersion      string   `json:"go_version"`
-	MemlockBudget  *uint64  `json:"memlock_budget"`
-	GOOS           string   `json:"goos"`
-	SeriesEligible bool     `json:"series_eligible"`
+	CPUModel       string         `json:"cpu_model"`
+	Kernel         string         `json:"kernel"`
+	NumCPU         int            `json:"num_cpu"`
+	AllowedCPUs    []int          `json:"allowed_cpus"`
+	NodeCPUs       []int          `json:"node_cpus"`
+	NodeSiblings   []int          `json:"node_siblings"`
+	LoadCPUs       []int          `json:"load_cpus"`
+	SpareCPUs      []int          `json:"spare_cpus"`
+	TopologyKnown  bool           `json:"topology_known"`
+	Virtualized    *bool          `json:"virtualized"`
+	NoiseScope     *string        `json:"noise_scope"`
+	Governors      []string       `json:"governors"`
+	GoVersion      string         `json:"go_version"`
+	MemlockBudget  *uint64        `json:"memlock_budget"`
+	GOOS           string         `json:"goos"`
+	SeriesEligible bool           `json:"series_eligible"`
+	Heartbeat      *perfHeartbeat `json:"heartbeat"`
+	// null when the kernel config could not be read
+	KernelAccounting *perf.Accounting `json:"kernel_accounting"`
+	// "quiet-idle", "quiet-idle-irqtime" or null when idle is not exact
+	NoiseMeasure     *string `json:"noise_measure"`
+	IdleExact        bool    `json:"idle_exact"`
+	KsoftirqdVisible bool    `json:"ksoftirqd_visible"`
+	ksoftirqdAll     []int
+	ksoftirqdNode    []int
+	ksoftirqdSpare   []int
+	// the path of the running binary: a series reads it from the container's
+	// own file system, not from a mount of the host
+	Executable string `json:"executable"`
+}
+
+type perfHeartbeat struct {
+	CPU      *int    `json:"cpu"`
+	Pinned   bool    `json:"pinned"`
+	PeriodMs float64 `json:"period_ms"`
 }
 
 // a recorded series runs on linux alone: elsewhere there is neither mlock nor
@@ -170,7 +220,7 @@ func seriesEligible(goos string) bool { return goos == "linux" }
 
 func perfEnvironment(p perfPlan) perfEnv {
 	e := perfEnv{CPUModel: cpuModel(), Kernel: kernelRelease(), NumCPU: runtime.NumCPU(), AllowedCPUs: perf.Allowed(),
-		NodeCPUs: p.topo.Node, NodeSiblings: p.topo.Siblings, LoadCPUs: p.topo.Load, TopologyKnown: p.topo.Known,
+		NodeCPUs: p.topo.Node, NodeSiblings: p.topo.Siblings, LoadCPUs: p.topo.Load, SpareCPUs: p.spare, TopologyKnown: p.topo.Known,
 		Governors: governors(), GoVersion: runtime.Version(), GOOS: runtime.GOOS, SeriesEligible: seriesEligible(runtime.GOOS)}
 	if v, ok := perf.Virtualized(); ok {
 		e.Virtualized = &v
@@ -183,107 +233,270 @@ func perfEnvironment(p perfPlan) perfEnv {
 	if b, err := secmem.MemlockBudget(); err == nil {
 		e.MemlockBudget = &b
 	}
+	e.Executable, _ = os.Executable()
+	if a, ok := perf.KernelAccounting(); ok {
+		e.KernelAccounting, e.IdleExact = &a, a.IdleExact()
+		if e.IdleExact {
+			measure := "quiet-idle"
+			if a.IrqTimeOn() {
+				measure = "quiet-idle-irqtime"
+			}
+			e.NoiseMeasure = &measure
+		}
+	}
+	e.ksoftirqdAll = perf.FindKsoftirqd(e.AllowedCPUs)
+	e.KsoftirqdVisible = e.ksoftirqdAll != nil
+	if len(p.topo.Node) > 0 {
+		e.ksoftirqdNode = perf.FindKsoftirqd(slices.Concat(p.topo.Node, p.topo.Siblings, p.topo.Load))
+	}
+	if len(p.spare) > 0 {
+		e.ksoftirqdSpare = perf.FindKsoftirqd(p.spare)
+	}
 	return e
 }
 
-// what one reading around the window holds: the parent's processor time and
-// the CPU columns of the run are read just before and after the child's
-// snapshot, and the middle of the two goes into the figures
-type windowSnap struct {
-	at      time.Time
-	child   perf.Snapshot
-	parent  time.Duration
-	node    perf.CPUTimes
-	scope   perf.CPUTimes
-	hostOK  bool
-	skew    time.Duration
-	childOK bool
+// foreign cores between two readings by idle time, signed, with the bound
+// below which the measure itself is wrong. own is the parent, the child when
+// both readings have it, and the heartbeat when its CPU is in the scope; irq
+// and softirq are exact and outside getrusage only with irq time accounting,
+// and then they are taken out of busy
+// inRun lets the run's own window judge as well: in latency the stand's own
+// traffic is light and fixed, so its residual does not follow the outcome
+type noiseRule struct {
+	scope      []int
+	irqTime    bool
+	heartbeat  bool
+	childCores int
+	inRun      bool
 }
 
-func takeSnap(child *perf.Child, nodeCPUs, scope []int) (windowSnap, error) {
-	p0, _ := cputime.Process()
-	n0, okN0 := perf.HostTimes(nodeCPUs)
-	s0, okS0 := perf.HostTimes(scope)
-	before := time.Now()
+func (n noiseRule) reading(a, b windowSnap) metrics.NoiseReading {
+	nan := metrics.NoiseReading{Foreign: math.NaN(), Bound: math.NaN()}
+	if !a.hostOK || !b.hostOK {
+		return nan
+	}
+	wall := b.at.Sub(a.at)
+	d := b.scope.Sub(a.scope)
+	var exclude time.Duration
+	cols := 2
+	if n.irqTime {
+		exclude, cols = d.Irq+d.Softirq, 4
+	}
+	busy, ok := metrics.BusyFromIdle(len(n.scope), wall, d.Idle+d.Iowait, exclude)
+	if !ok {
+		return nan
+	}
+	child := 0
+	if a.childOK && b.childOK {
+		child = n.childCores
+	}
+	slack := metrics.ReadSlack(len(n.scope), a.span, b.span, child, a.off, b.off)
+	return metrics.NoiseReading{Foreign: metrics.ForeignCores(busy, n.own(a, b), wall), Bound: metrics.NoiseBound(cols, len(n.scope), perf.StatTick, slack, wall)}
+}
+
+// the noise fields of a run: the verdict from the quiet windows before and
+// after it, the measured window a check of the accounting unless inRun
+func (n noiseRule) apply(row *perfRow, pre, post, run [2]windowSnap, limit float64, exact bool) {
+	before, after, during := n.reading(pre[0], pre[1]), n.reading(post[0], post[1]), n.reading(run[0], run[1])
+	row.ForeignPre, row.ForeignPost, row.ForeignRun, row.NoiseBoundRun = opt(before.Foreign), opt(after.Foreign), opt(during.Foreign), opt(during.Bound)
+	judged := []metrics.NoiseReading{before, after}
+	if n.inRun {
+		judged = append(judged, during)
+	}
+	worst := math.Inf(-1)
+	for _, r := range judged {
+		worst = max(worst, r.Foreign)
+	}
+	row.ForeignCores = opt(worst)
+	row.NoiseChecked, row.Noisy = metrics.NoiseVerdict(judged, during, limit, exact)
+	span := time.Duration(0)
+	for _, s := range []windowSnap{pre[0], pre[1], run[0], run[1], post[0], post[1]} {
+		span = max(span, s.span)
+	}
+	row.ReadSpanUs = opt(float64(span) / float64(time.Microsecond))
+}
+
+func (n noiseRule) own(a, b windowSnap) time.Duration {
+	own := b.parent - a.parent
+	if a.childOK && b.childOK {
+		own += time.Duration(b.child.CPUNs - a.child.CPUNs)
+	}
+	if n.heartbeat && a.beatOK && b.beatOK {
+		own += time.Duration(b.beat.CPUNs - a.beat.CPUNs)
+	}
+	return own
+}
+
+// a reading, q of sleep and a reading, while the stand sends nothing
+func quiet(child *perf.Child, hb *perf.Heartbeat, sets snapSets, q time.Duration) (a, b windowSnap, err error) {
+	if a, err = takeSnap(child, hb, sets); err != nil {
+		return a, b, err
+	}
+	time.Sleep(q)
+	b, err = takeSnap(child, hb, sets)
+	return a, b, err
+}
+
+// one reading: a beat of the heartbeat first, then the scheduler diagnostics,
+// then the host bracket with the parent's processor time and one read of
+// /proc/stat for both sets, and last the child's snapshot. at is the middle of
+// the host bracket and stands for the moment of the host reading; off is how
+// much later the child's processor time was read
+type windowSnap struct {
+	marked      time.Time
+	beat        perf.Beat
+	beatOK      bool
+	scopeTask   time.Duration
+	nodeTask    time.Duration
+	taskOK      bool
+	ksoftirqd   time.Duration
+	ksoftirqdOK bool
+	at          time.Time
+	span        time.Duration
+	parent      time.Duration
+	node        perf.CPUTimes
+	scope       perf.CPUTimes
+	hostOK      bool
+	child       perf.Snapshot
+	childOK     bool
+	skew        time.Duration
+	off         time.Duration
+}
+
+type snapSets struct {
+	node, scope, ksoftirqd []int
+}
+
+func takeSnap(child *perf.Child, hb *perf.Heartbeat, sets snapSets) (windowSnap, error) {
 	var w windowSnap
+	if hb != nil {
+		b, err := hb.Mark()
+		if err != nil {
+			return w, stageError{"heartbeat", err}
+		}
+		w.beat, w.beatOK = b, true
+	}
+	w.marked = time.Now()
+	var okS, okN bool
+	w.scopeTask, okS = perf.HostTask(sets.scope)
+	w.nodeTask, okN = perf.HostTask(sets.node)
+	w.taskOK = okS && (len(sets.node) == 0 || okN)
+	w.ksoftirqd, w.ksoftirqdOK = perf.TaskCPU(sets.ksoftirqd)
+	t0 := time.Now()
+	p0, _ := cputime.Process()
+	host, ok := perf.HostTimesSets(sets.scope, sets.node)
+	p1, _ := cputime.Process()
+	t1 := time.Now()
+	w.at, w.span, w.parent = t0.Add(t1.Sub(t0)/2), t1.Sub(t0), p0+(p1-p0)/2
+	if ok {
+		w.scope, w.node, w.hostOK = host[0], host[1], true
+	}
 	if child != nil {
+		before := time.Now()
 		s, err := child.Snap()
 		if err != nil {
-			return w, err
+			return w, fmt.Errorf("%w; child stderr: %s", err, child.Stderr())
 		}
+		after := time.Now()
 		w.child, w.childOK = s, true
+		w.skew, w.off = after.Sub(before), after.Sub(w.at)
 	}
-	after := time.Now()
-	p1, _ := cputime.Process()
-	n1, okN1 := perf.HostTimes(nodeCPUs)
-	s1, okS1 := perf.HostTimes(scope)
-	w.at = before.Add(after.Sub(before) / 2)
-	w.parent = p0 + (p1-p0)/2
-	w.node, w.scope = n0.Mid(n1), s0.Mid(s1)
-	w.hostOK = okS0 && okS1 && (len(nodeCPUs) == 0 || okN0 && okN1)
-	w.skew = after.Sub(before)
 	return w, nil
 }
 
-// the two readings of a run, taken by their own goroutine: the first a warmup
-// after the window opens, the second when the flows stop. The window callback
-// only signals
+// the two readings of a run, taken by their own goroutine, and the beat H0 at
+// the opening of the window. The probe's own timers, at the end of the warmup
+// and at the end of the window, measure how late the parent ran: they do not
+// depend on the send schedule or on the child
 type probe struct {
-	opened, closed, quit chan struct{}
-	done                 chan probeResult
+	opened       chan time.Time
+	closed, quit chan struct{}
+	done         chan probeResult
 }
 
 type probeResult struct {
+	open        time.Time
+	h0          perf.Beat
 	first, last windowSnap
-	err         error
+	// since open: when the warmup and the deadline timers fired
+	firedWarmup, firedDeadline time.Duration
+	err                        error
 }
 
-func startProbe(warmup time.Duration, take func() (windowSnap, error)) *probe {
-	p := &probe{opened: make(chan struct{}, 1), closed: make(chan struct{}, 1), quit: make(chan struct{}), done: make(chan probeResult, 1)}
+func startProbe(warmup, until time.Duration, hb *perf.Heartbeat, take func() (windowSnap, error)) *probe {
+	p := &probe{opened: make(chan time.Time, 1), closed: make(chan struct{}, 1), quit: make(chan struct{}), done: make(chan probeResult, 1)}
 	go func() {
 		var res probeResult
 		defer func() { p.done <- res }()
 		select {
-		case <-p.opened:
+		case res.open = <-p.opened:
 		case <-p.quit:
-			res.err = errors.New("the window never opened")
+			res.err = stageError{"window", errors.New("the window never opened")}
 			return
 		}
+		if hb != nil {
+			b, err := hb.Mark()
+			if err != nil {
+				res.err = stageError{"heartbeat", err}
+				return
+			}
+			res.h0 = b
+		}
 		if warmup > 0 {
-			t := time.NewTimer(warmup)
+			t := time.NewTimer(time.Until(res.open.Add(warmup)))
 			select {
 			case <-t.C:
+				res.firedWarmup = time.Since(res.open)
 			case <-p.closed:
 				t.Stop()
-				res.err = errors.New("the window closed within the warmup")
+				res.err = stageError{"window", errors.New("the window closed within the warmup")}
 				return
 			case <-p.quit:
 				t.Stop()
-				res.err = errors.New("the run ended within the warmup")
+				res.err = stageError{"window", errors.New("the run ended within the warmup")}
 				return
 			}
 		}
 		if res.first, res.err = take(); res.err != nil {
+			res.err = atStage("snap first", res.err)
 			return
 		}
-		select {
-		case <-p.closed:
-		case <-p.quit:
-			res.err = errors.New("the run ended before its window closed")
-			return
+		deadline := time.NewTimer(time.Until(res.open.Add(until)))
+		defer deadline.Stop()
+		fired, closed := false, false
+		quit := p.quit
+		for !fired || !closed {
+			select {
+			case <-deadline.C:
+				res.firedDeadline, fired = time.Since(res.open), true
+			case <-p.closed:
+				closed = true
+			case <-quit:
+				// the run may end between the close of its window and the
+				// deadline timer, which is then due within moments
+				if !closed {
+					res.err = stageError{"window", errors.New("the run ended before its window closed")}
+					return
+				}
+				quit = nil
+			}
 		}
 		res.last, res.err = take()
+		res.err = atStage("snap last", res.err)
 	}()
 	return p
 }
 
 func (p *probe) onWindow(open bool) {
-	ch := p.closed
 	if open {
-		ch = p.opened
+		select {
+		case p.opened <- time.Now():
+		default:
+		}
+		return
 	}
 	select {
-	case ch <- struct{}{}:
+	case p.closed <- struct{}{}:
 	default:
 	}
 }
@@ -293,9 +506,20 @@ func (p *probe) wait() probeResult {
 	return <-p.done
 }
 
+// how late the probe's own timers fired; the latency part has no warmup timer
+func (r probeResult) late(warmup, until time.Duration) time.Duration {
+	late := metrics.TimerLate(until, r.firedDeadline)
+	if warmup > 0 {
+		late = max(late, metrics.TimerLate(warmup, r.firedWarmup))
+	}
+	return late
+}
+
+func millis(d time.Duration) *float64 { return opt(float64(d) / float64(time.Millisecond)) }
+
 func seconds(d time.Duration) *float64 { return opt(d.Seconds()) }
 
-func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
+func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat) (perfRow, error) {
 	seed := lab.Derive(p.seed, uint64(r))
 	row := perfRow{Part: c.part, Repeat: r, BaseSeed: p.seed, Seed: seed, Suite: c.suite.String(), KeyMemLevel: c.keymem,
 		Rev: p.rev, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(), NumCPU: runtime.NumCPU(),
@@ -306,7 +530,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
 	if c.keymem != "heap" {
 		pol, err := perf.KeyMemPolicy(c.keymem)
 		if err != nil {
-			return row, err
+			return row, stageError{"keymem", err}
 		}
 		keymem, row.KeyMemPolicy = &pol, pol.String()
 	}
@@ -315,6 +539,18 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
 	var nodeCPUs []int
 	var child *perf.Child
 	warmup := p.warmup
+	ksoftirqd := env.ksoftirqdAll
+	// the load stays off the heartbeat's core, so a late beat is a stop of the
+	// host and not the run's own contention
+	if c.part != "node" && len(p.spare) > 0 {
+		scope, ksoftirqd = p.spare, env.ksoftirqdSpare
+		restore, err := pinParent(p.spare)
+		if err != nil {
+			return row, stageError{"pin", err}
+		}
+		defer restore(p.allowed)
+		row.GOMAXPROCS = runtime.GOMAXPROCS(0)
+	}
 	switch c.part {
 	case "latency":
 		cfg.Flows, cfg.SendEvery, cfg.KeyMem = p.flows, p.send, keymem
@@ -323,16 +559,16 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
 		cfg.Flows, cfg.Window, cfg.FullPayload, cfg.KeyMem = c.flows, p.inflight, true, keymem
 	case "node":
 		nodeCPUs = p.topo.Node[:c.cores]
-		scope = slices.Concat(p.topo.Node, p.topo.Siblings, p.topo.Load)
+		scope, ksoftirqd = slices.Concat(p.topo.Node, p.topo.Siblings, p.topo.Load), env.ksoftirqdNode
 		restore, err := pinParent(p.topo.Load)
 		if err != nil {
-			return row, err
+			return row, stageError{"pin", err}
 		}
 		defer restore(p.allowed)
 		row.GOMAXPROCS = runtime.GOMAXPROCS(0)
 		ch, err := perf.Spawn(context.Background(), perf.ChildConfig{Suite: c.suite, KeyMem: c.keymem, CPUs: nodeCPUs})
 		if err != nil {
-			return row, err
+			return row, stageError{"spawn", err}
 		}
 		child = ch
 		defer child.Kill()
@@ -342,7 +578,12 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
 		nolock, _ := perf.KeyMemPolicy("nolock")
 		cfg.Flows, cfg.Window, cfg.FullPayload, cfg.Exit, cfg.KeyMem = c.circuits*c.cores, p.inflight, true, &exit, &nolock
 	}
-	pr := startProbe(warmup, func() (windowSnap, error) { return takeSnap(child, nodeCPUs, scope) })
+	sets := snapSets{node: nodeCPUs, scope: scope, ksoftirqd: ksoftirqd}
+	pre0, pre1, err := quiet(child, hb, sets, p.quiet)
+	if err != nil {
+		return row, atStage("quiet before", err)
+	}
+	pr := startProbe(warmup, p.duration, hb, func() (windowSnap, error) { return takeSnap(child, hb, sets) })
 	cfg.OnWindow = pr.onWindow
 
 	row.LoadBefore = loadavg()
@@ -350,13 +591,27 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
 	res := pr.wait()
 	row.LoadAfter = loadavg()
 	if err != nil {
-		return row, err
+		return row, stageError{"execute", err}
 	}
 	if res.err != nil {
 		return row, res.err
 	}
 	if len(run.Latency) == 0 {
-		return row, errors.New("no echo came back")
+		return row, stageError{"check", errors.New("no echo came back")}
+	}
+	if err := stall(&row, p, c, hb, res); err != nil {
+		return row, err
+	}
+	var final perf.Snapshot
+	if child != nil {
+		if final, err = child.Close(); err != nil {
+			return row, stageError{"close", fmt.Errorf("%w; child stderr: %s", err, child.Stderr())}
+		}
+	}
+	// the child has ended, so the window after the run reads without it
+	post0, post1, err := quiet(nil, hb, sets, p.quiet)
+	if err != nil {
+		return row, atStage("quiet after", err)
 	}
 	row.Messages, row.Unanswered, row.BrokenFlows = run.Sent, run.Unanswered, run.BrokenFlows
 	row.RelayDroppedCells, row.RelayBrokenCircuits = run.RelayDropped, run.RelayBroken
@@ -376,14 +631,25 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
 	if child != nil {
 		own += time.Duration(last.child.CPUNs - first.child.CPUNs)
 	}
+	rule := noiseRule{scope: scope, irqTime: env.KernelAccounting != nil && env.KernelAccounting.IrqTimeOn(), childCores: c.cores, inRun: c.part == "latency"}
+	if hb != nil {
+		rule.heartbeat = slices.Contains(scope, hb.Ready().CPU)
+	}
+	row.StallShared = rule.heartbeat || c.part != "node" && len(p.spare) > 0 && !parentPinned(p.spare)
+	rule.apply(&row, [2]windowSnap{pre0, pre1}, [2]windowSnap{post0, post1}, [2]windowSnap{first, last}, p.foreign, env.IdleExact)
 	if first.hostOK && last.hostOK {
 		d := last.scope.Sub(first.scope)
-		row.NoiseChecked = true
 		row.HostUserS, row.HostSystemS = seconds(d.User+d.Nice), seconds(d.System)
 		row.HostIrqS, row.HostSoftirqS, row.HostStealS = seconds(d.Irq), seconds(d.Softirq), seconds(d.Steal)
-		fc := metrics.ForeignCores(d.Busy(), own, wall)
-		row.ForeignCores = opt(fc)
-		row.Noisy = fc > p.foreign
+		row.HostIdleS, row.HostIowaitS = seconds(d.Idle), seconds(d.Iowait)
+		row.ForeignTick = opt(metrics.ForeignCores(d.Busy(), rule.own(first, last), wall))
+	}
+	if first.taskOK && last.taskOK {
+		task := last.scopeTask - first.scopeTask
+		row.HostTaskS, row.ForeignSched = seconds(task), opt(metrics.ForeignCores(task, rule.own(first, last), wall))
+	}
+	if first.ksoftirqdOK && last.ksoftirqdOK {
+		row.HostKsoftirqdS = seconds(last.ksoftirqd - first.ksoftirqd)
 	}
 
 	from, to := run.Origin+warmup, run.Origin+p.duration
@@ -416,10 +682,6 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
 		row.perfGoodput = &perfGoodput{Mean: opt(mean), Min: opt(low)}
 	case "node":
 		row.Inflight = intp(p.inflight)
-		final, err := child.Close()
-		if err != nil {
-			return row, fmt.Errorf("%w; child stderr: %s", err, child.Stderr())
-		}
 		k := final.Counters
 		row.RelayDroppedCells, row.RelayBrokenCircuits = k.Dropped, k.Broken
 		row.RelayTimedOut, row.RelayExpired = k.TimedOut, k.Expired
@@ -438,9 +700,19 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
 		n.NodeRate = opt(metrics.CounterRate(first.child.Counters.Delivered, last.child.Counters.Delivered, t))
 		n.NodeCPUS = seconds(childCPU)
 		n.NodeUtil = opt(metrics.Utilisation(childCPU, t, c.cores))
+		// the CPUs of the node are given to the child alone, so all that is not
+		// idle there is the node's work or noise; Δt_h is the host's own bracket,
+		// since the child's clock reads up to a snapshot skew apart
 		busy := math.NaN()
 		if first.hostOK && last.hostOK {
-			busy = metrics.Utilisation(last.node.Sub(first.node).Worked(), t, c.cores)
+			dn := last.node.Sub(first.node)
+			if b, ok := metrics.BusyFromIdle(c.cores, wall, dn.Idle+dn.Iowait, 0); ok && env.IdleExact {
+				busy = metrics.Utilisation(b, wall, c.cores)
+			}
+			n.NodeTickUtil = opt(metrics.Utilisation(dn.Worked(), wall, c.cores))
+		}
+		if first.taskOK && last.taskOK {
+			n.NodeTaskUtil = opt(metrics.Utilisation(last.nodeTask-first.nodeTask, wall, c.cores))
 		}
 		n.NodeBusyUtil = opt(busy)
 		parent := metrics.Utilisation(last.parent-first.parent, t, len(p.topo.Load))
@@ -455,8 +727,66 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
 	return row, nil
 }
 
-// the parent runs on the load CPUs while a node cell runs, with GOMAXPROCS set
-// by hand so the runtime does not follow the mask on its own
+// the stop of the host over [H0, H_last]: H_last is the last snapshot, and in
+// the latency part a beat after Execute, since the echoes of the drain enter
+// p99
+func stall(row *perfRow, p perfPlan, c perfCell, hb *perf.Heartbeat, res probeResult) error {
+	in := stallInput{res: res, beat: hb != nil, warmup: p.warmupOf(c.part), until: p.duration, limit: p.stallLimit(c.part)}
+	ended := res.last.marked
+	if c.part == "latency" {
+		if hb != nil {
+			b, err := hb.Mark()
+			if err != nil {
+				return stageError{"heartbeat", err}
+			}
+			in.h3 = &b
+		}
+		ended = time.Now()
+	}
+	if hb != nil {
+		in.pinned = hb.Ready().Pinned
+	}
+	row.WindowStartedAt, row.WindowEndedAt = stamp(res.open), stamp(ended)
+	in.apply(row)
+	return nil
+}
+
+func (p perfPlan) stallLimit(part string) time.Duration {
+	if part == "latency" {
+		return p.maxStallLatency
+	}
+	return p.maxStall
+}
+
+// what the beats and the probe timers of a run say; h3 is the beat after
+// Execute in the latency part, and beat is false when there was no heartbeat
+type stallInput struct {
+	res                  probeResult
+	h3                   *perf.Beat
+	beat, pinned         bool
+	warmup, until, limit time.Duration
+}
+
+func (s stallInput) apply(row *perfRow) {
+	last, worst := s.res.last.beat, max(s.res.first.beat.MaxLateNs, s.res.last.beat.MaxLateNs)
+	if s.h3 != nil {
+		last, worst = *s.h3, max(worst, s.h3.MaxLateNs)
+	}
+	late := s.res.late(s.warmup, s.until)
+	row.ProbeLateMs = millis(late)
+	var lost time.Duration
+	if s.beat {
+		lost = time.Duration(last.LostNs - s.res.h0.LostNs)
+		ticks := last.Ticks - s.res.h0.Ticks
+		row.StallLostMs, row.StallMaxMs, row.StallTicks = millis(lost), millis(time.Duration(worst)), &ticks
+		row.StallPinned = s.pinned
+	}
+	row.Stalled = metrics.Stalled(lost, late, s.limit)
+}
+
+// the parent runs on the load CPUs while a cell runs, the topology's in the
+// node part and the spare ones in chain and latency, with GOMAXPROCS set by
+// hand so the runtime does not follow the mask on its own
 func pinParent(load []int) (func([]int), error) {
 	procs := runtime.GOMAXPROCS(0)
 	if _, err := perf.Pin(load); err != nil {

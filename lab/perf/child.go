@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,15 +35,19 @@ func KeyMemPolicy(level string) (secmem.Policy, error) {
 	return secmem.Policy{}, fmt.Errorf("perf: keymem level %q", level)
 }
 
-// a binary that may be started as the child calls this first with its
-// arguments; handled is true when it ran as the child, and code is its exit
-// status: 0 done, 1 the relay or the pinning failed, 2 a protocol error
+// a binary that may be started as the child or the heartbeat calls this first
+// with its arguments; handled is true when it ran as one of them, and code is
+// its exit status: 0 done, 1 the relay or the pinning failed, 2 a protocol
+// error
 func MaybeRunChild(args []string) (handled bool, code int) {
-	if len(args) == 0 || args[0] != childArg {
+	if len(args) == 0 || args[0] != childArg && args[0] != heartbeatArg {
 		return false, 0
 	}
 	if len(args) != 1 {
 		return true, 2
+	}
+	if args[0] == heartbeatArg {
+		return true, runHeartbeat(os.Stdin, os.Stdout)
 	}
 	return true, runChild(os.Stdin, os.Stdout)
 }
@@ -132,17 +137,20 @@ func childEnv() []string {
 	return env
 }
 
-// the parent's handle on a running child
-type Child struct {
-	cancel context.CancelFunc
-	stdin  io.WriteCloser
-	lines  chan []byte
-	ready  Ready
-	stderr *limitedBuffer
-	waited chan error
-	done   chan struct{}
-	stop   sync.Once
-	closed bool
+// a process of this binary under the parent: one config line in, one answer
+// line per command out, stderr kept in memory
+type proc struct {
+	cancel  context.CancelFunc
+	stdin   io.WriteCloser
+	lines   chan []byte
+	stderr  *limitedBuffer
+	waited  chan error
+	done    chan struct{}
+	stop    sync.Once
+	closed  bool
+	timeout time.Duration
+	pid     int
+	first   json.RawMessage
 }
 
 type limitedBuffer struct {
@@ -165,16 +173,19 @@ func (b *limitedBuffer) String() string {
 	return b.buf.String()
 }
 
-// starts this binary as the child and waits for its relay; the child's stderr
-// stays in memory, at most 64 KiB of it, and is shown only through Stderr
-func Spawn(ctx context.Context, cfg ChildConfig) (*Child, error) {
+// starts this binary with arg in dir, the parent's when empty, sends cfg and
+// waits for the first answer, which stays in first; every answer comes within
+// timeout, or the process is killed. The child's stderr stays in memory, at
+// most 64 KiB of it. On an error after the start the killed process comes back
+// with it, so a caller may wait for it
+func spawn(ctx context.Context, dir, arg string, cfg any, timeout time.Duration) (*proc, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(ctx, exe, childArg)
-	cmd.Dir = cfg.Dir
+	cmd := exec.CommandContext(ctx, exe, arg)
+	cmd.Dir = dir
 	cmd.Env = childEnv()
 	stderr := &limitedBuffer{}
 	cmd.Stderr = stderr
@@ -192,93 +203,147 @@ func Spawn(ctx context.Context, cfg ChildConfig) (*Child, error) {
 		cancel()
 		return nil, err
 	}
-	c := &Child{cancel: cancel, stdin: stdin, lines: make(chan []byte, 4), stderr: stderr, waited: make(chan error, 1), done: make(chan struct{})}
+	p := &proc{cancel: cancel, stdin: stdin, lines: make(chan []byte, 4), stderr: stderr, waited: make(chan error, 1),
+		done: make(chan struct{}), timeout: timeout, pid: cmd.Process.Pid}
 	go func() {
 		out := bufio.NewScanner(stdout)
 		// lines nobody waits for are read and dropped, so Wait always runs
 		for out.Scan() {
 			select {
-			case c.lines <- bytes.Clone(out.Bytes()):
-			case <-c.done:
+			case p.lines <- bytes.Clone(out.Bytes()):
+			case <-p.done:
 			}
 		}
-		close(c.lines)
-		c.waited <- cmd.Wait()
+		close(p.lines)
+		p.waited <- cmd.Wait()
 	}()
 	if err := writeLine(stdin, cfg); err != nil {
-		c.Kill()
-		return nil, err
+		p.kill()
+		return p, err
 	}
-	if err := c.answer(&c.ready); err != nil {
-		c.Kill()
-		return nil, fmt.Errorf("%w; child stderr: %s", err, c.Stderr())
+	if err := p.answer(&p.first); err != nil {
+		p.kill()
+		return p, fmt.Errorf("%w; child stderr: %s", err, p.stderrHead())
 	}
-	return c, nil
+	return p, nil
 }
 
-// ends the child at once, for a run that failed
-func (c *Child) Kill() {
-	c.closed = true
-	c.stop.Do(func() { close(c.done) })
-	c.cancel()
-	_ = c.stdin.Close()
+// a fatal error in the runtime prints stacks with their argument words
+// whatever GOTRACEBACK says, and the stderr goes into an error that reaches a
+// file, so it is cut at the first stack
+func (p *proc) stderrHead() string { return stackless(p.stderr.String()) }
+
+func stackless(s string) string {
+	for i := 0; i < len(s); {
+		line, _, _ := strings.Cut(s[i:], "\n")
+		if strings.HasPrefix(line, "goroutine ") || line == "runtime stack:" {
+			return s[:i] + "[stack cut]\n"
+		}
+		i += len(line) + 1
+	}
+	return s
 }
 
-func (c *Child) answer(v any) error {
-	timer := time.NewTimer(answerTimeout)
+func (p *proc) kill() {
+	p.closed = true
+	p.stop.Do(func() { close(p.done) })
+	p.cancel()
+	_ = p.stdin.Close()
+}
+
+func (p *proc) answer(v any) error {
+	timer := time.NewTimer(p.timeout)
 	defer timer.Stop()
 	select {
-	case line, ok := <-c.lines:
+	case line, ok := <-p.lines:
 		if !ok {
 			return errors.New("perf: the child ended")
 		}
 		return json.Unmarshal(line, v)
 	case <-timer.C:
-		c.Kill()
-		return fmt.Errorf("perf: no answer from the child in %v", answerTimeout)
+		p.kill()
+		return fmt.Errorf("perf: no answer from the child in %v", p.timeout)
 	}
 }
+
+func (p *proc) ask(cmd string, v any) error {
+	if p.closed {
+		return errors.New("perf: child closed")
+	}
+	if _, err := io.WriteString(p.stdin, cmd+"\n"); err != nil {
+		return err
+	}
+	return p.answer(v)
+}
+
+// ends stdin and, when final is not nil, takes the last answer into it; an
+// exit status other than 0 is an error
+func (p *proc) close(final any) error {
+	if p.closed {
+		return errors.New("perf: child closed")
+	}
+	p.closed = true
+	_ = p.stdin.Close()
+	var err error
+	if final != nil {
+		err = p.answer(final)
+	}
+	p.stop.Do(func() { close(p.done) })
+	timer := time.NewTimer(p.timeout)
+	defer timer.Stop()
+	select {
+	case werr := <-p.waited:
+		if err == nil && werr != nil {
+			err = fmt.Errorf("perf: child: %w", werr)
+		}
+	case <-timer.C:
+		if err == nil {
+			err = fmt.Errorf("perf: the child did not exit in %v", p.timeout)
+		}
+	}
+	p.cancel()
+	return err
+}
+
+// the parent's handle on a running child
+type Child struct {
+	p     *proc
+	ready Ready
+}
+
+// starts this binary as the child and waits for its relay; the child's stderr
+// is shown only through Stderr
+func Spawn(ctx context.Context, cfg ChildConfig) (*Child, error) {
+	p, err := spawn(ctx, cfg.Dir, childArg, cfg, answerTimeout)
+	if err != nil {
+		return nil, err
+	}
+	c := &Child{p: p}
+	if err := json.Unmarshal(p.first, &c.ready); err != nil {
+		p.kill()
+		return nil, err
+	}
+	return c, nil
+}
+
+// ends the child at once, for a run that failed
+func (c *Child) Kill() { c.p.kill() }
 
 func (c *Child) Ready() Ready { return c.ready }
 
 func (c *Child) Node() client.Node { return client.Node{Addr: c.ready.Addr, StaticPub: c.ready.Pub} }
 
-func (c *Child) Stderr() string { return c.stderr.String() }
+// the child's stderr up to its first stack
+func (c *Child) Stderr() string { return c.p.stderrHead() }
 
 func (c *Child) Snap() (Snapshot, error) {
 	var s Snapshot
-	if c.closed {
-		return s, errors.New("perf: child closed")
-	}
-	if _, err := io.WriteString(c.stdin, cmdSnap+"\n"); err != nil {
-		return s, err
-	}
-	return s, c.answer(&s)
+	return s, c.p.ask(cmdSnap, &s)
 }
 
 // ends stdin, which stops the relay and releases its key, and takes the final
 // snapshot; an exit status other than 0 is an error
 func (c *Child) Close() (Snapshot, error) {
 	var s Snapshot
-	if c.closed {
-		return s, errors.New("perf: child closed")
-	}
-	c.closed = true
-	_ = c.stdin.Close()
-	err := c.answer(&s)
-	c.stop.Do(func() { close(c.done) })
-	timer := time.NewTimer(answerTimeout)
-	defer timer.Stop()
-	select {
-	case werr := <-c.waited:
-		if err == nil && werr != nil {
-			err = fmt.Errorf("perf: child: %w", werr)
-		}
-	case <-timer.C:
-		if err == nil {
-			err = fmt.Errorf("perf: the child did not exit in %v", answerTimeout)
-		}
-	}
-	c.cancel()
-	return s, err
+	return s, c.p.close(&s)
 }
