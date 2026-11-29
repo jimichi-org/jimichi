@@ -11,6 +11,7 @@ import (
 
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/lab"
+	"github.com/jimichi-org/jimichi/lab/cputime"
 	"github.com/jimichi-org/jimichi/lab/metrics"
 	"github.com/jimichi-org/jimichi/lab/perf"
 )
@@ -200,7 +201,7 @@ type windowSnap struct {
 }
 
 func takeSnap(child *perf.Child, nodeCPUs, scope []int) (windowSnap, error) {
-	p0, _ := perf.ProcessCPU()
+	p0, _ := cputime.Process()
 	n0, okN0 := perf.HostTimes(nodeCPUs)
 	s0, okS0 := perf.HostTimes(scope)
 	before := time.Now()
@@ -213,7 +214,7 @@ func takeSnap(child *perf.Child, nodeCPUs, scope []int) (windowSnap, error) {
 		w.child, w.childOK = s, true
 	}
 	after := time.Now()
-	p1, _ := perf.ProcessCPU()
+	p1, _ := cputime.Process()
 	n1, okN1 := perf.HostTimes(nodeCPUs)
 	s1, okS1 := perf.HostTimes(scope)
 	w.at = before.Add(after.Sub(before) / 2)
@@ -406,7 +407,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int) (perfRow, error) {
 		}
 		ch := &perfChain{WarmupS: warmup.Seconds(), WindowS: seconds(window), Echoes: echoes,
 			Throughput: opt(metrics.RateWithin(run.Completed, from, to))}
-		if _, ok := perf.ProcessCPU(); ok {
+		if _, ok := cputime.Process(); ok {
 			ch.ProcessCPUS = seconds(own)
 			ch.ProcessUtil = opt(metrics.Utilisation(own, wall, runtime.GOMAXPROCS(0)))
 		}
