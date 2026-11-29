@@ -8,7 +8,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/jimichi-org/jimichi/lab/perf"
 )
@@ -68,4 +70,57 @@ func TestPerfNodeFromTheCommandLine(t *testing.T) {
 			t.Fatalf("row noise_checked %v, node_busy_utilisation %v, bound %v: want all on a tickless kernel", r["noise_checked"], r["node_busy_utilisation"], r["bound"])
 		}
 	}
+}
+
+// the rows of a series live to its end, so a row that holds its run keeps the
+// samples of every run until memory runs out. Each echo leaves its latency,
+// completion time and flow (3 x 8 bytes) in the run, so a retained run keeps 24
+// bytes per echo or more. The first run of a process leaves one-time setup of
+// its own, so it runs before the baseline
+func TestPerfRowKeepsNoRun(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs a chain for seconds")
+	}
+	f := perfFlags{explicit: map[string]bool{"perf-parts": true, "perf-keymem": true, "perf-flows": true},
+		parts: "chain", keymem: "nolock", cores: "1,2", circuits: "1,2", ladder: "4,8", inflight: 8,
+		warmup: 100 * time.Millisecond, duration: time.Second, flows: 4, send: 20 * time.Millisecond,
+		plateau: 0.05, margin: 0.05, maxForeign: 0.25, maxStall: 100 * time.Millisecond,
+		maxStallLatency: 25 * time.Millisecond, quiet: 100 * time.Millisecond,
+		claims: 1, repeats: 1, seed: 1, rev: testRev, out: t.TempDir()}
+	var errOut bytes.Buffer
+	plan, code := planPerf(f, &errOut)
+	if code != 0 {
+		t.Fatalf("planPerf exit %d: %s", code, errOut.String())
+	}
+	env := perfEnvironment(plan)
+	cell := plan.cells()[0]
+	if _, err := runPerfCell(plan, env, cell, 0, nil); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	var before runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	rows := []perfRow{}
+	echoes := 0
+	for r := range 3 {
+		row, err := runPerfCell(plan, env, cell, r, nil)
+		if err != nil {
+			t.Fatalf("run %d: %v", r, err)
+		}
+		rows = append(rows, row)
+		echoes += row.perfChain.Echoes
+	}
+	var after runtime.MemStats
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	kept := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	if echoes == 0 {
+		t.Fatal("no echoes")
+	}
+	t.Logf("%d rows keep %d bytes over %d echoes", len(rows), kept, echoes)
+	if kept >= int64(24*echoes) {
+		t.Fatalf("%d rows keep %d bytes over %d echoes: a row holds its run", len(rows), kept, echoes)
+	}
+	runtime.KeepAlive(rows)
 }
