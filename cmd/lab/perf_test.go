@@ -60,6 +60,8 @@ func TestPerfRefusals(t *testing.T) {
 		{"stall the window", perfArgs("-perf-max-stall", "8s"), "-perf-max-stall 8s"},
 		{"latency stall 0", perfArgs("-perf-max-stall-latency", "0"), "-perf-max-stall-latency 0s"},
 		{"latency stall the window", perfArgs("-perf-max-stall-latency", "10s"), "-perf-max-stall-latency 10s"},
+		{"quiet 0", perfArgs("-perf-quiet", "0"), "-perf-quiet 0s: above 0 and at most -duration"},
+		{"quiet over the run", perfArgs("-perf-quiet", "11s"), "-perf-quiet 11s"},
 		{"repeats", perfArgs("-repeats", "0"), "-repeats"},
 		{"repeats over", perfArgs("-repeats", "1001"), "-repeats"},
 		{"flows", perfArgs("-flows", "65"), "-flows"},
@@ -129,11 +131,12 @@ type rowSpec struct {
 	bound               string
 	foreign             *float64
 	noisy, warmup       bool
-	stalled             bool
+	stalled, unchecked  bool
 }
 
 func synthRow(s rowSpec) perfRow {
-	r := perfRow{Part: s.part, Suite: s.suite, KeyMemLevel: s.keymem, Repeat: s.repeat, ForeignCores: s.foreign, Noisy: s.noisy, Warmup: s.warmup, Stalled: s.stalled}
+	r := perfRow{Part: s.part, Suite: s.suite, KeyMemLevel: s.keymem, Repeat: s.repeat, ForeignCores: s.foreign, Noisy: s.noisy, Warmup: s.warmup, Stalled: s.stalled,
+		NoiseChecked: !s.unchecked}
 	v := opt(s.value)
 	switch s.part {
 	case "latency":
@@ -388,8 +391,11 @@ func TestPerfSummaryKnownAnswer(t *testing.T) {
 	})
 
 	t.Run("foreign trend and noise", func(t *testing.T) {
-		// step 1 {0.05, 0.07, 0.06}, step K {0.30, 0.10, 0.12}: 0.12 - 0.06 =
-		// 0.06, the noisy 0.30 included; it stays out of the medians
+		// step 1 {0.05, 0.07, 0.06}, median 0.06; step K {0.30, 0.10, 0.12}
+		// with the noisy 0.30, median 0.12: trend 0.12 - 0.06 = 0.06. A stalled
+		// 2.0 would make it {0.10, 0.12, 0.30, 2.0}, median 0.21 and trend 0.15;
+		// an unchecked -0.5 would make it {-0.5, 0.10, 0.12, 0.30}, median 0.11
+		// and trend 0.05; both stay out
 		var rows []perfRow
 		for r, fc := range []float64{0.05, 0.07, 0.06} {
 			rows = append(rows, synthRow(rowSpec{part: "chain", suite: c, keymem: "heap", repeat: r, a: 1, value: 1000, foreign: fp(fc)}))
@@ -400,8 +406,12 @@ func TestPerfSummaryKnownAnswer(t *testing.T) {
 		rows = append(rows, synthRow(rowSpec{part: "chain", suite: c, keymem: "heap", a: 2, value: 1e9, warmup: true}))
 		// a linux run whose host load was never read is not clean either
 		unread := synthRow(rowSpec{part: "chain", suite: c, keymem: "heap", repeat: 3, a: 2, value: 1e6})
-		unread.SeriesEligible = true
-		rows = append(rows, unread)
+		unread.SeriesEligible, unread.NoiseChecked = true, false
+		rows = append(rows, unread,
+			synthRow(rowSpec{part: "chain", suite: c, keymem: "heap", repeat: 4, a: 2, value: 1e6, foreign: fp(2.0), stalled: true}))
+		blind := synthRow(rowSpec{part: "chain", suite: c, keymem: "heap", repeat: 5, a: 2, value: 1e6, foreign: fp(-0.5), unchecked: true})
+		blind.SeriesEligible = true
+		rows = append(rows, blind)
 		s := summarisePerf(rows, testPlan([]string{"chain"}, []string{"heap"}, []int{1, 2}, nil, nil, 2))
 		x := satOf(s, "chain", c)
 		if x.ForeignTrend == nil || !near(*x.ForeignTrend, 0.06) {
@@ -413,7 +423,7 @@ func TestPerfSummaryKnownAnswer(t *testing.T) {
 		for _, l := range s.Lines {
 			if l.Part == "chain" && l.Suite == c && *l.Flows == 2 {
 				// clean values 1100 and 1120: median 1110
-				if l.NoisyRuns != 1 || l.Unchecked != 1 || l.Runs != 4 || l.WarmupRuns != 1 || l.CleanRuns != 2 || !near(*l.Metrics["throughput_msgs_per_s"].Median, 1110) {
+				if l.NoisyRuns != 1 || l.Unchecked != 2 || l.StalledRuns != 1 || l.Runs != 6 || l.WarmupRuns != 1 || l.CleanRuns != 2 || !near(*l.Metrics["throughput_msgs_per_s"].Median, 1110) {
 					t.Fatalf("line %+v", l)
 				}
 				return
@@ -432,7 +442,7 @@ func TestPerfLatencyFromTheCommandLine(t *testing.T) {
 	dir := t.TempDir()
 	var out, errOut bytes.Buffer
 	args := []string{"-set", "perf", "-perf-parts", "latency,chain", "-perf-flows", "1,2", "-perf-inflight", "2", "-flows", "2",
-		"-duration", "1s", "-perf-warmup", "100ms", "-send", "20ms", "-repeats", "1", "-rev", testRev, "-out", dir}
+		"-duration", "1s", "-perf-warmup", "100ms", "-send", "20ms", "-repeats", "1", "-perf-quiet", "200ms", "-rev", testRev, "-out", dir}
 	if runtime.GOOS == "linux" {
 		args = append(args, "-perf-keymem", "nolock")
 	}

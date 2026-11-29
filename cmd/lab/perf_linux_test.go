@@ -27,7 +27,7 @@ func TestPerfNodeFromTheCommandLine(t *testing.T) {
 	dir := t.TempDir()
 	var out, errOut bytes.Buffer
 	args := []string{"-set", "perf", "-perf-parts", "node", "-perf-cores", "1", "-perf-circuits", "1,2", "-perf-keymem", "nolock",
-		"-duration", "1s", "-perf-warmup", "100ms", "-perf-inflight", "2", "-repeats", "1", "-rev", testRev, "-out", dir}
+		"-duration", "1s", "-perf-warmup", "100ms", "-perf-inflight", "2", "-repeats", "1", "-perf-quiet", "200ms", "-rev", testRev, "-out", dir}
 	if code := command(args, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errOut.String())
 	}
@@ -46,12 +46,26 @@ func TestPerfNodeFromTheCommandLine(t *testing.T) {
 	if len(rows) != 2*2+1 {
 		t.Fatalf("%d rows, want 4 and a warmup", len(rows))
 	}
+	// noise and the class rest on exact idle; on another kernel they are
+	// undefined, which is logged and not a fault. A stall is not asserted:
+	// a CI runner may stop
+	acc, ok := perf.KernelAccounting()
+	exact := ok && acc.IdleExact()
 	for _, r := range rows {
-		if r["affinity_ok"] != true || r["bound"] == "" || r["bound"] == nil {
-			t.Fatalf("row affinity %v, bound %v", r["affinity_ok"], r["bound"])
+		if r["affinity_ok"] != true || r["node_dumpable"] != 0.0 || r["stall_pinned"] != true {
+			t.Fatalf("row affinity %v, node_dumpable %v, stall_pinned %v: want a pinned, hardened child and a pinned heartbeat", r["affinity_ok"], r["node_dumpable"], r["stall_pinned"])
 		}
-		if r["node_dumpable"] != 0.0 || r["noise_checked"] != true {
-			t.Fatalf("row node_dumpable %v, noise_checked %v: want a hardened child and a read host load", r["node_dumpable"], r["noise_checked"])
+		for _, k := range []string{"foreign_pre_cores", "foreign_post_cores", "foreign_run_cores", "host_idle_s", "window_started_at", "stall_lost_ms"} {
+			if r[k] == nil || r[k] == "" {
+				t.Fatalf("row %s %v, want a value", k, r[k])
+			}
+		}
+		if !exact {
+			t.Logf("accounting %+v (%v): noise_checked %v, node_busy_utilisation %v, bound %q", acc, ok, r["noise_checked"], r["node_busy_utilisation"], r["bound"])
+			continue
+		}
+		if r["noise_checked"] != true || r["node_busy_utilisation"] == nil || r["bound"] == "" || r["bound"] == nil {
+			t.Fatalf("row noise_checked %v, node_busy_utilisation %v, bound %v: want all on a tickless kernel", r["noise_checked"], r["node_busy_utilisation"], r["bound"])
 		}
 	}
 }

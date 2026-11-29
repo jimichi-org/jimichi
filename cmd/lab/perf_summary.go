@@ -74,6 +74,7 @@ type perfPlanOut struct {
 	MaxStallLatMs  float64           `json:"max_stall_latency_ms"`
 	StallPeriodMs  float64           `json:"stall_period_ms"`
 	StallFloorMs   float64           `json:"stall_floor_ms"`
+	QuietMs        float64           `json:"quiet_ms"`
 }
 
 type perfLine struct {
@@ -330,7 +331,7 @@ func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 	s := perfSummary{
 		Plan: perfPlanOut{Flags: p.flags, OrderStream: lab.StreamPerfOrder, ClaimsM: p.claims, Margin: p.margin,
 			PlateauTol: p.plateau, BoundThreshold: perfBoundThreshold, MaxForeign: p.foreign,
-			MaxStallMs: msOf(p.maxStall), MaxStallLatMs: msOf(p.maxStallLatency), StallPeriodMs: msOf(perf.StallPeriod), StallFloorMs: msOf(perf.StallFloor)},
+			MaxStallMs: msOf(p.maxStall), MaxStallLatMs: msOf(p.maxStallLatency), StallPeriodMs: msOf(perf.StallPeriod), StallFloorMs: msOf(perf.StallFloor), QuietMs: msOf(p.quiet)},
 		Lines: []perfLine{}, Saturation: []perfSaturation{}, Suites: []perfSuiteCmp{}, Cost: []perfCost{},
 		Increments: []perfIncrement{}, Scaling: []perfScaling{}, KeyMem: []perfKeyMem{},
 	}
@@ -399,7 +400,7 @@ func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 		pick := func(c perfCell) []float64 {
 			var v []float64
 			for _, r := range c.rows(rows) {
-				if !r.Warmup && !r.broken() && !r.limited() && !r.unpinned() && !r.Stalled {
+				if r.NoiseChecked && !r.Warmup && !r.broken() && !r.limited() && !r.unpinned() && !r.Stalled {
 					if x := val(r.ForeignCores); !math.IsNaN(x) {
 						v = append(v, x)
 					}

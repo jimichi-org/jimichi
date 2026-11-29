@@ -36,7 +36,7 @@ type perfFlags struct {
 	warmup, duration, send                 time.Duration
 	flows                                  int
 	plateau, margin, maxForeign            float64
-	maxStall, maxStallLatency              time.Duration
+	maxStall, maxStallLatency, quiet       time.Duration
 	claims, repeats                        int
 	seed                                   int64
 	rev, out                               string
@@ -59,14 +59,16 @@ type perfPlan struct {
 	// a run whose heartbeat lost more, or whose probe timers fired later, is
 	// stalled; the latency part has its own limit
 	maxStall, maxStallLatency time.Duration
-	m                         int
-	claims                    int
-	repeats                   int
-	seed                      int64
-	rev, out                  string
-	topo                      perf.Topo
-	allowed                   []int
-	flags                     map[string]string
+	// the length of each quiet window, before and after a run
+	quiet    time.Duration
+	m        int
+	claims   int
+	repeats  int
+	seed     int64
+	rev, out string
+	topo     perf.Topo
+	allowed  []int
+	flags    map[string]string
 }
 
 // one configuration of the set; step is its place on the ladder of its part
@@ -208,6 +210,8 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		return fail("-perf-max-stall %v: above 0 and below the window", f.maxStall)
 	case f.maxStallLatency <= 0 || f.maxStallLatency >= f.duration:
 		return fail("-perf-max-stall-latency %v: above 0 and below the window", f.maxStallLatency)
+	case f.quiet <= 0 || f.quiet > f.duration:
+		return fail("-perf-quiet %v: above 0 and at most -duration", f.quiet)
 	case f.flows < 1 || f.flows > 64:
 		return fail("-flows %d outside 1..64", f.flows)
 	case f.send <= 0:
@@ -218,7 +222,7 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		return fail("-rev %q: the 40 hex digits of the revision", f.rev)
 	}
 	p.duration, p.send, p.flows = f.duration, f.send, f.flows
-	p.maxStall, p.maxStallLatency = f.maxStall, f.maxStallLatency
+	p.maxStall, p.maxStallLatency, p.quiet = f.maxStall, f.maxStallLatency, f.quiet
 	p.m = perfClaims(p.parts, p.cores)
 	p.claims = p.m
 	if f.explicit["claims"] {
@@ -249,6 +253,7 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		"flows_ladder": f.ladder, "inflight": strconv.Itoa(f.inflight), "warmup": f.warmup.String(), "duration": f.duration.String(),
 		"flows": strconv.Itoa(f.flows), "send": f.send.String(), "repeats": strconv.Itoa(f.repeats), "seed": strconv.FormatInt(f.seed, 10),
 		"claims": strconv.Itoa(p.claims), "max_stall": f.maxStall.String(), "max_stall_latency": f.maxStallLatency.String(),
+		"quiet": f.quiet.String(),
 	}
 	return p, 0
 }
@@ -352,7 +357,7 @@ func perfCommand(f perfFlags, stdout, stderr io.Writer) int {
 	}
 	cells := plan.cells()
 	runs := len(cells)*plan.repeats + 1
-	estimate := time.Duration(runs) * (time.Second + plan.duration + time.Second)
+	estimate := time.Duration(runs) * (time.Second + plan.duration + time.Second + 2*plan.quiet)
 	fmt.Fprintf(stdout, "perf: parts %s, keymem %s, %d cells x %d repeats + 1 warmup = %d runs, m %d, about %v\n",
 		strings.Join(plan.parts, ","), strings.Join(plan.levels, ","), len(cells), plan.repeats, runs, plan.claims, estimate.Round(time.Minute))
 	env := perfEnvironment(plan)

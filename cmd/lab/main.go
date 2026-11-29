@@ -213,6 +213,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	perfMaxForeign := fs.Float64("perf-max-foreign", 0.25, "perf set: foreign cores on the run's CPUs that make it noisy")
 	perfMaxStall := fs.Duration("perf-max-stall", 100*time.Millisecond, "perf set: lost heartbeat time or late probe timers that make a chain or node run stalled")
 	perfMaxStallLatency := fs.Duration("perf-max-stall-latency", 25*time.Millisecond, "perf set: the same limit for a latency run")
+	perfQuiet := fs.Duration("perf-quiet", time.Second, "perf set: each of the two quiet windows around a run, where foreign work is measured")
 	benchIn := fs.String("bench-in", "", "bench set: directory of call-<k>.txt files, one go test call each")
 	benchGrace := fs.Duration("bench-grace", 22*time.Minute, "bench set: time a node holds two onion keys per rotation")
 	benchRotate := fs.Duration("bench-rotate", time.Hour, "bench set: onion key rotation period")
@@ -264,7 +265,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 		f := perfFlags{explicit: explicit, positional: fs.NArg(), parts: *perfParts, keymem: *perfKeymem, cores: *perfCores,
 			circuits: *perfCircuits, ladder: *perfFlows, inflight: *perfInflight, warmup: *perfWarmup, duration: *duration,
 			flows: *flows, send: *send, plateau: *perfPlateau, margin: *perfMargin, maxForeign: *perfMaxForeign,
-			maxStall: *perfMaxStall, maxStallLatency: *perfMaxStallLatency,
+			maxStall: *perfMaxStall, maxStallLatency: *perfMaxStallLatency, quiet: *perfQuiet,
 			claims: *claims, repeats: *repeats, seed: *seed, rev: *rev, out: *out}
 		// the perf set has defaults of its own for the flags it shares
 		if !explicit["duration"] {

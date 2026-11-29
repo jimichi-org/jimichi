@@ -20,35 +20,48 @@ import (
 // one row per run of the perf set; the part decides which of the embedded
 // groups it carries, and an undefined value is null, never zero
 type perfRow struct {
-	Part           string   `json:"part"`
-	Warmup         bool     `json:"warmup"`
-	Repeat         int      `json:"repeat"`
-	OrderIndex     int      `json:"order_index"`
-	StartedAt      string   `json:"started_at"`
-	EndedAt        string   `json:"ended_at"`
-	ElapsedS       float64  `json:"elapsed_s"`
-	BaseSeed       int64    `json:"base_seed"`
-	Seed           int64    `json:"seed"`
-	Suite          string   `json:"suite"`
-	KeyMemLevel    string   `json:"keymem_level"`
-	KeyMemPolicy   string   `json:"keymem_policy"`
-	LocalRelays    int      `json:"local_relays"`
-	KeysLocked     *bool    `json:"keys_locked"`
-	MemlockBudget  *uint64  `json:"memlock_budget"`
-	Rev            string   `json:"rev"`
-	GOOS           string   `json:"goos"`
-	GOARCH         string   `json:"goarch"`
-	GoVersion      string   `json:"go_version"`
-	NumCPU         int      `json:"num_cpu"`
-	GOMAXPROCS     int      `json:"gomaxprocs"`
-	CPUModel       string   `json:"cpu_model"`
-	Kernel         string   `json:"kernel"`
-	Governors      []string `json:"governors"`
-	Virtualized    *bool    `json:"virtualized"`
-	NoiseScope     *string  `json:"noise_scope"`
-	LoadBefore     string   `json:"loadavg_before"`
-	LoadAfter      string   `json:"loadavg_after"`
-	ForeignCores   *float64 `json:"foreign_cores"`
+	Part          string   `json:"part"`
+	Warmup        bool     `json:"warmup"`
+	Repeat        int      `json:"repeat"`
+	OrderIndex    int      `json:"order_index"`
+	StartedAt     string   `json:"started_at"`
+	EndedAt       string   `json:"ended_at"`
+	ElapsedS      float64  `json:"elapsed_s"`
+	BaseSeed      int64    `json:"base_seed"`
+	Seed          int64    `json:"seed"`
+	Suite         string   `json:"suite"`
+	KeyMemLevel   string   `json:"keymem_level"`
+	KeyMemPolicy  string   `json:"keymem_policy"`
+	LocalRelays   int      `json:"local_relays"`
+	KeysLocked    *bool    `json:"keys_locked"`
+	MemlockBudget *uint64  `json:"memlock_budget"`
+	Rev           string   `json:"rev"`
+	GOOS          string   `json:"goos"`
+	GOARCH        string   `json:"goarch"`
+	GoVersion     string   `json:"go_version"`
+	NumCPU        int      `json:"num_cpu"`
+	GOMAXPROCS    int      `json:"gomaxprocs"`
+	CPUModel      string   `json:"cpu_model"`
+	Kernel        string   `json:"kernel"`
+	Governors     []string `json:"governors"`
+	Virtualized   *bool    `json:"virtualized"`
+	NoiseScope    *string  `json:"noise_scope"`
+	LoadBefore    string   `json:"loadavg_before"`
+	LoadAfter     string   `json:"loadavg_after"`
+	// the rule: the larger of the two quiet windows around the run
+	ForeignCores *float64 `json:"foreign_cores"`
+	ForeignPre   *float64 `json:"foreign_pre_cores"`
+	ForeignPost  *float64 `json:"foreign_post_cores"`
+	// diagnostics over the measured window [S1, S2]
+	ForeignRun     *float64 `json:"foreign_run_cores"`
+	ForeignTick    *float64 `json:"foreign_tick_cores"`
+	ForeignSched   *float64 `json:"foreign_sched_cores"`
+	NoiseBoundRun  *float64 `json:"noise_bound_run"`
+	HostIdleS      *float64 `json:"host_idle_s"`
+	HostIowaitS    *float64 `json:"host_iowait_s"`
+	HostTaskS      *float64 `json:"host_task_s"`
+	HostKsoftirqdS *float64 `json:"host_ksoftirqd_s"`
+	ReadSpanUs     *float64 `json:"read_span_us"`
 	HostUserS      *float64 `json:"host_user_s"`
 	HostSystemS    *float64 `json:"host_system_s"`
 	HostIrqS       *float64 `json:"host_irq_s"`
@@ -126,6 +139,8 @@ type perfNode struct {
 	NodeCPUS       *float64 `json:"node_cpu_s"`
 	NodeUtil       *float64 `json:"node_utilisation"`
 	NodeBusyUtil   *float64 `json:"node_busy_utilisation"`
+	NodeTaskUtil   *float64 `json:"node_task_utilisation"`
+	NodeTickUtil   *float64 `json:"node_tick_utilisation"`
 	ParentUtil     *float64 `json:"parent_utilisation"`
 	CorePerCell    *float64 `json:"node_core_ns_per_cell"`
 	Step           int      `json:"step"`
@@ -176,6 +191,14 @@ type perfEnv struct {
 	GOOS           string         `json:"goos"`
 	SeriesEligible bool           `json:"series_eligible"`
 	Heartbeat      *perfHeartbeat `json:"heartbeat"`
+	// null when the kernel config could not be read
+	KernelAccounting *perf.Accounting `json:"kernel_accounting"`
+	// "quiet-idle", "quiet-idle-irqtime" or null when idle is not exact
+	NoiseMeasure     *string `json:"noise_measure"`
+	IdleExact        bool    `json:"idle_exact"`
+	KsoftirqdVisible bool    `json:"ksoftirqd_visible"`
+	ksoftirqdAll     []int
+	ksoftirqdNode    []int
 	// the path of the running binary: a series reads it from the container's
 	// own file system, not from a mount of the host
 	Executable string `json:"executable"`
@@ -207,7 +230,79 @@ func perfEnvironment(p perfPlan) perfEnv {
 		e.MemlockBudget = &b
 	}
 	e.Executable, _ = os.Executable()
+	if a, ok := perf.KernelAccounting(); ok {
+		e.KernelAccounting, e.IdleExact = &a, a.IdleExact()
+		if e.IdleExact {
+			measure := "quiet-idle"
+			if a.IrqTimeOn() {
+				measure = "quiet-idle-irqtime"
+			}
+			e.NoiseMeasure = &measure
+		}
+	}
+	e.ksoftirqdAll = perf.FindKsoftirqd(e.AllowedCPUs)
+	e.KsoftirqdVisible = e.ksoftirqdAll != nil
+	if len(p.topo.Node) > 0 {
+		e.ksoftirqdNode = perf.FindKsoftirqd(slices.Concat(p.topo.Node, p.topo.Siblings, p.topo.Load))
+	}
 	return e
+}
+
+// foreign cores between two readings by idle time, signed, with the bound
+// below which the measure itself is wrong. own is the parent, the child when
+// both readings have it, and the heartbeat when its CPU is in the scope; irq
+// and softirq are exact and outside getrusage only with irq time accounting,
+// and then they are taken out of busy
+type noiseRule struct {
+	scope      []int
+	irqTime    bool
+	heartbeat  bool
+	childCores int
+}
+
+func (n noiseRule) reading(a, b windowSnap) metrics.NoiseReading {
+	nan := metrics.NoiseReading{Foreign: math.NaN(), Bound: math.NaN()}
+	if !a.hostOK || !b.hostOK {
+		return nan
+	}
+	wall := b.at.Sub(a.at)
+	d := b.scope.Sub(a.scope)
+	var exclude time.Duration
+	cols := 2
+	if n.irqTime {
+		exclude, cols = d.Irq+d.Softirq, 4
+	}
+	busy, ok := metrics.BusyFromIdle(len(n.scope), wall, d.Idle+d.Iowait, exclude)
+	if !ok {
+		return nan
+	}
+	child := 0
+	if a.childOK && b.childOK {
+		child = n.childCores
+	}
+	slack := metrics.ReadSlack(len(n.scope), a.span, b.span, child, a.off, b.off)
+	return metrics.NoiseReading{Foreign: metrics.ForeignCores(busy, n.own(a, b), wall), Bound: metrics.NoiseBound(cols, len(n.scope), perf.StatTick, slack, wall)}
+}
+
+func (n noiseRule) own(a, b windowSnap) time.Duration {
+	own := b.parent - a.parent
+	if a.childOK && b.childOK {
+		own += time.Duration(b.child.CPUNs - a.child.CPUNs)
+	}
+	if n.heartbeat && a.beatOK && b.beatOK {
+		own += time.Duration(b.beat.CPUNs - a.beat.CPUNs)
+	}
+	return own
+}
+
+// a reading, q of sleep and a reading, while the stand sends nothing
+func quiet(child *perf.Child, hb *perf.Heartbeat, sets snapSets, q time.Duration) (a, b windowSnap, err error) {
+	if a, err = takeSnap(child, hb, sets); err != nil {
+		return a, b, err
+	}
+	time.Sleep(q)
+	b, err = takeSnap(child, hb, sets)
+	return a, b, err
 }
 
 // one reading: a beat of the heartbeat first, then the scheduler diagnostics,
@@ -442,7 +537,14 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		nolock, _ := perf.KeyMemPolicy("nolock")
 		cfg.Flows, cfg.Window, cfg.FullPayload, cfg.Exit, cfg.KeyMem = c.circuits*c.cores, p.inflight, true, &exit, &nolock
 	}
-	sets := snapSets{node: nodeCPUs, scope: scope}
+	sets := snapSets{node: nodeCPUs, scope: scope, ksoftirqd: env.ksoftirqdAll}
+	if c.part == "node" {
+		sets.ksoftirqd = env.ksoftirqdNode
+	}
+	pre0, pre1, err := quiet(child, hb, sets, p.quiet)
+	if err != nil {
+		return row, atStage("quiet before", err)
+	}
 	pr := startProbe(warmup, p.duration, hb, func() (windowSnap, error) { return takeSnap(child, hb, sets) })
 	cfg.OnWindow = pr.onWindow
 
@@ -462,6 +564,17 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	if err := stall(&row, p, c, hb, res); err != nil {
 		return row, err
 	}
+	var final perf.Snapshot
+	if child != nil {
+		if final, err = child.Close(); err != nil {
+			return row, stageError{"close", fmt.Errorf("%w; child stderr: %s", err, child.Stderr())}
+		}
+	}
+	// the child has ended, so the window after the run reads without it
+	post0, post1, err := quiet(nil, hb, sets, p.quiet)
+	if err != nil {
+		return row, atStage("quiet after", err)
+	}
 	row.Messages, row.Unanswered, row.BrokenFlows = run.Sent, run.Unanswered, run.BrokenFlows
 	row.RelayDroppedCells, row.RelayBrokenCircuits = run.RelayDropped, run.RelayBroken
 	row.RelayTimedOut, row.RelayExpired, row.RelayRefused = run.RelayTimedOut, run.RelayExpired, run.RelayRefused
@@ -480,14 +593,32 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	if child != nil {
 		own += time.Duration(last.child.CPUNs - first.child.CPUNs)
 	}
+	rule := noiseRule{scope: scope, irqTime: env.KernelAccounting != nil && env.KernelAccounting.IrqTimeOn(), childCores: c.cores}
+	if hb != nil {
+		rule.heartbeat = slices.Contains(scope, hb.Ready().CPU)
+	}
+	before, after, during := rule.reading(pre0, pre1), rule.reading(post0, post1), rule.reading(first, last)
+	row.ForeignPre, row.ForeignPost, row.ForeignRun, row.NoiseBoundRun = opt(before.Foreign), opt(after.Foreign), opt(during.Foreign), opt(during.Bound)
+	row.ForeignCores = opt(max(before.Foreign, after.Foreign))
+	row.NoiseChecked, row.Noisy = metrics.NoiseVerdict([]metrics.NoiseReading{before, after}, during, p.foreign, env.IdleExact)
+	span := time.Duration(0)
+	for _, s := range []windowSnap{pre0, pre1, first, last, post0, post1} {
+		span = max(span, s.span)
+	}
+	row.ReadSpanUs = opt(float64(span) / float64(time.Microsecond))
 	if first.hostOK && last.hostOK {
 		d := last.scope.Sub(first.scope)
-		row.NoiseChecked = true
 		row.HostUserS, row.HostSystemS = seconds(d.User+d.Nice), seconds(d.System)
 		row.HostIrqS, row.HostSoftirqS, row.HostStealS = seconds(d.Irq), seconds(d.Softirq), seconds(d.Steal)
-		fc := metrics.ForeignCores(d.Busy(), own, wall)
-		row.ForeignCores = opt(fc)
-		row.Noisy = fc > p.foreign
+		row.HostIdleS, row.HostIowaitS = seconds(d.Idle), seconds(d.Iowait)
+		row.ForeignTick = opt(metrics.ForeignCores(d.Busy(), rule.own(first, last), wall))
+	}
+	if first.taskOK && last.taskOK {
+		task := last.scopeTask - first.scopeTask
+		row.HostTaskS, row.ForeignSched = seconds(task), opt(metrics.ForeignCores(task, rule.own(first, last), wall))
+	}
+	if first.ksoftirqdOK && last.ksoftirqdOK {
+		row.HostKsoftirqdS = seconds(last.ksoftirqd - first.ksoftirqd)
 	}
 
 	from, to := run.Origin+warmup, run.Origin+p.duration
@@ -520,10 +651,6 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		row.perfGoodput = &perfGoodput{Mean: opt(mean), Min: opt(low)}
 	case "node":
 		row.Inflight = intp(p.inflight)
-		final, err := child.Close()
-		if err != nil {
-			return row, stageError{"close", fmt.Errorf("%w; child stderr: %s", err, child.Stderr())}
-		}
 		k := final.Counters
 		row.RelayDroppedCells, row.RelayBrokenCircuits = k.Dropped, k.Broken
 		row.RelayTimedOut, row.RelayExpired = k.TimedOut, k.Expired
@@ -542,9 +669,19 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		n.NodeRate = opt(metrics.CounterRate(first.child.Counters.Delivered, last.child.Counters.Delivered, t))
 		n.NodeCPUS = seconds(childCPU)
 		n.NodeUtil = opt(metrics.Utilisation(childCPU, t, c.cores))
+		// the CPUs of the node are given to the child alone, so all that is not
+		// idle there is the node's work or noise; Δt_h is the host's own bracket,
+		// since the child's clock reads up to a snapshot skew apart
 		busy := math.NaN()
 		if first.hostOK && last.hostOK {
-			busy = metrics.Utilisation(last.node.Sub(first.node).Worked(), t, c.cores)
+			dn := last.node.Sub(first.node)
+			if b, ok := metrics.BusyFromIdle(c.cores, wall, dn.Idle+dn.Iowait, 0); ok && env.IdleExact {
+				busy = metrics.Utilisation(b, wall, c.cores)
+			}
+			n.NodeTickUtil = opt(metrics.Utilisation(dn.Worked(), wall, c.cores))
+		}
+		if first.taskOK && last.taskOK {
+			n.NodeTaskUtil = opt(metrics.Utilisation(last.nodeTask-first.nodeTask, wall, c.cores))
 		}
 		n.NodeBusyUtil = opt(busy)
 		parent := metrics.Utilisation(last.parent-first.parent, t, len(p.topo.Load))
