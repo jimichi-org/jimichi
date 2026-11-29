@@ -26,4 +26,7 @@ if [ -n "$(git status --porcelain --untracked-files=normal -- . ':(exclude)artif
 	[ -n "$(git ls-files --others --ignored --exclude-standard -- "${image_sources[@]}")" ]; then
 	rev="$rev-dirty"
 fi
-MSYS_NO_PATHCONV=1 docker run --rm   -v "$(pwd)/artifacts:/out"   jimichi/lab:dev -out /out -rev "$rev" "$@"
+# the conversation set locks the keys of every client and relay of a run, more
+# than the default memlock limit of a container; an echo run that passed never
+# reached that limit, so lifting it moves none
+MSYS_NO_PATHCONV=1 docker run --rm --ulimit memlock=-1 -v "$(pwd)/artifacts:/out" jimichi/lab:dev -out /out -rev "$rev" "$@"
