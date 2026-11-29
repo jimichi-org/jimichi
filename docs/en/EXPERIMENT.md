@@ -1144,7 +1144,7 @@ more than three layers into a setup cell, so the block has no level above three 
 | Setup during the grace period | a model, not a measurement: s̄ = (1 - d) s_1 + d s_2, d = (TTL + Skew)/R, s_2 the mean of the setup medians under the current and under the previous key, that is the setups of the grace period split evenly between the keys; on the testbed TTL is 20 minutes, Skew 2 minutes, R 1 hour, d = 22/60. It holds when setups arrive evenly, and `-set bench` writes it with the label model_uniform_arrivals. The testbed clients build their circuits at start, so s̄ describes a node with even setups, not the testbed |
 | Layer operations | nanoseconds, bytes and allocations per cell, by position: the client BenchmarkSeal `hops=1, 2, 3` with the full payload MaxPayload(h) and BenchmarkOpenExit `hops=3`; the entry and the middle BenchmarkPeel `pos=entry, middle`; the exit BenchmarkOpenLast and BenchmarkSealReply with a reply of 128 bytes; the middle and the entry on the way back BenchmarkWrap `pos=middle, entry`. Link encryption, system calls and node mutexes are not in it; the random refill inside Peel and Wrap is |
 | Latency by hop count | the latency part: 1, 2 and 3 nodes, immediate sending, nodes forwarding at once, `-flows` flows with exponential gaps of mean `-send`, every echo of the run; p50, p95, p99 of the run with the tail rule; the increment per hop Δ_r(h) = L_r(h) - L_r(h - 1) within the pair of one repeat, the median of the differences |
-| Chain throughput | the chain part: a chain of three nodes, every node and client in one process, a closed loop, no cover and no pinning; X = N/(D - w) messages per second from the echoes that arrived in the window, on a ladder of the number of flows F; U_proc = ΔCPU of the process / ((D - w) GOMAXPROCS). It is the capacity of the whole testbed process on the host, not a figure of a node |
+| Chain throughput | the chain part: a chain of three nodes, every node and client in one process, a closed loop, no cover; the process is pinned to the allowed mask without the reserved core, GOMAXPROCS the number of its CPUs; X = N/(D - w) messages per second from the echoes that arrived in the window, on a ladder of the number of flows F; U_proc = ΔCPU of the process / ((D - w) GOMAXPROCS). It is the capacity of the whole testbed process on the host, not a figure of a node |
 | Goodput | in the chain and node parts: G_mean = Σ_f N_f P / ((D - w) F) and G_min = min_f N_f P / (D - w) bytes per second per client, P = MaxPayload(h) bytes one way, an echo not counted a second time |
 | Node throughput | the node part, linux only: the exit of a one-node chain in a child process on n pinned logical CPUs, one per core and in one L3 group by the topology the OS sees, the SMT siblings of the node CPUs given to nobody; under a hypervisor these are guest vCPUs with no promise of physical cores, and the row writes virtualized. The load generator runs on other CPUs, k circuits per CPU. T cells forward per second, each with a reply, from the node's counters and clock; c = ΔCPU of the node / Δcells, core-nanoseconds per cell; the bottleneck class node_cpu, generator or other, other not telling the node from the generator; T_sat is given only with a plateau and a node_cpu majority; c is compared and summarised only at the saturated step K, that is with T_sat on every line of the comparison, among node_cpu runs, otherwise null with the reason unsaturated; E_n = T(n)/(n T(1)) is descriptive, over pairs of node_cpu runs at step K with T_sat on lines n and 1, the dropped pairs in dropped_pairs, and the frequency and the shared resources of the processor are in it |
 | Cost of mlock | the levels all (every memory measure) and nolock (the same measures without locking), which differ in locking alone; in the chain and latency parts the level holds for the whole testbed process, in the node part for the child node only, the generator never locks. The setup descriptively from the benchmarks; the cell by equivalence of the ratio all/nolock of X and T at the last step and of p50 at three hops, of X and T only when both levels saturate. No secmem buffer is on the path of a cell, which TestCellPathCreatesNoKey (wire) and TestEchoPathCreatesNoKey (relay, a live chain) check |
@@ -1223,7 +1223,8 @@ run.
   the child node starts, while it is idle, and the window after comes after it stops. In a window
   Q = (|S| Δt - Δ(idle + iowait) - X - own)/Δt, signed: S is the CPUs of the run (in the node part
   the node CPUs, their SMT siblings and the load CPUs, in the chain and latency parts the allowed
-  mask), Δt is taken over the host reading brackets, own is the processor time of the parent, of
+  mask without the reserved core, or the whole allowed mask when no CPU is left outside it), Δt is
+  taken over the host reading brackets, own is the processor time of the parent, of
   the child node while it lives and of the heartbeat process when its CPU is in S. With interrupt
   time accounting in the kernel X = Δ(irq + softirq): those columns are then exact and getrusage
   leaves them out; otherwise X = 0. foreign_cores = max(Q before, Q after); a run with
@@ -1249,22 +1250,31 @@ run.
   window of the next, and the order of the cells is random, so this is noise without a bias by
   step. The move is recorded before the series on the harness signal, without outcomes. The summary
   checks the link of noise to outcome by the rank correlation of foreign_cores with the main metric
-  of the part within cells (noise_outcome) and by the list of claims and saturation points that
-  would move by more than tol if noisy runs stayed in (noise_sensitivity).
+  of the part within cells (noise_outcome) and by the list of figures that would move by more than
+  tol if noisy runs stayed in (noise_sensitivity): the mlock ratios, the GOST over X25519 ratios,
+  the cost per cell, the scaling efficiency and the saturation points. The increments per hop are
+  not in the list: a relative tolerance is not defined for a difference near zero.
 - Host stop: the guest's monotonic clock runs while the virtual machine is stopped, and steal may
   stay 0 under a hypervisor, so a stop shows as a late timer. A heartbeat process of the same
-  binary for the whole invocation is pinned to the reserved CPU (the smallest allowed, outside the
-  node CPUs), sleeps p from its last wakeup and sums the lateness of wakeups above f (stall_lost_ms)
+  binary for the whole invocation is pinned to the reserved CPU, the smallest allowed. The reserved
+  core (that CPU and its SMT siblings) goes to the load in no part: in the node part the load has
+  its CPUs by the topology, in the chain and latency parts the parent is pinned to the allowed mask
+  without that core, so the lateness of a wakeup does not grow with the run's own load. When no CPU
+  is left outside the core, the heartbeat shares a CPU with the load and the row writes
+  stall_shared = true; the same flag marks a parent that left its mask. The heartbeat sleeps p from
+  its last wakeup and sums the lateness of wakeups above f (stall_lost_ms)
   from the opening of the window to the last snapshot, in the latency part to the return of the
   run: the echoes of the drain enter p99. A stop of length s gives one late wakeup, not s/p. The
   lateness of the parent probe's own timers, at the end of the warmup and of the window, is written
   apart (probe_late_ms): it catches a stop of the parent's vCPU at the snapshots and depends neither
   on the send schedule nor on the answer of the child node. A run where either figure is above the
   limit of its part is stalled: it is not clean, it is counted (stalled_runs) and it stays out of
-  foreign_trend. The limit for chain and node is a quarter of the equivalence margin over the
-  window, δ (D - w)/4 (`-perf-max-stall`); for latency a quarter of the p99 tail over the run,
-  (1 - 0.99) D/4 (`-perf-max-stall-latency`): a stop delays the messages in flight during it, and
-  p99 moves when their share nears 1%. Every stop longer than the limit plus p and f is marked. The
+  foreign_trend. The limits are constants, set by flags and chosen at the values set before the
+  series: for chain and node a quarter of the equivalence margin over the window, δ (D - w)/4
+  (`-perf-max-stall`); for latency a quarter of the p99 tail over the run, (1 - 0.99) D/4
+  (`-perf-max-stall-latency`): a stop delays the messages in flight during it, and p99 moves when
+  their share nears 1%. At another D, w or δ the defaults are not recomputed; the flags set them.
+  Every stop longer than the limit plus p and f is marked. The
   heartbeat holds no key, writes nothing to disk, and its stderr stays in the parent's memory. A
   vCPU slowed down without stopping the guest's time is not seen by the timer, nor are frequent
   stops each shorter than p + f.
@@ -1272,7 +1282,8 @@ run.
   the invocation. The report is written with the rows before the failure and complete = false, and
   the summary carries failure with the stage, repeat, order, part, suite, level, step, the start of
   the run, the time of the failure and the heartbeat's loss since the start of the run; the error
-  prints the same context. Rows carry started_at and ended_at (UTC), elapsed_s by the monotonic
+  prints the same context. failure.error carries the error of the stage and, on a failure of the
+  child node or of the heartbeat, its stderr up to 64 KiB. Rows carry started_at and ended_at (UTC), elapsed_s by the monotonic
   clock and the window bounds window_started_at and window_ended_at: they set a run against the
   host's logs. The guest's wall clock may jump after a resume, so durations come from elapsed_s.
 - A CPU here is a logical CPU as the OS sees it. Under a hypervisor (WSL2, Docker Desktop, any VM)
@@ -1283,7 +1294,9 @@ run.
 - Pinning: every thread of the child node is moved to its CPUs until a pass changes nothing, and
   the masks of all threads are checked at every snapshot; for a node cell the parent is pinned to
   the load CPUs and its mask is checked at the end of the window. A run with affinity_ok = false
-  does not count (unpinned_runs). Every node run goes in a fresh child process.
+  does not count (unpinned_runs). For a chain or latency cell the parent is pinned to the allowed
+  mask without the reserved core, its mask is checked after the window, and stall_shared marks a
+  parent that left it. Every node run goes in a fresh child process.
 - Order: the cells of a repeat run in a permutation of the seed and the repeat number, so drift of
   the host falls on every level alike on average. A pair is the two levels of one repeat. In the
   latency part a pair shares the seed and so the message gaps (common random numbers). In the chain
@@ -1322,13 +1335,17 @@ run.
   are marked series_eligible = false, and summaries of different systems are not mixed.
 - The pilot runs on a quiet guest: no other containers and no builds, the cluster stopped, the
   binary in the container's own file system and not on a mount of the host
-  (environment.executable). Before the series the pilot meets the conditions of the instrument: the
-  invocation completed; the kernel accounting was read and idle is exact; no run is unchecked;
-  foreign_trend is within its limit; stalled runs are single and do not gather at the last step,
-  and the heartbeat loss and the probe lateness of clean runs stay under half of the limit of the
-  part; noisy runs are single, the link of noise to outcome is weak and noise_sensitivity is empty;
-  every gap in the log of the virtual machine that overlaps the window of a run coincides with that
-  run's exclusion or with an abort that covers it. A failed condition leads to a recorded revision
+  (environment.executable); the nohz mode of the running kernel is read from /proc/timer_list
+  outside the container and kept beside the report. Before the series the pilot meets the
+  conditions of the instrument: the invocation completed; the kernel accounting was read and idle
+  is exact; no run is unchecked; foreign_trend is within its limit; stall_shared = false in every
+  row; at most one stalled run per saturation line, and stalled runs do not gather at the last step,
+  while the largest heartbeat loss and the largest probe lateness of the clean runs of each part
+  stay under half of the limit of the part; at most one noisy run per line, |rho| of each part of
+  noise_outcome at most 0.3 and noise_sensitivity empty; every gap longer than 15 s in the log of
+  the virtual machine that overlaps the window of a run [window_started_at, window_ended_at]
+  coincides with that run's exclusion (stalled, noisy or noise_checked = false) or with an abort
+  whose [failure.started_at, failure.failed_at] covers it. A failed condition leads to a recorded revision
   before the series, not to tuned thresholds.
 
 Not measured in block 6:
