@@ -193,18 +193,235 @@ func TestTailPercentileKnownAnswer(t *testing.T) {
 	}
 }
 
-// busy 5.5 s, own 5.0 s over 2 s: 0.5/2 = 0.25 cores; own 6.0 s leaves
-// nothing: 0; no wall is undefined
+// busy 5.5 s, own 5.0 s over 2 s: 0.5/2 = 0.25 cores; busy 5.0 s under own
+// 6.0 s gives -1.0/2 = -0.5, where the former clamp gave 0; no wall is
+// undefined
 func TestForeignCoresKnownAnswer(t *testing.T) {
 	s := time.Second
 	if got := metrics.ForeignCores(5500*time.Millisecond, 5*s, 2*s); !near(got, 0.25) {
 		t.Fatalf("ForeignCores = %v, want 0.25", got)
 	}
-	if got := metrics.ForeignCores(5500*time.Millisecond, 6*s, 2*s); got != 0 {
-		t.Fatalf("ForeignCores under own = %v, want 0", got)
+	if got := metrics.ForeignCores(5*s, 6*s, 2*s); !near(got, -0.5) {
+		t.Fatalf("ForeignCores under own = %v, want -0.5", got)
 	}
 	if got := metrics.ForeignCores(s, 0, 0); !math.IsNaN(got) {
 		t.Fatalf("ForeignCores over no wall = %v, want NaN", got)
+	}
+}
+
+func TestBusyFromIdleKnownAnswer(t *testing.T) {
+	ms := time.Millisecond
+	// 4 CPUs over 2 s are 8 s, idle 1.5 s: 8 - 1.5 = 6.5 s; Utilisation 6.5/8 =
+	// 0.8125
+	busy, ok := metrics.BusyFromIdle(4, 2*time.Second, 1500*ms, 0)
+	if !ok || busy != 6500*ms || !near(metrics.Utilisation(busy, 2*time.Second, 4), 0.8125) {
+		t.Fatalf("BusyFromIdle = %v, %v, want 6.5s", busy, ok)
+	}
+	// irq time of 0.5 s excluded: 6.0 s; ForeignCores(6.0, 5.5, 2) = 0.5/2 = 0.25
+	busy, ok = metrics.BusyFromIdle(4, 2*time.Second, 1500*ms, 500*ms)
+	if !ok || busy != 6*time.Second || !near(metrics.ForeignCores(busy, 5500*ms, 2*time.Second), 0.25) {
+		t.Fatalf("BusyFromIdle with irq time = %v, %v, want 6s", busy, ok)
+	}
+	// idle 8.02 s over 8 s of CPU: -0.02 s, the sign kept
+	if busy, ok = metrics.BusyFromIdle(4, 2*time.Second, 8020*ms, 0); !ok || busy != -20*ms {
+		t.Fatalf("BusyFromIdle over full idle = %v, %v, want -20ms", busy, ok)
+	}
+	// 2 CPUs over 8 s are 16 s, idle 1.6 s: 14.4 s; U = 14.4/16 = 0.9, the
+	// threshold, and Bound takes it as node_cpu (>=)
+	busy, ok = metrics.BusyFromIdle(2, 8*time.Second, 1600*ms, 0)
+	u := metrics.Utilisation(busy, 8*time.Second, 2)
+	if !ok || busy != 14400*ms || !near(u, 0.9) || metrics.Bound(0.9, 0, 0.9) != "node_cpu" {
+		t.Fatalf("BusyFromIdle = %v, %v, U %v, want 14.4s and 0.9", busy, ok, u)
+	}
+	if _, ok := metrics.BusyFromIdle(0, time.Second, 0, 0); ok {
+		t.Fatal("BusyFromIdle on no CPU is defined")
+	}
+	if _, ok := metrics.BusyFromIdle(1, 0, 0, 0); ok {
+		t.Fatal("BusyFromIdle over no wall is defined")
+	}
+}
+
+func TestNoiseBoundKnownAnswer(t *testing.T) {
+	tick := 10 * time.Millisecond
+	// 2 columns, 32 CPUs, 10 ms over 8 s: 2*32*0.01/8 = 0.08
+	if got := metrics.NoiseBound(2, 32, tick, 0, 8*time.Second); !near(got, 0.08) {
+		t.Fatalf("NoiseBound = %v, want 0.08", got)
+	}
+	// 4 columns with irq time: 0.16
+	if got := metrics.NoiseBound(4, 32, tick, 0, 8*time.Second); !near(got, 0.16) {
+		t.Fatalf("NoiseBound of 4 columns = %v, want 0.16", got)
+	}
+	// slack 3.2 ms: (0.64 + 0.0032)/8 = 0.0804
+	if got := metrics.NoiseBound(2, 32, tick, 3200*time.Microsecond, 8*time.Second); !near(got, 0.0804) {
+		t.Fatalf("NoiseBound with slack = %v, want 0.0804", got)
+	}
+	if got := metrics.NoiseBound(2, 32, tick, 0, 0); !math.IsNaN(got) {
+		t.Fatalf("NoiseBound over no wall = %v, want NaN", got)
+	}
+	if got := metrics.NoiseBound(0, 32, tick, 0, time.Second); !math.IsNaN(got) {
+		t.Fatalf("NoiseBound of no column = %v, want NaN", got)
+	}
+}
+
+func TestReadSlackKnownAnswer(t *testing.T) {
+	us, ms := time.Microsecond, time.Millisecond
+	// 32 CPUs, spans 100 and 100 us, no child: 32*100 us = 3.2 ms
+	if got := metrics.ReadSlack(32, 100*us, 100*us, 0, 0, 0); got != 3200*us {
+		t.Fatalf("ReadSlack = %v, want 3.2ms", got)
+	}
+	// 14 CPUs, spans 80 and 120 us, a child on 4, offsets 2 and 54 ms:
+	// 14*100 us + 4*54 ms = 1.4 + 216 = 217.4 ms
+	if got := metrics.ReadSlack(14, 80*us, 120*us, 4, 2*ms, 54*ms); got != 217400*us {
+		t.Fatalf("ReadSlack with a child = %v, want 217.4ms", got)
+	}
+	// offsets -1 and -2 ms: the child term is 0
+	if got := metrics.ReadSlack(14, 80*us, 120*us, 4, -ms, -2*ms); got != 1400*us {
+		t.Fatalf("ReadSlack of negative offsets = %v, want 1.4ms", got)
+	}
+}
+
+func TestNoiseVerdictKnownAnswer(t *testing.T) {
+	q := func(f float64) metrics.NoiseReading { return metrics.NoiseReading{Foreign: f, Bound: 0.64} }
+	run := metrics.NoiseReading{Foreign: 0.01, Bound: 0.08}
+	for _, c := range []struct {
+		name           string
+		quiet          []metrics.NoiseReading
+		run            metrics.NoiseReading
+		exact          bool
+		checked, noisy bool
+	}{
+		// the run window at 3.0 is far above 0.25, yet it does not make the run
+		// noisy
+		{"run outside the rule", []metrics.NoiseReading{q(0.10), q(0.12)}, metrics.NoiseReading{Foreign: 3.0, Bound: 0.08}, true, true, false},
+		{"limit is strict", []metrics.NoiseReading{q(0.25), q(0)}, run, true, true, false},
+		{"above the limit", []metrics.NoiseReading{q(0.2500001), q(0)}, run, true, true, true},
+		{"run on its bound", []metrics.NoiseReading{q(0), q(0)}, metrics.NoiseReading{Foreign: -0.08, Bound: 0.08}, true, true, false},
+		{"run below its bound", []metrics.NoiseReading{q(0), q(0)}, metrics.NoiseReading{Foreign: -0.0800001, Bound: 0.08}, true, false, false},
+		{"quiet below its bound", []metrics.NoiseReading{q(-0.65), q(0)}, run, true, false, false},
+		{"NaN", []metrics.NoiseReading{q(math.NaN()), q(0)}, run, true, false, false},
+		{"not exact", []metrics.NoiseReading{q(0.5), q(0)}, run, false, false, false},
+		{"no quiet window", nil, run, true, false, false},
+	} {
+		checked, noisy := metrics.NoiseVerdict(c.quiet, c.run, 0.25, c.exact)
+		if checked != c.checked || noisy != c.noisy {
+			t.Fatalf("%s: checked %v, noisy %v, want %v, %v", c.name, checked, noisy, c.checked, c.noisy)
+		}
+	}
+}
+
+// f 5 ms: 4.9 and 5.0 ms (the edge) give 0, 5.1 ms gives 0.1 ms, -1 ms gives 0
+func TestStallExcessKnownAnswer(t *testing.T) {
+	us, f := time.Microsecond, 5*time.Millisecond
+	for late, want := range map[time.Duration]time.Duration{4900 * us: 0, 5000 * us: 0, 5100 * us: 100 * us, -1000 * us: 0} {
+		if got := metrics.StallExcess(late, f); got != want {
+			t.Fatalf("StallExcess(%v) = %v, want %v", late, got, want)
+		}
+	}
+}
+
+func TestStallMeterKnownAnswer(t *testing.T) {
+	us, ms := time.Microsecond, time.Millisecond
+	t0 := time.Unix(0, 0)
+	at := func(d time.Duration) time.Time { return t0.Add(d) }
+
+	t.Run("two marks", func(t *testing.T) {
+		// p 10, f 5 ms; wakeups 10.2, 20.4, 30.4, 290.4, 300.5 ms are late by
+		// 0.2, 0.2, 0, 250, 0.1 with excesses 0, 0, 0, 245, 0. The mark at 150
+		// counts the running wakeup 150 - 30.4 - 10 = 109.6, excess 104.6: L
+		// 104.6, maxLate 109.6, 3 ticks. The mark at 300.5: running -10, excess
+		// 0; L 245, maxLate since the last mark 250, 5 ticks. The window 245 -
+		// 104.6 = 140.4 ms, stall_max max(109.6, 250) = 250
+		m := metrics.NewStallMeter(t0, 10*ms, 5*ms)
+		for _, w := range []time.Duration{10200 * us, 20400 * us, 30400 * us} {
+			m.Tick(at(w))
+		}
+		lost, late, ticks := m.Mark(at(150 * ms))
+		if lost != 104600*us || late != 109600*us || ticks != 3 {
+			t.Fatalf("mark at 150: %v, %v, %d, want 104.6ms, 109.6ms, 3", lost, late, ticks)
+		}
+		m.Tick(at(290400 * us))
+		m.Tick(at(300500 * us))
+		lost2, late2, ticks2 := m.Mark(at(300500 * us))
+		if lost2 != 245*ms || late2 != 250*ms || ticks2 != 5 {
+			t.Fatalf("mark at 300.5: %v, %v, %d, want 245ms, 250ms, 5", lost2, late2, ticks2)
+		}
+		if lost2-lost != 140400*us || max(late, late2) != 250*ms {
+			t.Fatalf("window %v, stall_max %v, want 140.4ms, 250ms", lost2-lost, max(late, late2))
+		}
+	})
+	t.Run("a mark before its wakeup is counted", func(t *testing.T) {
+		// the mark at 301 comes before the wakeup at 300 is counted: running
+		// 301 - 0 - 10 = 291, excess 286. Tick(300) takes max(300, 301) = 301:
+		// late 291, excess 286. The mark at 302: running 302 - 301 - 10 = -9,
+		// excess 0, L 286, not below 286; without the max it would be 285
+		m := metrics.NewStallMeter(t0, 10*ms, 5*ms)
+		first, _, _ := m.Mark(at(301 * ms))
+		m.Tick(at(300 * ms))
+		second, _, _ := m.Mark(at(302 * ms))
+		if first != 286*ms || second != 286*ms {
+			t.Fatalf("marks %v, %v, want 286ms twice", first, second)
+		}
+	})
+	t.Run("maxLate never below 0", func(t *testing.T) {
+		// after a wakeup at 10, marks at 11 and 12 see running wakeups at -9 and
+		// -8 ms: maxLate 0, not negative
+		m := metrics.NewStallMeter(t0, 10*ms, 5*ms)
+		m.Tick(at(10 * ms))
+		_, _, _ = m.Mark(at(11 * ms))
+		if _, late, _ := m.Mark(at(12 * ms)); late != 0 {
+			t.Fatalf("maxLate = %v, want 0", late)
+		}
+	})
+}
+
+// due 2 s, fired 5.3645 s: 3.3645 s late; due 10 s, fired 9.999 s: 0
+func TestTimerLateKnownAnswer(t *testing.T) {
+	if got := metrics.TimerLate(2*time.Second, 5364500*time.Microsecond); got != 3364500*time.Microsecond {
+		t.Fatalf("TimerLate = %v, want 3.3645s", got)
+	}
+	if got := metrics.TimerLate(10*time.Second, 9999*time.Millisecond); got != 0 {
+		t.Fatalf("TimerLate of an early timer = %v, want 0", got)
+	}
+}
+
+func TestStalledKnownAnswer(t *testing.T) {
+	ms := time.Millisecond
+	for _, c := range []struct {
+		lost, late, limit time.Duration
+		want              bool
+	}{
+		{140400 * time.Microsecond, 0, 100 * ms, true},
+		{100 * ms, 0, 100 * ms, false},
+		{0, 101 * ms, 100 * ms, true},
+		{99 * ms, 99 * ms, 100 * ms, false},
+		{26 * ms, 0, 25 * ms, true},
+	} {
+		if got := metrics.Stalled(c.lost, c.late, c.limit); got != c.want {
+			t.Fatalf("Stalled(%v, %v, %v) = %v, want %v", c.lost, c.late, c.limit, got, c.want)
+		}
+	}
+}
+
+func TestPooledRankCorrelationKnownAnswer(t *testing.T) {
+	// A: x {1, 2, 3} ranks {1, 2, 3}, y {10, 30, 20} ranks {1, 3, 2}; B: x {5,
+	// 4, 6} ranks {2, 1, 3}, y {7, 8, 9} ranks {1, 2, 3}. Centred: A x {-1, 0,
+	// 1}, y {-1, 1, 0}; B x {0, -1, 1}, y {-1, 0, 1}. Sxy = 1 + 1 = 2, Sxx = 4,
+	// Syy = 4: rho = 2/sqrt(16) = 0.5 over 6 pairs
+	rho, n := metrics.PooledRankCorrelation([]metrics.Paired{
+		{X: []float64{1, 2, 3}, Y: []float64{10, 30, 20}},
+		{X: []float64{5, 4, 6}, Y: []float64{7, 8, 9}},
+	})
+	if !near(rho, 0.5) || n != 6 {
+		t.Fatalf("PooledRankCorrelation = %v over %d, want 0.5 over 6", rho, n)
+	}
+	// a group of one pair is skipped; x {1, 1} ties at rank 1.5, centred 0, so
+	// x has no spread: NaN
+	rho, n = metrics.PooledRankCorrelation([]metrics.Paired{
+		{X: []float64{1}, Y: []float64{2}},
+		{X: []float64{1, 1}, Y: []float64{2, 3}},
+	})
+	if !math.IsNaN(rho) || n != 2 {
+		t.Fatalf("PooledRankCorrelation without spread = %v over %d, want NaN over 2", rho, n)
 	}
 }
 
