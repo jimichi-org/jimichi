@@ -48,28 +48,43 @@ type Snapshot struct {
 	GOMAXPROCS int
 }
 
+// the columns of /proc/stat; Idle and Iowait come from the nohz clocks of a
+// tickless kernel, the others are sampled at the tick
 type CPUTimes struct {
-	User, Nice, System, Irq, Softirq, Steal time.Duration
+	User, Nice, System, Idle, Iowait, Irq, Softirq, Steal time.Duration
 }
 
-// leaves out irq and softirq: they hold the loopback work of the run itself,
-// which the kernel may not charge to any process, and noise counted from them
-// would grow with the throughput
+// the former tick residual of the noise rule, kept as a diagnostic
 func (t CPUTimes) Busy() time.Duration { return t.User + t.Nice + t.System + t.Steal }
 
-// what the CPUs worked, interrupts included and time taken by the hypervisor
-// left out
+// what the CPUs worked by the tick, interrupts included and time taken by the
+// hypervisor left out
 func (t CPUTimes) Worked() time.Duration {
 	return t.User + t.Nice + t.System + t.Irq + t.Softirq
 }
 
+func (t CPUTimes) columns() [8]time.Duration {
+	return [8]time.Duration{t.User, t.Nice, t.System, t.Idle, t.Iowait, t.Irq, t.Softirq, t.Steal}
+}
+
+func fromColumns(c [8]time.Duration) CPUTimes {
+	return CPUTimes{c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]}
+}
+
 func (t CPUTimes) Sub(u CPUTimes) CPUTimes {
-	return CPUTimes{t.User - u.User, t.Nice - u.Nice, t.System - u.System, t.Irq - u.Irq, t.Softirq - u.Softirq, t.Steal - u.Steal}
+	a, b := t.columns(), u.columns()
+	for i := range a {
+		a[i] -= b[i]
+	}
+	return fromColumns(a)
 }
 
 func (t CPUTimes) Mid(u CPUTimes) CPUTimes {
-	h := func(a, b time.Duration) time.Duration { return a + (b-a)/2 }
-	return CPUTimes{h(t.User, u.User), h(t.Nice, u.Nice), h(t.System, u.System), h(t.Irq, u.Irq), h(t.Softirq, u.Softirq), h(t.Steal, u.Steal)}
+	a, b := t.columns(), u.columns()
+	for i := range a {
+		a[i] += (b[i] - a[i]) / 2
+	}
+	return fromColumns(a)
 }
 
 type Topo struct {
@@ -79,8 +94,36 @@ type Topo struct {
 	L3Group              string
 }
 
+// the heartbeat takes one line of it on stdin before anything else
+type HeartbeatConfig struct {
+	CPU      int   `json:"cpu"` // below 0: not pinned
+	PeriodNs int64 `json:"period_ns"`
+	FloorNs  int64 `json:"floor_ns"`
+}
+
+type HeartbeatReady struct {
+	CPU    int  `json:"cpu"`
+	Pinned bool `json:"pinned"`
+}
+
+// the stall meter of the heartbeat at a mark and its own processor time
+type Beat struct {
+	LostNs    int64 `json:"lost_ns"`
+	MaxLateNs int64 `json:"max_late_ns"`
+	Ticks     int64 `json:"ticks"`
+	CPUNs     int64 `json:"cpu_ns"`
+}
+
+const (
+	StallPeriod = 10 * time.Millisecond
+	StallFloor  = 5 * time.Millisecond
+	// USER_HZ, the unit of /proc/stat
+	StatTick = time.Second / 100
+)
+
 const (
 	cmdSnap = "snap"
+	cmdMark = "mark"
 	// every answer comes within this, or the parent kills the child
 	answerTimeout = 10 * time.Second
 	stderrLimit   = 64 << 10
