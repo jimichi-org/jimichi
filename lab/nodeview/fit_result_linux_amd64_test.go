@@ -295,11 +295,11 @@ func TestFitResultEndGrammarBeforeAck(t *testing.T) {
 }
 
 func TestFitRolePrivateDescriptorLayout(t *testing.T) {
-	if unsafe.Sizeof(ownedChild{}) != 1400 || unsafe.Offsetof(ownedChild{}.fitOK) != 1384 || unsafe.Offsetof(ownedChild{}.fitSeen) != 1385 || unsafe.Offsetof(ownedChild{}.fitCommitted) != 1386 || unsafe.Offsetof(ownedChild{}.fitReason) != 1387 || unsafe.Offsetof(ownedChild{}.fitCount) != 1388 || unsafe.Offsetof(ownedChild{}.fitExpected) != 1392 {
+	if unsafe.Sizeof(ownedChild{}) != 1616 || unsafe.Offsetof(ownedChild{}.fitOK) != 1384 || unsafe.Offsetof(ownedChild{}.fitSeen) != 1385 || unsafe.Offsetof(ownedChild{}.fitCommitted) != 1386 || unsafe.Offsetof(ownedChild{}.fitReason) != 1387 || unsafe.Offsetof(ownedChild{}.fitCount) != 1388 || unsafe.Offsetof(ownedChild{}.fitExpected) != 1392 {
 		t.Fatal("private result state lost its packed descriptor layout")
 	}
 	a := &outputArithmetic{}
-	if outputRoundObject(1392, a) != 1408 || outputRoundObject(1400, a) != 1408 || 38*8 != 304 {
+	if outputRoundObject(1392, a) != 1408 || outputRoundObject(1616, a) != 1792 || 38*8 != 304 {
 		t.Fatal("retained descriptor class or logical delta changed")
 	}
 }

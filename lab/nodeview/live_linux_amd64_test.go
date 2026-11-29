@@ -99,8 +99,13 @@ func TestNodeViewLiveOptimized(t *testing.T) {
 							t.Fatalf("evaluation model admission: %v", e)
 						}
 					}
+					taskCtx, printer := ctx, (*witnessPrinter)(nil)
+					if name == "trusted-admission" {
+						taskCtx, printer = witnessTask(t, ctx, suite.String(), name)
+					}
 					probesBefore, _ := hostProbeSnapshot()
-					result, audit, training, e := executeTask(ctx, c, task, models)
+					result, audit, training, e := executeTask(taskCtx, c, task, models)
+					printer.executed(e)
 					defer func() {
 						for i := range audit {
 							wipeRankAudit(&audit[i])

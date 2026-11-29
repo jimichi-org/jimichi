@@ -126,6 +126,9 @@ type collector struct {
 	pendingTransports     []int
 	pendingFrames         []int
 	transportIndex        map[transportKey][]int
+	setupByHop            map[uint32]int
+	pairIndex             map[uint32]*indexList
+	deliverIndex          map[uint64]*indexList
 	fragments             []contentFragment
 	keys                  map[*secmem.Buffer]keyTag
 	contexts              map[[32]byte]*setupView
@@ -139,14 +142,25 @@ type collector struct {
 	mailboxOrder          uint32
 	observerValid         bool
 	now                   func() int64
+	latch                 latchRecord
+	visits                [6]uint64
 }
+
+const (
+	visitSetupOut = iota
+	visitSetupHop
+	visitCircuitHistory
+	visitPair
+	visitDeliver
+	visitPending
+)
 
 func newCollector(now func() int64, peer bool, pubSize int) (*collector, error) {
 	a, err := newArena(relayArenaBytes)
 	if err != nil {
 		return nil, err
 	}
-	c := &collector{arena: a, keys: make(map[*secmem.Buffer]keyTag), contexts: make(map[[32]byte]*setupView), bindings: make(map[uint64]uint32), transportIndex: make(map[transportKey][]int), now: now, peer: peer, publicKeySize: pubSize}
+	c := &collector{arena: a, keys: make(map[*secmem.Buffer]keyTag), contexts: make(map[[32]byte]*setupView), bindings: make(map[uint64]uint32), transportIndex: make(map[transportKey][]int), setupByHop: make(map[uint32]int), pairIndex: make(map[uint32]*indexList), deliverIndex: make(map[uint64]*indexList), now: now, peer: peer, publicKeySize: pubSize}
 	c.view.connections = make([]connectionView, 0, maxConnections)
 	c.observerValid = true
 	c.view.setups = make([]setupView, 0, maxContexts)
@@ -155,22 +169,32 @@ func newCollector(now func() int64, peer bool, pubSize int) (*collector, error) 
 	c.view.frames = make([]frameView, 0, maxPendingFrames)
 	return c, nil
 }
-func (c *collector) fail(r Reason) {
-	if c.err == ReasonNone {
-		c.err = r
+func (c *collector) fail(r Reason) { c.failAt(r, siteGeneric, 0) }
+func (c *collector) failAt(r Reason, site latchSite, closedAge uint64) {
+	if c.err != ReasonNone {
+		return
 	}
+	c.err = r
+	if c.latch.set {
+		return
+	}
+	var at int64
+	if c.now != nil {
+		at = c.now()
+	}
+	c.latch = latchRecord{set: true, site: site, phase: latchPhase(at, c.start != 0, c.start, c.cutoff, c.cleanup), at: at, connections: uint64(len(c.view.connections)), pending: uint64(c.pending()), contexts: uint64(len(c.keys) + len(c.view.setups)), cells: uint64(len(c.view.cells)), closedAgeNS: closedAge}
 }
 func (c *collector) generation() uint32 {
 	c.next++
 	if c.next == 0 {
-		c.fail(ReasonLimit)
+		c.failAt(ReasonLimit, siteGenerationWrap, 0)
 	}
 	return c.next
 }
 func (c *collector) copy(b []byte) arenaRef {
 	r, ok := c.arena.copy(b)
 	if !ok {
-		c.fail(ReasonLimit)
+		c.failAt(ReasonLimit, siteArena, 0)
 	}
 	return r
 }
@@ -194,12 +218,18 @@ func (c *collector) close() {
 	clear(c.pendingTransports)
 	clear(c.pendingFrames)
 	clear(c.transportIndex)
+	clear(c.setupByHop)
+	clear(c.pairIndex)
+	clear(c.deliverIndex)
 	c.transports = nil
 	c.fragments = nil
 	c.pendingCells = nil
 	c.pendingTransports = nil
 	c.pendingFrames = nil
 	c.transportIndex = nil
+	c.setupByHop = nil
+	c.pairIndex = nil
+	c.deliverIndex = nil
 }
 
 func decodeNonce(n []byte) (uint64, uint64, uint8, bool) {
@@ -229,13 +259,13 @@ func decodeNonce(n []byte) (uint64, uint64, uint8, bool) {
 	return circuit, counter, dir, dir <= 1 && counter < 1<<62
 }
 
-func (c *collector) findSetup(context [32]byte) *setupView {
+func (c *collector) findSetup(context [32]byte) int {
 	for i := range c.view.setups {
 		if c.view.setups[i].context == context {
-			return &c.view.setups[i]
+			return i
 		}
 	}
-	return nil
+	return -1
 }
 func (c *collector) setupOpened(g uint32, tag keyTag, nonce, input, plain, ad []byte, t int64) {
 	if len(ad) != 3 || ad[0] != wire.Version || ad[1] != byte(wire.KindControl) || ad[2] >= wire.MaxHops || len(plain) < 73 {
@@ -247,8 +277,12 @@ func (c *collector) setupOpened(g uint32, tag keyTag, nonce, input, plain, ad []
 		c.fail(ReasonContract)
 		return
 	}
-	if c.findSetup(tag.context) != nil || len(c.view.setups) >= maxContexts {
-		c.fail(ReasonContract)
+	if c.findSetup(tag.context) >= 0 {
+		c.failAt(ReasonContract, siteSetupDuplicate, 0)
+		return
+	}
+	if len(c.view.setups) >= maxContexts {
+		c.failAt(ReasonContract, siteContextsCap, 0)
 		return
 	}
 	s := setupView{generation: g, context: tag.context, index: ad[2], circuit: id, opened: t, stages: stageInput, input: c.copy(input), inner: c.copy(plain[73:])}
@@ -276,13 +310,15 @@ func (c *collector) setupOpened(g uint32, tag keyTag, nonce, input, plain, ad []
 }
 
 func (c *collector) hopCreated(g uint32, tag keyTag) {
-	s := c.findSetup(tag.context)
-	if s == nil || s.hop != 0 {
+	i := c.findSetup(tag.context)
+	if i < 0 || c.view.setups[i].hop != 0 {
 		c.fail(ReasonContract)
 		return
 	}
+	s := &c.view.setups[i]
 	s.hop = g
 	s.stages |= stageLocal
+	c.indexSetupHop(g, i)
 }
 func (c *collector) hopOperation(g uint32, open bool, nonce, input, output, ad []byte, t int64) {
 	id, counter, dir, ok := decodeNonce(nonce)
@@ -290,16 +326,7 @@ func (c *collector) hopOperation(g uint32, open bool, nonce, input, output, ad [
 		c.fail(ReasonContract)
 		return
 	}
-	var setup *setupView
-	for i := range c.view.setups {
-		if c.view.setups[i].hop == g {
-			if setup != nil {
-				c.fail(ReasonContract)
-				return
-			}
-			setup = &c.view.setups[i]
-		}
-	}
+	setup := c.setupForHop(g)
 	if setup == nil || setup.circuit != id || setup.index != ad[10] {
 		c.fail(ReasonContract)
 		return
@@ -310,7 +337,7 @@ func (c *collector) hopOperation(g uint32, open bool, nonce, input, output, ad [
 		return
 	}
 	if len(c.view.cells) >= maxLifecycles {
-		c.fail(ReasonLimit)
+		c.failAt(ReasonLimit, siteCellsCap, 0)
 		return
 	}
 	v := cellView{generation: c.generation(), hop: g, kind: byte(wire.KindData), dir: dir, index: ad[10], circuit: id, counter: counter, localTime: t, stages: stageLocal, input: c.copy(input), inner: c.copy(output), outTransport: -1}
@@ -329,24 +356,10 @@ func (c *collector) hopOperation(g uint32, open bool, nonce, input, output, ad [
 			c.fail(ReasonContract)
 			return
 		}
-		match := -1
-		for i := range c.view.cells {
-			f := &c.view.cells[i]
-			if f.hop != g || f.dir != 0 || f.paired {
-				continue
-			}
-			if f.cover && !cover || !f.cover && !f.delivered {
-				continue
-			}
-			if !f.cover && (f.nilReply != cover || !cover && !bytes.Equal(payload, c.arena.bytes(f.reply))) {
-				continue
-			}
-			if match != -1 {
-				c.fail(ReasonContract)
-				return
-			}
-			match = i
-			break
+		match, ambiguous := c.exitRequest(g, cover, payload)
+		if ambiguous {
+			c.fail(ReasonContract)
+			return
 		}
 		if match < 0 {
 			c.fail(ReasonContract)
@@ -363,6 +376,7 @@ func (c *collector) hopOperation(g uint32, open bool, nonce, input, output, ad [
 		c.arena.erase(&v.input)
 	}
 	c.view.cells = append(c.view.cells, v)
+	c.indexCell(len(c.view.cells) - 1)
 	setup.stages |= stageSealed
 	c.pendingCells = append(c.pendingCells, len(c.view.cells)-1)
 	c.inventory()
@@ -384,7 +398,7 @@ func (c *collector) hopOperation(g uint32, open bool, nonce, input, output, ad [
 
 func (c *collector) transport(g uint32, open bool, frame, plain []byte, t int64) {
 	if c.pending() >= maxPendingFrames {
-		c.fail(ReasonLimit)
+		c.failAt(ReasonLimit, siteTransportPending, 0)
 		return
 	}
 	if len(plain) != wire.CellSize {
@@ -399,7 +413,7 @@ func (c *collector) transport(g uint32, open bool, frame, plain []byte, t int64)
 		return
 	}
 	if len(c.transports) >= maxLifecycles*2 {
-		c.fail(ReasonLimit)
+		c.failAt(ReasonLimit, siteTransportCap, 0)
 		return
 	}
 	dir := uint8(1)
@@ -424,6 +438,7 @@ func (c *collector) associate() {
 			continue
 		}
 		match := -1
+		c.visits[visitPending] += uint64(len(c.pendingFrames))
 		for _, fi := range c.pendingFrames {
 			f := &c.view.frames[fi]
 			if f.matched || f.direction != t.direction {
@@ -468,7 +483,7 @@ func (c *collector) associate() {
 			continue
 		}
 		match := -1
-		for _, ti := range c.transportIndex[transportKey{s.circuit, 0, byte(wire.KindControl)}] {
+		for _, ti := range c.liveTransports(transportKey{s.circuit, 0, byte(wire.KindControl)}) {
 			t := &c.transports[ti]
 			if !t.matched || t.header.Counter != uint64(s.index) {
 				continue
@@ -494,21 +509,10 @@ func (c *collector) associate() {
 		if s.connection == 0 || s.nextPort == 0 || s.outConnection != 0 {
 			continue
 		}
-		match := -1
-		for ti := range c.transports {
-			t := &c.transports[ti]
-			if !t.matched || t.direction != 1 || t.header.Kind != wire.KindControl || t.header.Circuit != s.nextCircuit || t.header.Counter != uint64(s.index)+1 || !c.connectionPort(t.connection, s.nextPort) {
-				continue
-			}
-			b := c.arena.bytes(t.cell)
-			inner := c.arena.bytes(s.inner)
-			if len(b) >= 18+len(inner) && bytes.Equal(inner, b[18:18+len(inner)]) {
-				if match != -1 {
-					c.fail(ReasonContract)
-					return
-				}
-				match = ti
-			}
+		match, ambiguous := c.outboundSetupTransport(s)
+		if ambiguous {
+			c.fail(ReasonContract)
+			return
 		}
 		if match >= 0 {
 			s.outConnection = c.transports[match].connection
@@ -517,13 +521,7 @@ func (c *collector) associate() {
 	}
 	for _, vi := range c.pendingCells {
 		v := &c.view.cells[vi]
-		var s *setupView
-		for si := range c.view.setups {
-			if c.view.setups[si].hop == v.hop {
-				s = &c.view.setups[si]
-				break
-			}
-		}
+		s := c.setupForHop(v.hop)
 		if s == nil || s.connection == 0 {
 			continue
 		}
@@ -533,7 +531,7 @@ func (c *collector) associate() {
 			if v.dir == 1 {
 				inCircuit = s.nextCircuit
 			}
-			for _, ti := range c.transportIndex[transportKey{inCircuit, 0, byte(wire.KindData)}] {
+			for _, ti := range c.liveTransports(transportKey{inCircuit, 0, byte(wire.KindData)}) {
 				t := &c.transports[ti]
 				if !t.matched {
 					continue
@@ -587,7 +585,7 @@ func (c *collector) associate() {
 			if v.dir == 1 {
 				outCircuit = v.outputCircuit
 			}
-			for _, ti := range c.transportIndex[transportKey{outCircuit, 1, byte(wire.KindData)}] {
+			for _, ti := range c.liveTransports(transportKey{outCircuit, 1, byte(wire.KindData)}) {
 				t := &c.transports[ti]
 				if t.connection == 0 {
 					continue
@@ -649,10 +647,8 @@ func (c *collector) associate() {
 	for _, i := range c.pendingCells {
 		v := c.view.cells[i]
 		complete := v.stages&stageWritten != 0
-		for _, s := range c.view.setups {
-			if s.hop == v.hop && s.nextPort == 0 && v.dir == 0 && v.stages&stageInput != 0 {
-				complete = true
-			}
+		if s := c.setupForHop(v.hop); s != nil && s.nextPort == 0 && v.dir == 0 && v.stages&stageInput != 0 {
+			complete = true
 		}
 		if !complete {
 			kept = append(kept, i)
@@ -675,7 +671,7 @@ func (c *collector) associate() {
 	c.pendingFrames = frames
 	c.summary.PendingHighWater = max(c.summary.PendingHighWater, uint64(c.pending()))
 	if c.pending() > maxPendingFrames {
-		c.fail(ReasonLimit)
+		c.failAt(ReasonLimit, siteAssociatePending, 0)
 	}
 }
 
@@ -693,14 +689,10 @@ func (c *collector) released(g uint32, tag keyTag, t int64) {
 	if tag.purpose != "cell" {
 		return
 	}
-	for i := range c.view.setups {
-		s := &c.view.setups[i]
-		if s.hop == g {
-			s.released = t
-			s.stages |= stageWritten
-			c.view.releases = append(c.view.releases, releaseView{hop: g, connection: s.connection, time: t, kind: 1, late: c.cutoff != 0 && t > c.cutoff, cleanup: c.cleanup})
-			return
-		}
+	if s := c.setupForHop(g); s != nil {
+		s.released = t
+		s.stages |= stageWritten
+		c.view.releases = append(c.view.releases, releaseView{hop: g, connection: s.connection, time: t, kind: 1, late: c.cutoff != 0 && t > c.cutoff, cleanup: c.cleanup})
 	}
 }
 
