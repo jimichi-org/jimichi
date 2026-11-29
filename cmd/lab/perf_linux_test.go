@@ -73,10 +73,10 @@ func TestPerfNodeFromTheCommandLine(t *testing.T) {
 }
 
 // the rows of a series live to its end, so a row that holds its run keeps the
-// traces and samples of every run until memory runs out. Each echo
-// leaves its latency, completion time and flow (3 x 8 bytes) in the run, so a
-// retained run keeps 24 bytes per echo or more; teardown leftovers measured up
-// to 14 bytes per echo
+// samples of every run until memory runs out. Each echo leaves its latency,
+// completion time and flow (3 x 8 bytes) in the run, so a retained run keeps 24
+// bytes per echo or more. The first run of a process leaves one-time setup of
+// its own, so it runs before the baseline
 func TestPerfRowKeepsNoRun(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs a chain for seconds")
@@ -94,6 +94,9 @@ func TestPerfRowKeepsNoRun(t *testing.T) {
 	}
 	env := perfEnvironment(plan)
 	cell := plan.cells()[0]
+	if _, err := runPerfCell(plan, env, cell, 0, nil); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
 	var before runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
