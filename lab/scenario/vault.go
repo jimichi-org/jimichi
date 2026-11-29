@@ -20,6 +20,7 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/e2e"
+	"github.com/jimichi-org/jimichi/lab/cputime"
 	"github.com/jimichi-org/jimichi/lab/metrics"
 	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/vault"
@@ -886,11 +887,11 @@ func cost(p jcrypto.CryptoProvider, cfg VaultConfig) (VaultCost, error) {
 			return VaultCost{}, err
 		}
 		for at, pw := range []*secmem.Buffer{wrongAt: wrong, rightAt: v.passwords[0]} {
-			c0, ok0 := processCPU()
+			c0, ok0 := cputime.Process()
 			start := time.Now()
 			vol, err := vault.Open(p, path, pw)
 			elapsed := time.Since(start)
-			c1, ok1 := processCPU()
+			c1, ok1 := cputime.Process()
 			if vol != nil {
 				vol.Close()
 			}
