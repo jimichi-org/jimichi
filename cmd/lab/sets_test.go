@@ -84,6 +84,9 @@ func runSet(t *testing.T, set string, hops int, suiteName string, want []setRow)
 			r.Suite != suiteName || r.BaseSeed != 3 || r.Seed != lab.Derive(3, 0) || r.Repeat != 0 {
 			t.Errorf("row %d does not carry the flags: %s", i, encode(t, r))
 		}
+		if r.Topology != "echo" {
+			t.Errorf("row %d: topology %q, want echo", i, r.Topology)
+		}
 		if r.Messages == 0 || r.Cells == 0 {
 			t.Errorf("row %d: %d messages in %d cells", i, r.Messages, r.Cells)
 		}
@@ -104,7 +107,7 @@ func runSet(t *testing.T, set string, hops int, suiteName string, want []setRow)
 		t.Fatalf("%d details for %d rows", len(details), len(rows))
 	}
 	for i, d := range details {
-		if d.Traffic != rows[i].Traffic || d.Bin != rows[i].Bin || len(d.Entry) != 3 || len(d.Exit) != 3 || len(d.Scores) != 3 {
+		if d.Topology != "echo" || d.Traffic != rows[i].Traffic || d.Bin != rows[i].Bin || len(d.Entry) != 3 || len(d.Exit) != 3 || len(d.Scores) != 3 {
 			t.Errorf("detail %d: %s at %s with %d entry, %d exit and %d score rows; want the row %s at %s and 3 of each",
 				i, d.Traffic, d.Bin, len(d.Entry), len(d.Exit), len(d.Scores), rows[i].Traffic, rows[i].Bin)
 		}
@@ -116,7 +119,7 @@ func runSet(t *testing.T, set string, hops int, suiteName string, want []setRow)
 		t.Fatalf("%d summary lines for %d rows", len(sum), len(rows))
 	}
 	for i, s := range sum {
-		if s.Traffic != rows[i].Traffic || s.Bin != rows[i].Bin || s.Suite != suiteName || s.Runs != 1 {
+		if s.Topology != "echo" || s.Traffic != rows[i].Traffic || s.Bin != rows[i].Bin || s.Suite != suiteName || s.Runs != 1 {
 			t.Errorf("summary line %d: %s", i, encode(t, s))
 		}
 	}
