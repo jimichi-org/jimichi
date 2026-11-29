@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand"
 	"os"
 	"runtime"
@@ -142,6 +143,11 @@ func planConversation(f conversationFlags, stderr io.Writer) (conversationPlan, 
 		fmt.Fprintf(stderr, "conversation: "+format+"\n", a...)
 		return conversationPlan{}, 2
 	}
+	for _, name := range []string{"nodes", "rogue", "samples", "missing", "leftout", "withhold", "train"} {
+		if f.explicit[name] {
+			return fail("-%s is not read by the conversation set", name)
+		}
+	}
 	r := f.peerRate
 	if least := conversation.MinRate(conversation.DefaultReplyTimeout); r < least {
 		return fail("-peer-rate %v: want at least %v", r, least)
@@ -185,6 +191,11 @@ func planConversation(f conversationFlags, stderr io.Writer) (conversationPlan, 
 	for _, bin := range bins {
 		if r%bin != 0 {
 			return fail("-bins %v: -peer-rate %v is not a multiple of it, the tick would not be removed", bin, r)
+		}
+		// a short last window would move the mean of its phase and leave a
+		// trace of the tick after deseasoning
+		if f.duration%bin != 0 {
+			return fail("-bins %v: -duration %v is not a multiple of it, the last window would be short", bin, f.duration)
 		}
 		n := int((f.duration + bin - 1) / bin)
 		span := 0
@@ -293,8 +304,8 @@ type conversationRow struct {
 
 	TickLagA *string `json:"tick_lag_p99_a"`
 	TickLagB *string `json:"tick_lag_p99_b"`
-	// the lag of the first frame after a Send against the other frames: a tick
-	// that carries a message seals its record before it sends
+	// the offset from the tick grid of the first frame after a Send against
+	// the other frames: a tick that seals a record sends after the seal
 	MessageLagA *string `json:"tick_lag_p50_message_a"`
 	EmptyLagA   *string `json:"tick_lag_p50_empty_a"`
 	MessageLagB *string `json:"tick_lag_p50_message_b"`
@@ -395,8 +406,23 @@ func inWindow(events []time.Duration, from, to time.Duration) int {
 	return n
 }
 
-// the lag of each forward frame against the tick of its side, split by
-// whether a Send of its client came after the frame before it
+// x mod period folded into [-period/2, period/2)
+func foldToTick(x, period time.Duration) time.Duration {
+	r := x % period
+	switch {
+	case r >= (period+1)/2:
+		r -= period
+	case r < -period/2:
+		r += period
+	}
+	return r
+}
+
+// the offset of each forward frame in the window from the tick grid of its
+// trace, split by whether a Send of its client came after the frame before it.
+// The client ticks on a ticker, so the grid is fixed; it is placed at the
+// median offset, where the frames without a message sit, and a late frame
+// does not move the frames after it as a gap would
 func sealLag(traces, sends [][]time.Duration, window, period time.Duration) (message, empty []time.Duration) {
 	for c, t := range traces {
 		var in []time.Duration
@@ -405,18 +431,29 @@ func sealLag(traces, sends [][]time.Duration, window, period time.Duration) (mes
 				in = append(in, e)
 			}
 		}
-		lags := metrics.GapDeviation(in, period)
-		for i, lag := range lags {
-			from, to := in[i], in[i+1]
+		if len(in) == 0 || period < 1 {
+			continue
+		}
+		offsets := make([]time.Duration, len(in))
+		for i, e := range in {
+			offsets[i] = foldToTick(e-in[0], period)
+		}
+		grid, _ := metrics.Percentile(offsets, 0.5)
+		for i, e := range in {
+			from := time.Duration(math.MinInt64)
+			if i > 0 {
+				from = in[i-1]
+			}
 			carries := false
 			if c < len(sends) {
 				for _, s := range sends[c] {
-					if s > from && s <= to {
+					if s > from && s <= e {
 						carries = true
 						break
 					}
 				}
 			}
+			lag := foldToTick(offsets[i]-grid, period)
 			if carries {
 				message = append(message, lag)
 			} else {

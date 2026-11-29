@@ -58,11 +58,21 @@ func TestConversationFlagsAreRefused(t *testing.T) {
 		// the check of every set refuses it before the conversation set starts
 		{[]string{"-set", "conversation", "-flows", "1"}, "at least 2 flows"},
 		{[]string{"-set", "conversation", "-hops", "4", "-suite", "gost"}, "fits at most 3"},
+		{[]string{"-set", "conversation", "-flows", "257"}, "at most 512 client links"},
 		// 200 ms is not a multiple of 30 ms
 		{[]string{"-set", "conversation", "-bins", "30ms"}, "not a multiple"},
 		{[]string{"-set", "conversation", "-bins", "1s"}, "not a multiple"},
 		// 9 windows, L 5 at 200/200 and 7 at 200/400: 9 - 7 < 4.5
 		{[]string{"-set", "conversation", "-duration", "900ms", "-bins", "100ms"}, "fewer than half"},
+		// 2050 ms leaves a last window of 50 ms
+		{[]string{"-set", "conversation", "-duration", "2050ms", "-bins", "100ms"}, "-duration 2.05s is not a multiple"},
+		{[]string{"-set", "conversation", "-nodes", "7"}, "-nodes is not read"},
+		{[]string{"-set", "conversation", "-rogue", "1"}, "-rogue is not read"},
+		{[]string{"-set", "conversation", "-samples", "10"}, "-samples is not read"},
+		{[]string{"-set", "conversation", "-missing", "0"}, "-missing is not read"},
+		{[]string{"-set", "conversation", "-leftout", "1"}, "-leftout is not read"},
+		{[]string{"-set", "conversation", "-withhold", "1"}, "-withhold is not read"},
+		{[]string{"-set", "conversation", "-train", "2"}, "-train is not read"},
 		// 4R is 800 ms
 		{[]string{"-set", "conversation", "-send", "700ms"}, "want at least 4 x -peer-rate"},
 		{[]string{"-set", "conversation", "-repeats", "3"}, "-claims must be given"},
@@ -78,17 +88,35 @@ func TestConversationFlagsAreRefused(t *testing.T) {
 	}
 }
 
-// frames at 0, 100, 203, 301 and 400 ms with a tick of 100 ms: gaps 100, 103,
-// 98 and 99 lag 0, 3, 2 and 1 ms; a Send at 150 ms falls between 100 and 203,
-// so the frame at 203 carries it: message {3 ms}, empty {0, 2, 1 ms}. A frame
-// at 450 ms is past the window
+// tick 100 ms, window 450 ms.
+//
+// Trace 0, frames 0, 100, 203, 301, 400 and 450 (past the window): offsets
+// from the first frame 0, 0, 3, 1, 0, median 0, so the lags are 0, 0, 3, 1 and
+// 0 ms. A Send at 150 falls in (100, 203], so the frame at 203 carries it. The
+// frame at 301 lags 1 ms of its own; the gap 203 to 301 would have shown 2 ms,
+// the lateness of the frame before it.
+//
+// Trace 1, frames 5, 100, 200, 300: offsets 0, -5, -5, -5 (95 folded), median
+// -5, lags 5, 0, 0, 0 ms; the grid is not set by the late first frame. A Send
+// at 50 falls in (5, 100], so the frame at 100 carries it; the first frame has
+// no frame before it and no Send at or before 5.
+//
+// message {3, 0}, empty {0, 0, 1, 0, 5, 0, 0} ms
 func TestSealLagKnownAnswer(t *testing.T) {
 	ms := time.Millisecond
-	traces := [][]time.Duration{{0, 100 * ms, 203 * ms, 301 * ms, 400 * ms, 450 * ms}}
-	sends := [][]time.Duration{{150 * ms}}
+	traces := [][]time.Duration{
+		{0, 100 * ms, 203 * ms, 301 * ms, 400 * ms, 450 * ms},
+		{5 * ms, 100 * ms, 200 * ms, 300 * ms},
+	}
+	sends := [][]time.Duration{{150 * ms}, {50 * ms}}
 	message, empty := sealLag(traces, sends, 450*ms, 100*ms)
-	if !slices.Equal(message, []time.Duration{3 * ms}) || !slices.Equal(empty, []time.Duration{0, 2 * ms, ms}) {
+	if !slices.Equal(message, []time.Duration{3 * ms, 0}) || !slices.Equal(empty, []time.Duration{0, 0, ms, 0, 5 * ms, 0, 0}) {
 		t.Errorf("message %v, empty %v", message, empty)
+	}
+	for _, c := range []struct{ x, want time.Duration }{{95 * ms, -5 * ms}, {50 * ms, -50 * ms}, {-50 * ms, -50 * ms}, {-51 * ms, 49 * ms}, {205 * ms, 5 * ms}} {
+		if got := foldToTick(c.x, 100*ms); got != c.want {
+			t.Errorf("fold %v: %v, want %v", c.x, got, c.want)
+		}
 	}
 }
 
