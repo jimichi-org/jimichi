@@ -4,11 +4,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,25 +50,30 @@ func TestLeadSpanKnownAnswer(t *testing.T) {
 }
 
 func TestConversationFlagsAreRefused(t *testing.T) {
-	for _, args := range [][]string{
-		{"-peer-rate", "100ms"},
-		{"-set", "conversation", "-flows", "1"},
-		{"-set", "conversation", "-hops", "4", "-suite", "gost"},
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-peer-rate", "100ms"}, "requires -set conversation"},
+		// the check of every set refuses it before the conversation set starts
+		{[]string{"-set", "conversation", "-flows", "1"}, "at least 2 flows"},
+		{[]string{"-set", "conversation", "-hops", "4", "-suite", "gost"}, "fits at most 3"},
 		// 200 ms is not a multiple of 30 ms
-		{"-set", "conversation", "-bins", "30ms"},
-		{"-set", "conversation", "-bins", "1s"},
+		{[]string{"-set", "conversation", "-bins", "30ms"}, "not a multiple"},
+		{[]string{"-set", "conversation", "-bins", "1s"}, "not a multiple"},
 		// 9 windows, L 5 at 200/200 and 7 at 200/400: 9 - 7 < 4.5
-		{"-set", "conversation", "-duration", "900ms", "-bins", "100ms"},
+		{[]string{"-set", "conversation", "-duration", "900ms", "-bins", "100ms"}, "fewer than half"},
 		// 4R is 800 ms
-		{"-set", "conversation", "-send", "700ms"},
-		{"-set", "conversation", "-repeats", "3"},
-		{"-set", "conversation", "-peer-rate", "20ms"},
-		{"-set", "conversation", "-duration", "5m"},
-		{"-set", "conversation", "-corridor", "0.5"},
+		{[]string{"-set", "conversation", "-send", "700ms"}, "want at least 4 x -peer-rate"},
+		{[]string{"-set", "conversation", "-repeats", "3"}, "-claims must be given"},
+		{[]string{"-set", "conversation", "-peer-rate", "20ms"}, "-peer-rate 20ms: want at least"},
+		{[]string{"-set", "conversation", "-duration", "5m"}, "at most 4m0s"},
+		{[]string{"-set", "conversation", "-corridor", "0.5"}, "-corridor 0.5 must lie"},
 	} {
 		var out, errOut bytes.Buffer
-		if code := command(append(args, "-out", t.TempDir()), &out, &errOut); code != 2 || errOut.Len() == 0 {
-			t.Errorf("%v: code %d, stderr %q", args, code, errOut.String())
+		code := command(append(c.args, "-out", t.TempDir()), &out, &errOut)
+		if code != 2 || !strings.Contains(errOut.String(), c.want) {
+			t.Errorf("%v: code %d, stderr %q, want 2 and %q", c.args, code, errOut.String(), c.want)
 		}
 	}
 }
@@ -99,6 +109,36 @@ func TestConversationMemlock(t *testing.T) {
 		if err := conversationMemlock(2, 3, c.budget, c.err); err != nil {
 			t.Errorf("budget %d, %v: %v", c.budget, c.err, err)
 		}
+	}
+}
+
+// both are main packages, so the copy is tied to the client by reading its source
+func TestPeerMemlockMatchesTheClient(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filepath.Join("..", "client", "peer.go"), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expr ast.Expr
+	ast.Inspect(file, func(n ast.Node) bool {
+		if spec, ok := n.(*ast.ValueSpec); ok {
+			for i, name := range spec.Names {
+				if name.Name == "minPeerMemlock" && i < len(spec.Values) {
+					expr = spec.Values[i]
+				}
+			}
+		}
+		return expr == nil
+	})
+	if expr == nil {
+		t.Fatal("no minPeerMemlock in cmd/client/peer.go")
+	}
+	tv, err := types.Eval(fset, nil, token.NoPos, types.ExprString(expr))
+	if err != nil {
+		t.Fatalf("minPeerMemlock = %s: %v", types.ExprString(expr), err)
+	}
+	if got := tv.Value.ExactString(); got != strconv.Itoa(peerMemlock) {
+		t.Errorf("minPeerMemlock is %s, the copy peerMemlock is %d", got, peerMemlock)
 	}
 }
 

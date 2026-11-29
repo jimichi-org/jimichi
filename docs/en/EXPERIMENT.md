@@ -292,6 +292,9 @@ removal, the sums S and the K x K score matrix).
 
 The classes are taken from the traces and counters without the truth, so the exclusions do not
 bias the AUC. Tick lag, window_full and mailbox_records_left are descriptive, without a threshold.
+loadavg_before and loadavg_after are written and are no class either: the series is taken with
+kind stopped and without builds, and the load of every run is checked when the results
+are reviewed, before any number is published.
 
 Summary by key (topology, level, bin): the number of runs of every class and of clean ones; over
 clean runs the median AUC with the interval of the median at level 0.95, minimum and maximum, the
