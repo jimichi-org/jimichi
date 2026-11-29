@@ -11,9 +11,8 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 )
 
-// a one-off calibration put the processor time per guess within 0.8-1.25 of
-// Argon2id in the c25519 suite, for gogost's Streebog in the Linux containers
-// of the testbed; the count belongs to the purpose password/1
+// targets the core-seconds per guess of Argon2id in c25519; LIMITATIONS has the measured ratio;
+// the count belongs to the purpose password/1
 const passwordIterations = 2600
 
 // PBKDF2 with HMAC_GOSTR3411_2012_512 (R 50.1.111-2016), since the suite has

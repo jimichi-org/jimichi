@@ -30,8 +30,8 @@ traffic sets. Block 4 records its own schedule and environment without seeded se
 The codes are used in every results table. Measured so far: A1 with the count correlation attack
 (block 1) and the choice of chains for A4 (block 3). The A3 timing-mark series is measured on its recorded historical revision
 (block 2). Block 4 implements a narrow cooperative client
-cell-key assay with a completed descriptive series, without full A5 validation. For the container file (A5 and A6) block 5 is implemented and its
-series is not recorded yet; broader A5 memory and disk experiments remain planned. For A2 the cell distinguisher is implemented (block 7) and its series remains planned.
+cell-key assay with a completed descriptive series, without full A5 validation. For the container file (A5 and A6) the block 5
+series is recorded: the variants A2 and A1 do not distinguish, the controls passed; broader A5 memory and disk experiments remain planned. For A2 the cell distinguisher is implemented (block 7) and its series remains planned.
 
 | Code | Adversary | What it sees and can do |
 |---|---|---|
@@ -138,7 +138,8 @@ key bytes to open recorded cells.
 
 ### Client container
 
-Status: implemented, the series is not recorded yet (block 5, [#214](https://github.com/jimichi-org/jimichi/issues/214)). The object to
+Status: the series is recorded at revision 28e5ca4 (block 5, [#214](https://github.com/jimichi-org/jimichi/issues/214)), the variants A2
+and A1 do not distinguish. The object to
 tell apart is the area the cover password does not open. Statistical batteries such as NIST STS
 and entropy per byte are not metrics here: they can show that the ciphertext differs from random
 data, not that one volume cannot be told from two.
@@ -940,9 +941,14 @@ The broader scenarios below remain unimplemented and unmeasured, deferred beyond
 
 ### Block 5. Client container, adversaries A5 and A6
 
-Status: implemented, the series is not recorded yet
-([#214](https://github.com/jimichi-org/jimichi/issues/214)); there are no numbers yet. The set
-`cmd/lab -set vault` checks, on the production vault package and at the production cost of the
+Status: the series is recorded at revision 28e5ca4
+([#214](https://github.com/jimichi-org/jimichi/issues/214)): one set per suite, c25519 and GOST, seed 1,
+M = 300, 10000 resamples, level 1 - 0.05/3. Linux container with Go 1.27.4 under Docker Desktop
+(WSL2 VM, 32 vCPU, Ryzen 9 9950X3D), kind stopped. Controls K1-K3 passed on both suites; A2 and A1
+do not distinguish; trace 0 of 15; all 9 integrity cases hold. The results are at the end of the
+block.
+
+The set `cmd/lab -set vault` checks, on the production vault package and at the production cost of the
 stretch, whether the file in one state and the password of one volume give away the second
 volume, whether the states of the file after creation add anything, whether opening a changed
 volume is refused, and what a password guess costs. What is claimed and under which assumptions:
@@ -1001,7 +1007,8 @@ The inference rule:
   0.5. The direction is not fixed in advance: an interval wholly below 0.5 is a distinguisher as
   well. The verdict of the set is the verdict of A2.
 - At M = 300 the half-width of the interval around an AUC of 0.5 is about 0.056 for
-  chi_square_bytes (300 + 300) and 0.08 for learned_bit (150 + 150).
+  chi_square_bytes (300 + 300) and 0.069 for learned_bit (150 + 150), whose score takes two
+  values.
 - duplicate_chunks is 0 for every container on a random area: a repeated 16-byte chunk among n
   chunks has a probability of about n^2 / 2^129. All scores are tied, so the AUC is exactly 0.5
   and the interval [0.5, 0.5] has zero width: the feature saw no structure, this is not precision
@@ -1077,6 +1084,42 @@ go run ./cmd/lab -set vault -suite gost -seed 1 -rev <revision> -out artifacts
   a case does not hold (the report is still written) and on an error; 2 for invalid flags.
 - The numbers of block 5 are published only from a recorded report.
 
+Results of the series at revision 28e5ca4, AUC [interval at level 1 - 0.05/3]:
+
+| Suite | Variant, n | chi_square_bytes | duplicate_chunks | learned_bit | Verdict |
+|---|---|---|---|---|---|
+| c25519 | A2, 300/300 (learned_bit 150/150) | 0.472 [0.417, 0.531] | 0.500 [0.500, 0.500] | 0.493 [0.426, 0.563] | does not distinguish |
+| c25519 | A1, 600/600 (300/300) | 0.509 [0.469, 0.549] | 0.500 [0.500, 0.500] | 0.505 [0.456, 0.555] | does not distinguish |
+| GOST | A2, 300/300 (150/150) | 0.537 [0.481, 0.594] | 0.500 [0.500, 0.500] | 0.467 [0.398, 0.538] | does not distinguish |
+| GOST | A1, 600/600 (300/300) | 0.518 [0.478, 0.558] | 0.500 [0.500, 0.500] | 0.497 [0.448, 0.545] | does not distinguish |
+
+- Controls: K1 |AUC - 0.5| = 0.500 on both suites; K2 0.740 [0.691, 0.789] on c25519 and
+  0.740 [0.693, 0.789] on GOST; K3 8 of 15 and 0 of 15 on both.
+- duplicate_chunks [0.500, 0.500]: no area had a repeated chunk, all scores tie; this is not
+  precision.
+- An AUC near 0.5 refutes only these three features; an interval excludes 0.5 only when the
+  observed |AUC - 0.5| exceeds about 0.06 (chi_square_bytes) or 0.07 (learned_bit) in A2, and 0.04
+  or 0.05 in A1; smaller true deviations are not ruled out.
+- The trace: 0 of 15 pairs for the one-volume and the two-volume container on both suites,
+  `states equal`.
+- Integrity: all 9 cases hold on both suites, 106 trials per suite.
+
+The cost (30 opens per password, one process, CPU only):
+
+| Suite | Stretch | Wrong open, core-s median (p95) | Wall s median (p95) | Guesses per core-second | H = 80, expected 2^79 guesses, one core |
+|---|---|---|---|---|---|
+| c25519 | argon2id t=3 m=64MiB p=4 | 0.141 (0.146) | 0.040 (0.041) | 7.1 | 8.5e22 core-s, 2.7e15 years |
+| GOST | pbkdf2 hmac-streebog-512 c=2600 | 0.080 (0.083) | 0.080 (0.082) | 12.4 | 4.9e22 core-s, 1.5e15 years |
+
+- A GOST guess costs 0.57 of an Argon2id guess in core-seconds; the 0.8-1.25 target of the
+  iteration count is missed ([#229](https://github.com/jimichi-org/jimichi/issues/229); CRYPTO, "Interface", LIMITATIONS).
+- The claim covers only generated passwords of at least 80 bits. Rows outside the claim, as an
+  illustration: H = 40: c25519 7.8e10 core-s (2.5e3 years), GOST 4.4e10 (1.4e3 years); H = 60:
+  c25519 8.2e16 (2.6e9 years), GOST 4.6e16 (1.5e9 years).
+- Core-seconds are vCPU-seconds of a WSL2 VM. The GOST set began right after c25519; its
+  loadavg_before 11.20 is the decay of the c25519 population phase, with one runnable task at
+  that moment. The cost on GPUs is not measured (LIMITATIONS).
+
 ### Block 6. Performance and primitive cost
 
 Status: implemented; no series is recorded. go test -bench covers key generation, key agreement,
@@ -1131,10 +1174,11 @@ benchmark to compare with.
 The cost of the key from a password is two numbers per call: the wall time and the processor
 time of the whole process (core-seconds, user + sys from getrusage; the wall time alone on
 systems without getrusage). Argon2id runs four lanes in goroutines of their own, so its processor
-time is about four times its wall time, while PBKDF2 runs on one thread. The iteration count
-C_GOST of the GOST suite comes from a one-off measurement on the testbed host, chosen so that the
-core-seconds per guess match Argon2id within 0.8-1.25. This equates the cost on our code in the
-Linux containers of the testbed, not for an adversary: the same code outside a container, an
+time is about four times its wall time, while PBKDF2 runs on one thread. For the GOST suite
+c = 2600 was chosen by a one-off measurement on the testbed host for 0.8-1.25 of the Argon2id
+core-seconds per guess; the block 5 series (28e5ca4) measured 0.57, outside that band;
+recalibration is tracked in [#229](https://github.com/jimichi-org/jimichi/issues/229). This is
+the cost on our code in the Linux containers of the testbed, not for an adversary: the same code outside a container, an
 optimised Streebog and above all GPUs and dedicated hardware, where PBKDF2 needs no memory,
 compute a guess faster, and that cost has not been measured. The number of candidates of
 DerivePair in the GOST suite depends on the secret, so the benchmark cycles through 64 secrets and
@@ -1586,7 +1630,7 @@ Rules:
 | 1, full series ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | clean run | attack AUC at each level of a factor against the baseline configuration of the same set | Wilcoxon by repeat number with the rank-biserial correlation, Holm over the levels of one factor; between sets with different seeds Mann-Whitney with Cliff's delta | repeat r of every level of a set is derived from one seed, so these are pairs |
 | 2 | repeat block, all executed attempts retained | correct declaration with responsive survival per executed planned attempt; each positive relay period against zero within each client mode | matched Wilcoxon, fixed ten-comparison Holm family; degenerate p=1, unavailable null; only complete forty-block series inferential | exhaustive balanced-code global no-mark test within each run; contemporaneous decoys and separate sham arm; no resistance-threshold or equivalence claim |
 | 3 ([#117](https://github.com/jimichi-org/jimichi/issues/117)) | planned initial echo chain and -peer side process (its first chain), retaining refusals and unavailable outcomes, for shares and the mean R; clean run for AUC, the request feature and the mean R with circuits set up at once | shares of chains and the mean share of the route recovered against the model; residual linking AUC from the vantage point of the rogue nodes against the A1 AUC on the same runs; scenarios of the block against each other | shares: Wilson interval, mean R: normal interval; agreement by equivalence with a margin set before the series at level 1 - 0.05/m, for the mean R only where linking is exact by construction; deviation in SE of the model as a consistency check; AUC: Wilcoxon for a claimed difference, "not lower" only as non-inferiority by an interval of the paired differences with a margin set before the series; Holm over non-degenerate comparisons | the model proportion is known exactly, so the question is agreement, not rejection; both attacks watch the same links of one run |
-| 5, series not recorded ([#214](https://github.com/jimichi-org/jimichi/issues/214)) | container of the sample, M of each class | the AUC of every feature of variants A2 and A1 against 0.5 | BCa interval over containers, 10000 resamples, at level 1 - 0.05/3; a variant distinguishes when any interval excludes 0.5, in either direction; only when K1 and K2 pass | three features give one verdict; an AUC near 0.5 refutes only these features, and indistinguishability rests on the reasoning of CRYPTO ("Container") |
+| 5, series recorded at 28e5ca4 ([#214](https://github.com/jimichi-org/jimichi/issues/214)) | container of the sample, M of each class | the AUC of every feature of variants A2 and A1 against 0.5 | BCa interval over containers, 10000 resamples, at level 1 - 0.05/3; a variant distinguishes when any interval excludes 0.5, in either direction; only when K1 and K2 pass | three features give one verdict; an AUC near 0.5 refutes only these features, and indistinguishability rests on the reasoning of CRYPTO ("Container") |
 | 6, series not recorded | clean run of `-set perf`; a repeat is a block with its cells in random order; a pair is the two levels of one repeat (sharing the message gaps in the latency part, with no common random numbers in the throughput parts); for the benchmarks the k-th complete go test call | GOST against X25519; the increment per hop; the number of CPUs; with memory locking and without | suites, hops, CPUs: the median of paired ratios or differences with the order-statistic interval at 0.95, throughput only when both sides saturate; mlock: equivalence of the interval of the median ratio at level 1 - 0.05/m within the corridor 1 ± δ, δ set before the series, the size by resampling the pilot with the same interval; no Holm family, no comparison of the block is a rejection | a multiple difference is described by its size; no secmem buffer is on the path of a cell, so the claim about the cost of locking is an equivalence, and a non-significant p would show nothing |
 | 7, series planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | clean run of the series | AUC of the cell distinguisher on the run (unfolded), D and TV against the null level of the same run; the immediate mode with cover traffic against the constant rate by the per-run AUC and by the excess D - D_0 and TV - TV_0 over the null level, not by D and TV themselves: they depend on the group sizes, and the share of payload cells agrees between runs and modes only on average | a difference: D and TV against the null level by Wilcoxon over runs, the modes by the pairing rule above, Holm over the non-degenerate comparisons; equality with guessing: equivalence in which the lower bound of the s-quantile and the upper bound of the (1 - s)-quantile of the per-run AUC at level 1 - 0.05/m lie in the corridor [0.45, 0.55], at the constant-rate level only; the per-run AUCs of the series are independent since the direction comes from training runs outside it; s and the number of runs are set before the series from the pilot, m by the claim plan of the block | indistinguishability is claimed by equivalence of the AUC, not by a non-significant p, and bounds the share of runs that separate, not only the centre; D and TV serve only claims of a difference |
 
@@ -1614,8 +1658,8 @@ constant cell size, cover traffic, state kept on a node, deniability, primitive 
 latency figures. Of the deniability properties this work has today deniability of sending at a
 constant rate with relays sending on their own clocks, nothing to surrender after a session and
 offline deniable authentication between clients, shown by a forgery and not measured
-(THREAT_MODEL); the client container is implemented, and so is its distinguisher (block 5), with
-the series not recorded yet ([#214](https://github.com/jimichi-org/jimichi/issues/214)). Numbers for
+(THREAT_MODEL); the client container is implemented, and the series of its distinguisher is recorded (block 5,
+[#214](https://github.com/jimichi-org/jimichi/issues/214)): the variants A2 and A1 do not distinguish. Numbers for
 other systems will come from their documentation and papers, ours will be measured. No direct performance
 comparison will be made: the conditions differ, and that will be stated.
 
@@ -1639,8 +1683,8 @@ comparison will be made: the conditions differ, and that will be stated.
    copies remain listed in [CRYPTO](CRYPTO.md), "Known gaps".
 5. The container: `jimichi vault init` and `jimichi vault show`, one password opens the decoy
    volume and another the second volume; the distinguisher, controls and trace of block 5
-   (`cmd/lab -set vault`) are implemented, the series is not recorded yet
-   ([#214](https://github.com/jimichi-org/jimichi/issues/214)). An AUC near 0.5 refutes only the
+   (`cmd/lab -set vault`) are implemented and the series is recorded
+   ([#214](https://github.com/jimichi-org/jimichi/issues/214)): A2 and A1 do not distinguish on both suites, trace 0 of 15. An AUC near 0.5 refutes only the
    features of the block. Statistical batteries such as NIST STS are no evidence about a hidden
    volume: they show only that the ciphertext has no statistical structure.
 6. The cost table: GOST against X25519 from the benchmarks, latency by hop count, the throughput of
