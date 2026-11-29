@@ -183,6 +183,36 @@ func TestScoreLeadSpanZeroIsScorePairs(t *testing.T) {
 	}
 }
 
+// period 1 goes through Deseason, Lead and flat: Deseason removes only the
+// mean of the whole series and Lead at span 0 is the series itself, so every
+// value is the Pearson of ScorePairs. Entry 0 and exit 1 are constant: 3 + 3 - 1
+// = 5 undefined pairs. c = [0,1,0,2] against b = [1,0,2,1]: deviations
+// -0.75, 0.25, -0.75, 1.25 and 0, -1, 1, 0, sum of products -1, sums of
+// squares 2.75 and 2, r = -1/sqrt(5.5)
+func TestScoreLeadPeriodOneIsScorePairs(t *testing.T) {
+	entry := [][]float64{{1, 1, 1, 1}, {0, 1, 0, 2}, {3, 0, 1, 2}}
+	exit := [][]float64{{1, 0, 2, 1}, {2, 2, 2, 2}, {0, 3, 1, 1}}
+	got := metrics.ScoreLead(entry, exit, identity(3), 0, 1, 1)
+	want := metrics.ScorePairs(entry, exit, identity(3))
+	if len(got) != len(want) {
+		t.Fatalf("%d scores, want %d", len(got), len(want))
+	}
+	for i := range got {
+		if got[i].Entry != want[i].Entry || got[i].Exit != want[i].Exit || got[i].True != want[i].True || math.Abs(got[i].Value-want[i].Value) > 2e-9 {
+			t.Errorf("score %d: %+v, want %+v", i, got[i], want[i])
+		}
+		if undefined := got[i].Value == -2; undefined != (got[i].Entry == 0 || got[i].Exit == 1) {
+			t.Errorf("pair (%d,%d): %v", got[i].Entry, got[i].Exit, got[i].Value)
+		}
+	}
+	if n := metrics.UndefinedPairs(got); n != 5 {
+		t.Errorf("%d undefined pairs, want 5", n)
+	}
+	if v := pairValue(t, got, 1, 0); math.Abs(v+1/math.Sqrt(5.5)) > 1e-8 {
+		t.Errorf("(c,b): %v, want -1/sqrt(5.5)", v)
+	}
+}
+
 // span 0 and no deseasoning is Pearson: a = [1,1,1,1] is constant, so (a,b)
 // and (a,d) are undefined; c = [0,1,0,2] varies, and so do b and d, so the
 // row of c is defined: two undefined pairs
