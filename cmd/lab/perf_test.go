@@ -369,6 +369,41 @@ func TestPerfSummaryKnownAnswer(t *testing.T) {
 		t.Fatal("no scaling at 4 cores")
 	})
 
+	t.Run("sensitivity", func(t *testing.T) {
+		// all over nolock at flows 2 on four repeats, the last two noisy.
+		// c25519: clean {1.0, 1.02}, median 1.01; with the noisy {1.0, 1.02,
+		// 1.2, 1.3}, median 1.11; |1.11 - 1.01| = 0.10 > 0.05 * 1.01 = 0.0505,
+		// listed. gost: with the noisy {1.0, 1.02, 1.03, 1.04}, median 1.025;
+		// 0.015 < 0.0505, not listed
+		var rows []perfRow
+		for su, lambda := range map[string][]float64{c: {1.0, 1.02, 1.2, 1.3}, g: {1.0, 1.02, 1.03, 1.04}} {
+			for r, l := range lambda {
+				rows = append(rows,
+					synthRow(rowSpec{part: "chain", suite: su, keymem: "nolock", repeat: r, a: 1, value: 1000}),
+					synthRow(rowSpec{part: "chain", suite: su, keymem: "nolock", repeat: r, a: 2, value: 1000}),
+					synthRow(rowSpec{part: "chain", suite: su, keymem: "all", repeat: r, a: 1, value: 1000}),
+					synthRow(rowSpec{part: "chain", suite: su, keymem: "all", repeat: r, a: 2, value: 1000 * l, noisy: r >= 2}))
+			}
+		}
+		s := summarisePerf(rows, testPlan([]string{"chain"}, []string{"all", "nolock"}, []int{1, 2}, nil, nil, 2))
+		var listed []string
+		for _, x := range s.NoiseSensitivity {
+			if x.Section != "keymem" {
+				continue
+			}
+			listed = append(listed, x.Key)
+			if x.Key != "chain "+c+" flows=2" || !near(*x.Point, 1.01) || !near(*x.PointWithNoisy, 1.11) {
+				t.Fatalf("sensitivity %+v, want chain %s flows=2 from 1.01 to 1.11", x, c)
+			}
+		}
+		if len(listed) != 1 {
+			t.Fatalf("keymem sensitivity %v, want only c25519", listed)
+		}
+		if len(s.NoiseOutcome) != 1 || s.NoiseOutcome[0].Metric != "throughput_msgs_per_s" || s.NoiseOutcome[0].Rows != 0 || s.NoiseOutcome[0].Rho != nil {
+			t.Fatalf("noise outcome %+v, want one chain entry without foreign values", s.NoiseOutcome)
+		}
+	})
+
 	t.Run("stalled", func(t *testing.T) {
 		// clean {100, 200}, noisy 1000, stalled 5000: 2 clean runs, median 150;
 		// with the stalled run the clean median of 3 would be 200

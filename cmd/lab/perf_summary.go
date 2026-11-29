@@ -42,7 +42,25 @@ type perfSummary struct {
 	Increments  []perfIncrement  `json:"increments"`
 	Scaling     []perfScaling    `json:"scaling"`
 	KeyMem      []perfKeyMem     `json:"keymem"`
-	Failure     *perfFailure     `json:"failure"`
+	// whether the noise measure moves with the outcome, and which points
+	// would change if noisy runs stayed in
+	NoiseOutcome     []perfNoiseOutcome     `json:"noise_outcome"`
+	NoiseSensitivity []perfNoiseSensitivity `json:"noise_sensitivity"`
+	Failure          *perfFailure           `json:"failure"`
+}
+
+type perfNoiseOutcome struct {
+	Part   string   `json:"part"`
+	Metric string   `json:"metric"`
+	Rows   int      `json:"rows"`
+	Rho    *float64 `json:"rho"`
+}
+
+type perfNoiseSensitivity struct {
+	Section        string   `json:"section"`
+	Key            string   `json:"key"`
+	Point          *float64 `json:"point"`
+	PointWithNoisy *float64 `json:"point_with_noisy"`
 }
 
 // where an invocation stopped; stall_lost_ms is the heartbeat's lost time from
@@ -327,7 +345,66 @@ func optMedian(v []float64) *float64 {
 	return opt(median(v))
 }
 
+var perfOutcomeMetric = map[string]string{"latency": "latency_p50_us", "chain": "throughput_msgs_per_s", "node": "node_cells_per_s"}
+
+// a run the noise rule judged: checked, not stalled, and clean but for noisy
+func (r perfRow) judged() bool {
+	return r.NoiseChecked && !r.Stalled && !r.Warmup && !r.broken() && !r.limited() && !r.unpinned()
+}
+
 func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
+	s := summariseCells(rows, p)
+	s.NoiseOutcome, s.NoiseSensitivity = []perfNoiseOutcome{}, []perfNoiseSensitivity{}
+	for _, part := range p.parts {
+		metric := perfOutcomeMetric[part]
+		var groups []metrics.Paired
+		for _, c := range p.cells() {
+			if c.part != part {
+				continue
+			}
+			var g metrics.Paired
+			for _, r := range c.rows(rows) {
+				if r.judged() {
+					g.X, g.Y = append(g.X, val(r.ForeignCores)), append(g.Y, perfMetric(r, metric))
+				}
+			}
+			groups = append(groups, g)
+		}
+		rho, n := metrics.PooledRankCorrelation(groups)
+		s.NoiseOutcome = append(s.NoiseOutcome, perfNoiseOutcome{Part: part, Metric: metric, Rows: n, Rho: opt(rho)})
+	}
+	kept := slices.Clone(rows)
+	for i := range kept {
+		if kept[i].NoiseChecked {
+			kept[i].Noisy = false
+		}
+	}
+	w := summariseCells(kept, p)
+	moved := func(a, b *float64) bool {
+		if a == nil || b == nil {
+			return (a == nil) != (b == nil)
+		}
+		return math.Abs(*b-*a) > p.plateau*math.Abs(*a)
+	}
+	for i, k := range s.KeyMem {
+		if a, b := k.Ratio.Median, w.KeyMem[i].Ratio.Median; moved(a, b) {
+			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: "keymem", Key: k.Part + " " + k.Suite + " " + k.Level, Point: a, PointWithNoisy: b})
+		}
+	}
+	for i, x := range s.Saturation {
+		key := x.Part + " " + x.Suite + " " + x.KeyMem
+		if x.Cores != nil {
+			key += " n=" + strconv.Itoa(*x.Cores)
+		}
+		last := func(m []*float64) *float64 { return m[len(m)-1] }
+		if a, b := last(x.LadderMedians), last(w.Saturation[i].LadderMedians); moved(a, b) {
+			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: "saturation", Key: key, Point: a, PointWithNoisy: b})
+		}
+	}
+	return s
+}
+
+func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 	s := perfSummary{
 		Plan: perfPlanOut{Flags: p.flags, OrderStream: lab.StreamPerfOrder, ClaimsM: p.claims, Margin: p.margin,
 			PlateauTol: p.plateau, BoundThreshold: perfBoundThreshold, MaxForeign: p.foreign,
