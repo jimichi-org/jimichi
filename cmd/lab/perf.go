@@ -68,7 +68,10 @@ type perfPlan struct {
 	rev, out string
 	topo     perf.Topo
 	allowed  []int
-	flags    map[string]string
+	// the load CPUs of the chain and latency parts: the allowed mask without
+	// the heartbeat's core; empty where nothing is left, and then they share
+	spare []int
+	flags map[string]string
 }
 
 // one configuration of the set; step is its place on the ladder of its part
@@ -246,7 +249,11 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 			fmt.Fprintf(stderr, "perf: topology: %v\n", err)
 			return perfPlan{}, 1
 		}
-		p.topo, p.allowed = topo, perf.Allowed()
+		p.topo = topo
+	}
+	p.allowed = perf.Allowed()
+	if slices.Contains(p.parts, "chain") || slices.Contains(p.parts, "latency") {
+		p.spare = perf.Spare()
 	}
 	p.flags = map[string]string{
 		"parts": strings.Join(p.parts, ","), "keymem": strings.Join(p.levels, ","), "cores": f.cores, "circuits": f.circuits,

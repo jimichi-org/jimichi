@@ -391,6 +391,21 @@ func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: "keymem", Key: k.Part + " " + k.Suite + " " + k.Level, Point: a, PointWithNoisy: b})
 		}
 	}
+	for i, x := range s.Suites {
+		if a, b := x.Ratio.Median, w.Suites[i].Ratio.Median; moved(a, b) {
+			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: "suites", Key: x.Part + " " + x.KeyMem + " " + x.Level + " " + x.Metric, Point: a, PointWithNoisy: b})
+		}
+	}
+	for i, x := range s.Cost {
+		if a, b := x.Cost.Median, w.Cost[i].Cost.Median; moved(a, b) {
+			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: "cost", Key: x.Suite + " " + x.KeyMem + " cores=" + strconv.Itoa(x.Cores), Point: a, PointWithNoisy: b})
+		}
+	}
+	for i, x := range s.Scaling {
+		if a, b := x.Efficiency.Median, w.Scaling[i].Efficiency.Median; moved(a, b) {
+			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: "scaling", Key: x.Suite + " " + x.KeyMem + " cores=" + strconv.Itoa(x.Cores), Point: a, PointWithNoisy: b})
+		}
+	}
 	for i, x := range s.Saturation {
 		key := x.Part + " " + x.Suite + " " + x.KeyMem
 		if x.Cores != nil {

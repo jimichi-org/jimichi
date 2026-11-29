@@ -144,6 +144,28 @@ func readCPUFile(cpu int, rel string) (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
+// the allowed mask without the core Topology reserves, its smallest CPU and
+// that CPU's SMT siblings, where the heartbeat runs; nil when nothing is left
+func Spare() []int {
+	allowed := Allowed()
+	if len(allowed) == 0 {
+		return nil
+	}
+	reserved := []int{allowed[0]}
+	if s, err := readCPUFile(allowed[0], "topology/thread_siblings_list"); err == nil {
+		if list, err := parseList(s); err == nil {
+			reserved = append(reserved, list...)
+		}
+	}
+	var spare []int
+	for _, c := range allowed {
+		if !slices.Contains(reserved, c) {
+			spare = append(spare, c)
+		}
+	}
+	return spare
+}
+
 // the node takes the first cores CPUs of one L3 group, one per core, from the
 // allowed mask without its smallest CPU and that CPU's SMT siblings, which are
 // left to the controller and the system. The siblings of the node CPUs go to

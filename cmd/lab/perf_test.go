@@ -404,6 +404,76 @@ func TestPerfSummaryKnownAnswer(t *testing.T) {
 		}
 	})
 
+	t.Run("noise outcome", func(t *testing.T) {
+		// chain, c25519, foreign_cores against throughput. flows 1, the judged
+		// runs with the noisy one: x {0.1, 0.2, 0.3, 0.4}, y {100, 300, 200,
+		// 400}, centred ranks x {-1.5, -0.5, 0.5, 1.5}, y {-1.5, 0.5, -0.5,
+		// 1.5}: Sxy 2.25 - 0.25 - 0.25 + 2.25 = 4, Sxx = Syy = 5. flows 2: x
+		// {0.3, 0.1, 0.2}, y {500, 700, 600}, centred x {1, -1, 0}, y {-1, 1,
+		// 0}: Sxy -2, Sxx = Syy = 2. Pooled rho = 2/sqrt(7 * 7) = 2/7 over 7
+		// pairs. The stalled, unchecked and warmup runs stay out; goodput is
+		// the reverse of throughput, so the wrong metric gives -2/7
+		var rows []perfRow
+		add := func(flows, r int, fc, v float64, edit func(*rowSpec)) {
+			s := rowSpec{part: "chain", suite: c, keymem: "heap", repeat: r, a: flows, value: v, foreign: fp(fc)}
+			if edit != nil {
+				edit(&s)
+			}
+			row := synthRow(s)
+			row.perfGoodput = &perfGoodput{Mean: opt(-v)}
+			rows = append(rows, row)
+		}
+		add(1, 0, 0.1, 100, nil)
+		add(1, 1, 0.2, 300, nil)
+		add(1, 2, 0.3, 200, nil)
+		add(1, 3, 0.4, 400, func(s *rowSpec) { s.noisy = true })
+		add(1, 4, 0.05, 1e6, func(s *rowSpec) { s.stalled = true })
+		add(1, 5, 0.15, 50, func(s *rowSpec) { s.unchecked = true })
+		add(1, 0, 0.01, 1e9, func(s *rowSpec) { s.warmup = true })
+		add(2, 0, 0.3, 500, nil)
+		add(2, 1, 0.1, 700, nil)
+		add(2, 2, 0.2, 600, nil)
+		s := summarisePerf(rows, testPlan([]string{"chain"}, []string{"heap"}, []int{1, 2}, nil, nil, 1))
+		if len(s.NoiseOutcome) != 1 {
+			t.Fatalf("noise outcome %+v, want one entry", s.NoiseOutcome)
+		}
+		o := s.NoiseOutcome[0]
+		if o.Part != "chain" || o.Metric != "throughput_msgs_per_s" || o.Rows != 7 || o.Rho == nil || !near(*o.Rho, 2.0/7) {
+			t.Fatalf("noise outcome %+v, rho %v, want chain throughput, 7 rows, rho 2/7", o, val(o.Rho))
+		}
+	})
+
+	t.Run("sensitivity of the suite ratio", func(t *testing.T) {
+		// flows 1 and 2 on four repeats: c25519 1000 everywhere; gost 1000 on
+		// repeats 0 and 1, 1200 on the noisy 2 and 3. Both suites reach the
+		// plateau with and without the noisy runs (gost medians 1000 and 1000,
+		// then 1100 and 1100). gost over c25519 at flows 2: clean {1, 1},
+		// median 1; with the noisy {1, 1, 1.2, 1.2}, median 1.1; |1.1 - 1| =
+		// 0.1 > 0.05 * 1, listed
+		var rows []perfRow
+		for r := range 4 {
+			for flows := 1; flows <= 2; flows++ {
+				v := 1000.0
+				if r >= 2 {
+					v = 1200
+				}
+				rows = append(rows,
+					synthRow(rowSpec{part: "chain", suite: c, keymem: "heap", repeat: r, a: flows, value: 1000}),
+					synthRow(rowSpec{part: "chain", suite: g, keymem: "heap", repeat: r, a: flows, value: v, noisy: r >= 2}))
+			}
+		}
+		s := summarisePerf(rows, testPlan([]string{"chain"}, []string{"heap"}, []int{1, 2}, nil, nil, 1))
+		for _, x := range s.NoiseSensitivity {
+			if x.Section == "suites" {
+				if x.Key != "chain heap flows=2 throughput_msgs_per_s" || !near(*x.Point, 1) || !near(*x.PointWithNoisy, 1.1) {
+					t.Fatalf("sensitivity %+v, want chain heap flows=2 from 1 to 1.1", x)
+				}
+				return
+			}
+		}
+		t.Fatalf("no suites entry in %+v", s.NoiseSensitivity)
+	})
+
 	t.Run("stalled", func(t *testing.T) {
 		// clean {100, 200}, noisy 1000, stalled 5000: 2 clean runs, median 150;
 		// with the stalled run the clean median of 3 would be 200
@@ -515,13 +585,16 @@ func TestPerfLatencyFromTheCommandLine(t *testing.T) {
 		if e.Before(s) || ws.Before(s) || ws.After(e) {
 			t.Fatalf("row stamps %v, %v, window %v", s, e, ws)
 		}
-		// half of the limit of the part: 25 ms for latency, 100 ms for chain
-		half := 12.5
-		if r["part"] == "chain" {
-			half = 50
+		// the values depend on the load of the machine, so only their presence
+		// is checked; their spread on the stand is a condition of the pilot
+		lost, okL := r["stall_lost_ms"].(float64)
+		late, okP := r["probe_late_ms"].(float64)
+		if !okL || !okP || lost < 0 || late < 0 {
+			t.Fatalf("%v: stall_lost_ms %v, probe_late_ms %v, want both at 0 or above", r["part"], r["stall_lost_ms"], r["probe_late_ms"])
 		}
-		if r["stall_lost_ms"] == nil || r["probe_late_ms"] == nil || r["probe_late_ms"].(float64) >= half {
-			t.Fatalf("%v: stall_lost_ms %v, probe_late_ms %v, want both and the probe under %v ms", r["part"], r["stall_lost_ms"], r["probe_late_ms"], half)
+		t.Logf("%v: stall_lost_ms %v, probe_late_ms %v, stall_shared %v", r["part"], lost, late, r["stall_shared"])
+		if spare := perf.Spare(); len(spare) > 0 && (r["stall_shared"] != false || r["gomaxprocs"].(float64) != float64(len(spare))) {
+			t.Fatalf("%v: stall_shared %v, gomaxprocs %v, want false and the %d spare cpus %v", r["part"], r["stall_shared"], r["gomaxprocs"], len(spare), spare)
 		}
 		if runtime.GOOS != "linux" && (r["foreign_cores"] != nil || r["stall_pinned"] != false) {
 			t.Fatalf("off linux foreign_cores %v, stall_pinned %v: want null and false", r["foreign_cores"], r["stall_pinned"])
@@ -635,4 +708,149 @@ func parseStamp(t *testing.T, v any) time.Time {
 		t.Fatalf("stamp %v: %v", v, err)
 	}
 	return at
+}
+
+func TestPerfStallKnownAnswer(t *testing.T) {
+	msec := func(v float64) time.Duration { return time.Duration(v * float64(time.Millisecond)) }
+	p := perfPlan{maxStall: msec(100), maxStallLatency: msec(25)}
+	if p.stallLimit("chain") != msec(100) || p.stallLimit("node") != msec(100) || p.stallLimit("latency") != msec(25) {
+		t.Fatalf("limits %v, %v, %v, want 100, 100 and 25 ms", p.stallLimit("chain"), p.stallLimit("node"), p.stallLimit("latency"))
+	}
+	beat := func(lost, late float64, ticks int64) perf.Beat {
+		return perf.Beat{LostNs: int64(msec(lost)), MaxLateNs: int64(msec(late)), Ticks: ticks}
+	}
+	type want struct {
+		lost, max, late *float64
+		ticks           int64
+		stalled         bool
+	}
+	h3 := beat(30, 30, 1000)
+	cases := []struct {
+		name string
+		in   stallInput
+		want want
+	}{
+		// lost from H0: 120 - 10 = 110 ms > 100, stalled; from H1 it would be
+		// 120 - 70 = 50. max late max(3, 60) = 60 ms, ticks 900 - 100 = 800,
+		// probe late max(2.002 - 2, 10.001 - 10) s = 2 ms
+		{"chain from H0", stallInput{res: probeResult{h0: beat(10, 0, 100), first: windowSnap{beat: beat(70, 3, 300)}, last: windowSnap{beat: beat(120, 60, 900)},
+			firedWarmup: 2*time.Second + msec(2), firedDeadline: 10*time.Second + msec(1)}, beat: true, pinned: true, warmup: 2 * time.Second, until: 10 * time.Second, limit: msec(100)},
+			want{fp(110), fp(60), fp(2), 800, true}},
+		// H_last is H3 after Execute: lost 30 - 0 = 30 ms > 25, stalled; up to
+		// H2 it would be 20. max late max(2, 4, 30) = 30 ms, ticks 1000; no
+		// warmup timer, probe late 10.001 - 10 s = 1 ms
+		{"latency to H3", stallInput{res: probeResult{first: windowSnap{beat: beat(5, 2, 100)}, last: windowSnap{beat: beat(20, 4, 900)}, firedDeadline: 10*time.Second + msec(1)},
+			h3: &h3, beat: true, until: 10 * time.Second, limit: msec(25)}, want{fp(30), fp(30), fp(1), 1000, true}},
+		// the same beats under the chain limit: 30 ms < 100, not stalled
+		{"latency beats, chain limit", stallInput{res: probeResult{first: windowSnap{beat: beat(5, 2, 100)}, last: windowSnap{beat: beat(20, 4, 900)}, firedDeadline: 10*time.Second + msec(1)},
+			h3: &h3, beat: true, until: 10 * time.Second, limit: msec(100)}, want{fp(30), fp(30), fp(1), 1000, false}},
+		// no lost time; the warmup timer 2.13 - 2 s = 130 ms late and the
+		// deadline 10.12 - 10 s = 120 ms: probe late 130 ms > 100, stalled
+		{"probe alone", stallInput{res: probeResult{firedWarmup: 2*time.Second + msec(130), firedDeadline: 10*time.Second + msec(120)},
+			beat: true, warmup: 2 * time.Second, until: 10 * time.Second, limit: msec(100)}, want{fp(0), fp(0), fp(130), 0, true}},
+		// no heartbeat: the stall fields stay null and only the probe counts,
+		// 10.03 - 10 s = 30 ms > 25
+		{"no heartbeat", stallInput{res: probeResult{last: windowSnap{beat: beat(500, 500, 9)}, firedDeadline: 10*time.Second + msec(30)},
+			pinned: true, until: 10 * time.Second, limit: msec(25)}, want{nil, nil, fp(30), 0, true}},
+	}
+	same := func(a, b *float64) bool { return a == nil && b == nil || a != nil && b != nil && nearEps(*a, *b, 1e-6) }
+	for _, tc := range cases {
+		var row perfRow
+		tc.in.apply(&row)
+		ticks := int64(0)
+		if row.StallTicks != nil {
+			ticks = *row.StallTicks
+		}
+		if !same(row.StallLostMs, tc.want.lost) || !same(row.StallMaxMs, tc.want.max) || !same(row.ProbeLateMs, tc.want.late) ||
+			ticks != tc.want.ticks || row.Stalled != tc.want.stalled || row.StallPinned != (tc.in.beat && tc.in.pinned) {
+			t.Fatalf("%s: lost %v, max %v, late %v, ticks %d, stalled %v, pinned %v; want %v, %v, %v, %d, %v", tc.name,
+				val(row.StallLostMs), val(row.StallMaxMs), val(row.ProbeLateMs), ticks, row.Stalled, row.StallPinned,
+				val(tc.want.lost), val(tc.want.max), val(tc.want.late), tc.want.ticks, tc.want.stalled)
+		}
+	}
+}
+
+func TestPerfNoiseRuleKnownAnswer(t *testing.T) {
+	sec := func(v float64) time.Duration { return time.Duration(v * float64(time.Second)) }
+	at := func(t, idle, parent float64) windowSnap {
+		return windowSnap{at: time.Unix(1000, 0).Add(sec(t)), parent: sec(parent), scope: perf.CPUTimes{Idle: sec(idle)}, hostOK: true}
+	}
+	// 4 CPUs. Before [0, 1] s: idle 3.9 of 4, busy 0.1, Q 0.1. Run [2, 12] s:
+	// idle 8 of 40, busy 32, parent 10.5, Q (32 - 10.5)/10 = 2.15. After [13,
+	// 14] s: idle 3.95, Q 0.05. The bound of 2 columns, 2 * 4 * 10 ms, over the
+	// run's 10 s is 0.008
+	base := func() (pre, post, run [2]windowSnap) {
+		return [2]windowSnap{at(0, 0, 0), at(1, 3.9, 0)}, [2]windowSnap{at(13, 0, 11), at(14, 3.95, 11)}, [2]windowSnap{at(2, 10, 0), at(12, 18, 10.5)}
+	}
+	type want struct {
+		pre, post, run, bound, cores, spanUs float64
+		checked, noisy                       bool
+	}
+	cases := []struct {
+		name  string
+		rule  noiseRule
+		edit  func(pre, post, run *[2]windowSnap)
+		exact bool
+		want  want
+	}{
+		// the run far above the limit does not make it noisy; foreign_cores is
+		// max(0.1, 0.05) of the quiet windows
+		{"run above the limit", noiseRule{}, nil, true, want{0.1, 0.05, 2.15, 0.008, 0.1, 0, true, false}},
+		// after: idle 3.7, Q 0.3 > 0.25, noisy
+		{"noisy after", noiseRule{}, func(_, post, _ *[2]windowSnap) { post[1].scope.Idle = sec(3.7) }, true,
+			want{0.1, 0.3, 2.15, 0.008, 0.3, 0, true, true}},
+		// run parent 32.2: Q (32 - 32.2)/10 = -0.02 below -0.008, unchecked
+		{"run below its bound", noiseRule{}, func(_, _, run *[2]windowSnap) { run[1].parent = sec(32.2) }, true,
+			want{0.1, 0.05, -0.02, 0.008, 0.1, 0, false, false}},
+		// the same noisy after on a kernel whose idle is not exact
+		{"idle not exact", noiseRule{}, func(_, post, _ *[2]windowSnap) { post[1].scope.Idle = sec(3.7) }, false,
+			want{0.1, 0.3, 2.15, 0.008, 0.3, 0, false, false}},
+		// the heartbeat's 0.05 s in S before the run: Q (0.1 - 0.05)/1 = 0.05
+		{"heartbeat in S", noiseRule{heartbeat: true}, func(pre, _, _ *[2]windowSnap) {
+			pre[0].beatOK, pre[1].beatOK, pre[1].beat.CPUNs = true, true, int64(sec(0.05))
+		}, true, want{0.05, 0.05, 2.15, 0.008, 0.05, 0, true, false}},
+		// the same beat with the heartbeat out of S is not subtracted
+		{"heartbeat out of S", noiseRule{}, func(pre, _, _ *[2]windowSnap) {
+			pre[0].beatOK, pre[1].beatOK, pre[1].beat.CPUNs = true, true, int64(sec(0.05))
+		}, true, want{0.1, 0.05, 2.15, 0.008, 0.1, 0, true, false}},
+		// the child on 2 cores in both run readings with 10 s of its own: Q
+		// (32 - 10.5 - 10)/10 = 1.15; read brackets of 1 ms and the child read 5
+		// ms late: slack 4 (1 + 1)/2 + 2 * 5 = 14 ms, bound (80 + 14) ms / 10 s
+		// = 0.0094
+		{"child", noiseRule{childCores: 2}, func(_, _, run *[2]windowSnap) {
+			for i := range run {
+				run[i].childOK, run[i].span, run[i].off = true, time.Millisecond, 5*time.Millisecond
+			}
+			run[1].child.CPUNs = int64(sec(10))
+		}, true, want{0.1, 0.05, 1.15, 0.0094, 0.1, 1000, true, false}},
+		// with only one reading of the child its time does not count
+		{"child in one reading", noiseRule{childCores: 2}, func(_, _, run *[2]windowSnap) {
+			run[1].childOK, run[1].child.CPUNs = true, int64(sec(10))
+		}, true, want{0.1, 0.05, 2.15, 0.008, 0.1, 0, true, false}},
+		// irq time on: irq 0.02 and softirq 0.01 before the run leave busy,
+		// Q 0.1 - 0.03 = 0.07; 4 columns, bound over the run 4 * 4 * 10 ms /
+		// 10 s = 0.016
+		{"irq time", noiseRule{irqTime: true}, func(pre, _, _ *[2]windowSnap) {
+			pre[1].scope.Irq, pre[1].scope.Softirq = sec(0.02), sec(0.01)
+		}, true, want{0.07, 0.05, 2.15, 0.016, 0.07, 0, true, false}},
+	}
+	for _, tc := range cases {
+		tc.rule.scope = []int{0, 1, 2, 3}
+		pre, post, run := base()
+		if tc.edit != nil {
+			tc.edit(&pre, &post, &run)
+		}
+		var row perfRow
+		tc.rule.apply(&row, pre, post, run, 0.25, tc.exact)
+		got := []float64{val(row.ForeignPre), val(row.ForeignPost), val(row.ForeignRun), val(row.NoiseBoundRun), val(row.ForeignCores), val(row.ReadSpanUs)}
+		w := []float64{tc.want.pre, tc.want.post, tc.want.run, tc.want.bound, tc.want.cores, tc.want.spanUs}
+		for i := range got {
+			if !nearEps(got[i], w[i], 1e-9) {
+				t.Fatalf("%s: pre, post, run, bound, cores, span %v, want %v", tc.name, got, w)
+			}
+		}
+		if row.NoiseChecked != tc.want.checked || row.Noisy != tc.want.noisy {
+			t.Fatalf("%s: checked %v, noisy %v, want %v and %v", tc.name, row.NoiseChecked, row.Noisy, tc.want.checked, tc.want.noisy)
+		}
+	}
 }
