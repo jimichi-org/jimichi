@@ -2043,7 +2043,7 @@ well: a CryptoProvider and the noise.Static interface.
 Status: the packages vault and vault/profile, the commands `jimichi vault init` and `jimichi
 vault show` and the -peer client with a container (-vault, subsection "The -peer client with a
 container") are implemented. The set that measures the property (EXPERIMENT, block 5) is
-implemented, its series is not recorded yet ([#214](https://github.com/jimichi-org/jimichi/issues/214)). The testbed
+implemented, its series is recorded ([#214](https://github.com/jimichi-org/jimichi/issues/214)). The testbed
 overlay with -vault and make vault-demo are implemented (section "Deployment").
 
 The container is a client file of a constant size with one or two volumes, each under its own
@@ -2220,7 +2220,7 @@ A volume holds `u8 version = 1 | canonical contact card`, at most 339 bytes.
 What is claimed and under which assumptions is written in CRYPTO ("Container") and THREAT_MODEL
 ("Client container"), the limits in LIMITATIONS. A distinguisher of one volume from two with
 controls, a trace of the file states, integrity by sampling and the cost of a guess are
-implemented by the set `cmd/lab -set vault` (EXPERIMENT, block 5), the series is not recorded yet. Statistical batteries
+implemented by the set `cmd/lab -set vault` (EXPERIMENT, block 5), the series is recorded. Statistical batteries
 such as NIST STS are no evidence: they can show that a file differs from random data, not that it
 is indistinguishable from it.
 

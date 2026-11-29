@@ -50,10 +50,12 @@ English | [Русский](../ru/LIMITATIONS.md)
   ([#57](https://github.com/jimichi-org/jimichi/issues/57)).
 - A key from a password is cheaper to guess offline in the GOST suite than in c25519. The GOST
   suite stretches a password with PBKDF2 and HMAC-Streebog-512, which needs no memory, since the
-  TC26 recommendations have no memory-hard function; c25519 uses Argon2id with 64 MiB. The
-  iteration count matches the processor time of Argon2id only for gogost's Streebog in the Linux
-  containers of the testbed. Outside a container, with an optimised Streebog and above all on
-  GPUs and dedicated hardware a guess costs less; by how much has not been measured
+  TC26 recommendations have no memory-hard function; c25519 uses Argon2id with 64 MiB. c = 2600
+  was chosen by a one-off measurement for 0.8-1.25 of the Argon2id core-seconds per guess; the
+  block 5 series (28e5ca4) measured 0.57 (0.080 core-seconds against 0.141 in a Linux container on
+  the testbed host), outside that band; recalibration is tracked in
+  [#229](https://github.com/jimichi-org/jimichi/issues/229). Outside a container, with an
+  optimised Streebog and above all on GPUs and dedicated hardware a guess costs less; by how much has not been measured
   ([#161](https://github.com/jimichi-org/jimichi/issues/161)). The client container takes this
   key (ARCHITECTURE, "Client container").
 - Go runtime: libraries keep their own copies of keys on the heap. The AEAD working key in
