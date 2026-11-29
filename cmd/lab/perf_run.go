@@ -260,11 +260,14 @@ func perfEnvironment(p perfPlan) perfEnv {
 // both readings have it, and the heartbeat when its CPU is in the scope; irq
 // and softirq are exact and outside getrusage only with irq time accounting,
 // and then they are taken out of busy
+// inRun lets the run's own window judge as well: in latency the stand's own
+// traffic is light and fixed, so its residual does not follow the outcome
 type noiseRule struct {
 	scope      []int
 	irqTime    bool
 	heartbeat  bool
 	childCores int
+	inRun      bool
 }
 
 func (n noiseRule) reading(a, b windowSnap) metrics.NoiseReading {
@@ -292,12 +295,20 @@ func (n noiseRule) reading(a, b windowSnap) metrics.NoiseReading {
 }
 
 // the noise fields of a run: the verdict from the quiet windows before and
-// after it, the measured window only as a check of the accounting
+// after it, the measured window a check of the accounting unless inRun
 func (n noiseRule) apply(row *perfRow, pre, post, run [2]windowSnap, limit float64, exact bool) {
 	before, after, during := n.reading(pre[0], pre[1]), n.reading(post[0], post[1]), n.reading(run[0], run[1])
 	row.ForeignPre, row.ForeignPost, row.ForeignRun, row.NoiseBoundRun = opt(before.Foreign), opt(after.Foreign), opt(during.Foreign), opt(during.Bound)
-	row.ForeignCores = opt(max(before.Foreign, after.Foreign))
-	row.NoiseChecked, row.Noisy = metrics.NoiseVerdict([]metrics.NoiseReading{before, after}, during, limit, exact)
+	judged := []metrics.NoiseReading{before, after}
+	if n.inRun {
+		judged = append(judged, during)
+	}
+	worst := math.Inf(-1)
+	for _, r := range judged {
+		worst = max(worst, r.Foreign)
+	}
+	row.ForeignCores = opt(worst)
+	row.NoiseChecked, row.Noisy = metrics.NoiseVerdict(judged, during, limit, exact)
 	span := time.Duration(0)
 	for _, s := range []windowSnap{pre[0], pre[1], run[0], run[1], post[0], post[1]} {
 		span = max(span, s.span)
@@ -620,7 +631,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	if child != nil {
 		own += time.Duration(last.child.CPUNs - first.child.CPUNs)
 	}
-	rule := noiseRule{scope: scope, irqTime: env.KernelAccounting != nil && env.KernelAccounting.IrqTimeOn(), childCores: c.cores}
+	rule := noiseRule{scope: scope, irqTime: env.KernelAccounting != nil && env.KernelAccounting.IrqTimeOn(), childCores: c.cores, inRun: c.part == "latency"}
 	if hb != nil {
 		rule.heartbeat = slices.Contains(scope, hb.Ready().CPU)
 	}

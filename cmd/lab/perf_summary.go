@@ -56,11 +56,15 @@ type perfNoiseOutcome struct {
 	Rho    *float64 `json:"rho"`
 }
 
+// field median, low or high carries the points, verdict or reason the labels
 type perfNoiseSensitivity struct {
 	Section        string   `json:"section"`
 	Key            string   `json:"key"`
+	Field          string   `json:"field"`
 	Point          *float64 `json:"point"`
 	PointWithNoisy *float64 `json:"point_with_noisy"`
+	Label          string   `json:"label"`
+	LabelWithNoisy string   `json:"label_with_noisy"`
 }
 
 // where an invocation stopped; stall_lost_ms is the heartbeat's lost time from
@@ -96,23 +100,27 @@ type perfPlanOut struct {
 }
 
 type perfLine struct {
-	Part         string            `json:"part"`
-	Suite        string            `json:"suite"`
-	KeyMem       string            `json:"keymem"`
-	Hops         *int              `json:"hops,omitempty"`
-	Cores        *int              `json:"cores,omitempty"`
-	Flows        *int              `json:"flows,omitempty"`
-	PerCore      *int              `json:"circuits_per_core,omitempty"`
-	Runs         int               `json:"runs"`
-	BrokenRuns   int               `json:"broken_runs"`
-	LimitedRuns  int               `json:"limited_runs"`
-	NoisyRuns    int               `json:"noisy_runs"`
-	Unchecked    int               `json:"noise_unchecked_runs"`
-	UnpinnedRuns int               `json:"unpinned_runs"`
-	StalledRuns  int               `json:"stalled_runs"`
-	WarmupRuns   int               `json:"warmup_runs"`
-	CleanRuns    int               `json:"clean_runs"`
-	Metrics      map[string]perfCI `json:"metrics"`
+	Part         string `json:"part"`
+	Suite        string `json:"suite"`
+	KeyMem       string `json:"keymem"`
+	Hops         *int   `json:"hops,omitempty"`
+	Cores        *int   `json:"cores,omitempty"`
+	Flows        *int   `json:"flows,omitempty"`
+	PerCore      *int   `json:"circuits_per_core,omitempty"`
+	Runs         int    `json:"runs"`
+	BrokenRuns   int    `json:"broken_runs"`
+	LimitedRuns  int    `json:"limited_runs"`
+	NoisyRuns    int    `json:"noisy_runs"`
+	Unchecked    int    `json:"noise_unchecked_runs"`
+	UnpinnedRuns int    `json:"unpinned_runs"`
+	StalledRuns  int    `json:"stalled_runs"`
+	// the heartbeat shared the load's CPUs, or ran unpinned: series
+	// acceptance wants both at 0
+	StallSharedRuns   int               `json:"stall_shared_runs"`
+	StallUnpinnedRuns int               `json:"stall_unpinned_runs"`
+	WarmupRuns        int               `json:"warmup_runs"`
+	CleanRuns         int               `json:"clean_runs"`
+	Metrics           map[string]perfCI `json:"metrics"`
 }
 
 type perfVotes struct {
@@ -386,25 +394,43 @@ func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 		}
 		return math.Abs(*b-*a) > p.plateau*math.Abs(*a)
 	}
-	for i, k := range s.KeyMem {
-		if a, b := k.Ratio.Median, w.KeyMem[i].Ratio.Median; moved(a, b) {
-			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: "keymem", Key: k.Part + " " + k.Suite + " " + k.Level, Point: a, PointWithNoisy: b})
+	// an equivalence verdict turns on the interval bounds, which noisy runs
+	// may move while the median stays within tol
+	interval := func(section, key string, a, b perfCI) {
+		for _, f := range []struct {
+			name string
+			a, b *float64
+		}{{"median", a.Median, b.Median}, {"low", a.Low, b.Low}, {"high", a.High, b.High}} {
+			if moved(f.a, f.b) {
+				s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: section, Key: key, Field: f.name, Point: f.a, PointWithNoisy: f.b})
+			}
 		}
+	}
+	label := func(section, key, field, a, b string) {
+		if a != b {
+			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: section, Key: key, Field: field, Label: a, LabelWithNoisy: b})
+		}
+	}
+	for i, k := range s.KeyMem {
+		key, x := k.Part+" "+k.Suite+" "+k.Level, w.KeyMem[i]
+		interval("keymem", key, k.Ratio, x.Ratio)
+		label("keymem", key, "verdict", k.Verdict, x.Verdict)
+		label("keymem", key, "reason", k.Reason, x.Reason)
 	}
 	for i, x := range s.Suites {
-		if a, b := x.Ratio.Median, w.Suites[i].Ratio.Median; moved(a, b) {
-			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: "suites", Key: x.Part + " " + x.KeyMem + " " + x.Level + " " + x.Metric, Point: a, PointWithNoisy: b})
-		}
+		key := x.Part + " " + x.KeyMem + " " + x.Level + " " + x.Metric
+		interval("suites", key, x.Ratio, w.Suites[i].Ratio)
+		label("suites", key, "reason", x.Reason, w.Suites[i].Reason)
 	}
 	for i, x := range s.Cost {
-		if a, b := x.Cost.Median, w.Cost[i].Cost.Median; moved(a, b) {
-			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: "cost", Key: x.Suite + " " + x.KeyMem + " cores=" + strconv.Itoa(x.Cores), Point: a, PointWithNoisy: b})
-		}
+		key := x.Suite + " " + x.KeyMem + " cores=" + strconv.Itoa(x.Cores)
+		interval("cost", key, x.Cost, w.Cost[i].Cost)
+		label("cost", key, "reason", x.Reason, w.Cost[i].Reason)
 	}
 	for i, x := range s.Scaling {
-		if a, b := x.Efficiency.Median, w.Scaling[i].Efficiency.Median; moved(a, b) {
-			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: "scaling", Key: x.Suite + " " + x.KeyMem + " cores=" + strconv.Itoa(x.Cores), Point: a, PointWithNoisy: b})
-		}
+		key := x.Suite + " " + x.KeyMem + " cores=" + strconv.Itoa(x.Cores)
+		interval("scaling", key, x.Efficiency, w.Scaling[i].Efficiency)
+		label("scaling", key, "reason", x.Reason, w.Scaling[i].Reason)
 	}
 	for i, x := range s.Saturation {
 		key := x.Part + " " + x.Suite + " " + x.KeyMem
@@ -413,8 +439,9 @@ func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 		}
 		last := func(m []*float64) *float64 { return m[len(m)-1] }
 		if a, b := last(x.LadderMedians), last(w.Saturation[i].LadderMedians); moved(a, b) {
-			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: "saturation", Key: key, Point: a, PointWithNoisy: b})
+			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: "saturation", Key: key, Field: "median", Point: a, PointWithNoisy: b})
 		}
+		label("saturation", key, "reason", x.Reason, w.Saturation[i].Reason)
 	}
 	return s
 }
@@ -462,6 +489,12 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 			}
 			if r.Stalled {
 				line.StalledRuns++
+			}
+			if r.StallShared {
+				line.StallSharedRuns++
+			}
+			if r.StallLostMs != nil && !r.StallPinned {
+				line.StallUnpinnedRuns++
 			}
 			if r.clean() {
 				line.CleanRuns++
@@ -747,11 +780,12 @@ func show(p *float64, format string) string {
 
 func printPerf(w io.Writer, s perfSummary) {
 	fmt.Fprintf(w, "\nperf: %s on %s, %d logical cpus, complete %v\n", s.Environment.GOOS, s.Environment.CPUModel, s.Environment.NumCPU, s.Complete)
-	var runs, clean, noisy, stalled, unchecked int
+	var runs, clean, noisy, stalled, unchecked, shared, unpinned int
 	for _, l := range s.Lines {
 		runs, clean, noisy, stalled, unchecked = runs+l.Runs, clean+l.CleanRuns, noisy+l.NoisyRuns, stalled+l.StalledRuns, unchecked+l.Unchecked
+		shared, unpinned = shared+l.StallSharedRuns, unpinned+l.StallUnpinnedRuns
 	}
-	fmt.Fprintf(w, "runs %d clean %d noisy %d stalled %d unchecked %d\n", runs, clean, noisy, stalled, unchecked)
+	fmt.Fprintf(w, "runs %d clean %d noisy %d stalled %d unchecked %d stall shared %d stall unpinned %d\n", runs, clean, noisy, stalled, unchecked, shared, unpinned)
 	fmt.Fprintf(w, "%-8s %-7s %-7s %-12s %4s %5s  %s\n", "part", "suite", "keymem", "step", "runs", "clean", "median of the first metric [0.95]")
 	for _, l := range s.Lines {
 		c := perfCell{part: l.Part}

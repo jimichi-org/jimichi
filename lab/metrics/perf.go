@@ -212,9 +212,9 @@ func ReadSlack(cpus int, spanA, spanB time.Duration, child int, offA, offB time.
 type NoiseReading struct{ Foreign, Bound float64 }
 
 // a run is checked when the measure is exact and no window falls below its
-// bound, and noisy when a quiet window exceeds limit; the window of the run
-// itself checks the accounting but never makes a run noisy, since its residual
-// grows with the run's own traffic
+// bound, and noisy when a window in quiet exceeds limit; run only checks the
+// accounting, since where the stand's own traffic is heavy its residual grows
+// with that traffic
 func NoiseVerdict(quiet []NoiseReading, run NoiseReading, limit float64, exact bool) (checked, noisy bool) {
 	if !exact || len(quiet) == 0 {
 		return false, false

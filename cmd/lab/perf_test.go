@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -373,8 +374,12 @@ func TestPerfSummaryKnownAnswer(t *testing.T) {
 		// all over nolock at flows 2 on four repeats, the last two noisy.
 		// c25519: clean {1.0, 1.02}, median 1.01; with the noisy {1.0, 1.02,
 		// 1.2, 1.3}, median 1.11; |1.11 - 1.01| = 0.10 > 0.05 * 1.01 = 0.0505,
-		// listed. gost: with the noisy {1.0, 1.02, 1.03, 1.04}, median 1.025;
-		// 0.015 < 0.0505, not listed
+		// listed. Its reason moves too: all at flows 2 has the median 1010
+		// clean, within 0.05 * 1000 of flows 1, so the claim is saturated and
+		// its 2 pairs give undefined_interval; with the noisy it is 1110, no
+		// plateau, unsaturated. gost: with the noisy {1.0, 1.02, 1.03, 1.04},
+		// median 1.025; 0.015 < 0.0505 and 1025 stays on the plateau, not
+		// listed
 		var rows []perfRow
 		for su, lambda := range map[string][]float64{c: {1.0, 1.02, 1.2, 1.3}, g: {1.0, 1.02, 1.03, 1.04}} {
 			for r, l := range lambda {
@@ -391,17 +396,85 @@ func TestPerfSummaryKnownAnswer(t *testing.T) {
 			if x.Section != "keymem" {
 				continue
 			}
-			listed = append(listed, x.Key)
-			if x.Key != "chain "+c+" flows=2" || !near(*x.Point, 1.01) || !near(*x.PointWithNoisy, 1.11) {
-				t.Fatalf("sensitivity %+v, want chain %s flows=2 from 1.01 to 1.11", x, c)
+			listed = append(listed, x.Field)
+			switch {
+			case x.Key != "chain "+c+" flows=2":
+				t.Fatalf("sensitivity %+v, want only chain %s flows=2", x, c)
+			case x.Field == "median" && (!near(val(x.Point), 1.01) || !near(val(x.PointWithNoisy), 1.11)):
+				t.Fatalf("sensitivity %+v, want the median from 1.01 to 1.11", x)
+			case x.Field == "reason" && (x.Label != "undefined_interval" || x.LabelWithNoisy != "unsaturated"):
+				t.Fatalf("sensitivity %+v, want the reason from undefined_interval to unsaturated", x)
 			}
 		}
-		if len(listed) != 1 {
-			t.Fatalf("keymem sensitivity %v, want only c25519", listed)
+		if !slices.Equal(listed, []string{"median", "reason"}) {
+			t.Fatalf("keymem sensitivity %v, want the median and the reason", listed)
 		}
 		if len(s.NoiseOutcome) != 1 || s.NoiseOutcome[0].Metric != "throughput_msgs_per_s" || s.NoiseOutcome[0].Rows != 0 || s.NoiseOutcome[0].Rho != nil {
 			t.Fatalf("noise outcome %+v, want one chain entry without foreign values", s.NoiseOutcome)
 		}
+	})
+
+	t.Run("sensitivity of a verdict", func(t *testing.T) {
+		// c25519 chain on eight repeats, nolock 1000 at both flows, all 1000
+		// at flows 1 and 1000 * l at flows 2, the last two noisy. One claim,
+		// level 0.95. Clean l {0.99, 1, 1, 1, 1, 1.01}: n 6, P(B <= 0) =
+		// 1/64 = 0.016 <= 0.025 < P(B <= 1) = 7/64, so the bounds are the 1st
+		// and the 6th: [0.99, 1.01] within [0.95, 1.05], equivalent. With the
+		// noisy 1.2 and 1.3: n 8, P(B <= 0) = 1/256 <= 0.025 < 9/256, bounds
+		// the 1st and the 8th: [0.99, 1.3], not shown. The median is 1 both
+		// times, and all at flows 2 stays at 1000, on the plateau; only the
+		// high bound and the verdict are listed
+		var rows []perfRow
+		for r, l := range []float64{0.99, 1, 1, 1, 1, 1.01, 1.2, 1.3} {
+			rows = append(rows,
+				synthRow(rowSpec{part: "chain", suite: c, keymem: "nolock", repeat: r, a: 1, value: 1000}),
+				synthRow(rowSpec{part: "chain", suite: c, keymem: "nolock", repeat: r, a: 2, value: 1000}),
+				synthRow(rowSpec{part: "chain", suite: c, keymem: "all", repeat: r, a: 1, value: 1000}),
+				synthRow(rowSpec{part: "chain", suite: c, keymem: "all", repeat: r, a: 2, value: 1000 * l, noisy: r >= 6}))
+		}
+		s := summarisePerf(rows, testPlan([]string{"chain"}, []string{"all", "nolock"}, []int{1, 2}, nil, nil, 1))
+		var listed []string
+		for _, x := range s.NoiseSensitivity {
+			listed = append(listed, x.Section+" "+x.Field)
+			switch {
+			case x.Key != "chain "+c+" flows=2":
+				t.Fatalf("sensitivity %+v, want only chain %s flows=2", x, c)
+			case x.Field == "high" && (!near(val(x.Point), 1.01) || !near(val(x.PointWithNoisy), 1.3)):
+				t.Fatalf("sensitivity %+v, want the high bound from 1.01 to 1.3", x)
+			case x.Field == "verdict" && (x.Label != "equivalent" || x.LabelWithNoisy != "not shown"):
+				t.Fatalf("sensitivity %+v, want the verdict from equivalent to not shown", x)
+			}
+		}
+		if !slices.Equal(listed, []string{"keymem high", "keymem verdict"}) {
+			t.Fatalf("sensitivity %v, want the keymem high bound and verdict", listed)
+		}
+	})
+
+	t.Run("stall shared and unpinned", func(t *testing.T) {
+		// three runs of one line: the heartbeat in the load's CPUs, pinned;
+		// outside them but unpinned; outside and pinned. Without a heartbeat
+		// reading stall_lost_ms is null and the run counts in neither
+		var rows []perfRow
+		for r, edit := range []func(*perfRow){
+			func(x *perfRow) { x.StallShared, x.StallPinned, x.StallLostMs = true, true, opt(0) },
+			func(x *perfRow) { x.StallLostMs = opt(0) },
+			func(x *perfRow) { x.StallPinned, x.StallLostMs = true, opt(0) },
+			func(x *perfRow) {},
+		} {
+			row := synthRow(rowSpec{part: "chain", suite: c, keymem: "heap", repeat: r, a: 1, value: 1000})
+			edit(&row)
+			rows = append(rows, row)
+		}
+		s := summarisePerf(rows, testPlan([]string{"chain"}, []string{"heap"}, []int{1}, nil, nil, 1))
+		for _, l := range s.Lines {
+			if l.Suite == c {
+				if l.Runs != 4 || l.StallSharedRuns != 1 || l.StallUnpinnedRuns != 1 {
+					t.Fatalf("line %+v, want 4 runs, 1 shared, 1 unpinned", l)
+				}
+				return
+			}
+		}
+		t.Fatal("no c25519 line")
 	})
 
 	t.Run("noise outcome", func(t *testing.T) {
@@ -685,6 +758,73 @@ func TestPerfAbortNamesTheRun(t *testing.T) {
 	}
 }
 
+func TestPerfAbortCarriesTheHeartbeatLoss(t *testing.T) {
+	hb, err := perf.StartHeartbeat(context.Background(), -1)
+	if err != nil {
+		t.Fatalf("StartHeartbeat: %v", err)
+	}
+	defer hb.Close()
+	plan := testPlan([]string{"chain"}, []string{"heap"}, []int{1, 2}, nil, nil, 1)
+	plan.out, plan.repeats = t.TempDir(), 1
+	calls := 0
+	fake := func(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat) (perfRow, error) {
+		calls++
+		if calls == 2 {
+			return perfRow{}, stageError{"snap last", errors.New("perf: no answer from the child in 10s")}
+		}
+		return synthRow(rowSpec{part: c.part, suite: c.suite.String(), keymem: c.keymem, repeat: r, a: c.flows, value: 1}), nil
+	}
+	var out, errOut bytes.Buffer
+	if code := runPerf(plan, perfEnv{}, hb, &out, &errOut, fake); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if !strings.Contains(errOut.String(), ": snap last: perf: no answer") {
+		t.Fatalf("stderr %q, want the stage snap last", errOut.String())
+	}
+	var sum struct {
+		Failure *perfFailure `json:"failure"`
+	}
+	readReport(t, plan.out, "summary-perf-", &sum)
+	if f := sum.Failure; f == nil || f.Stage != "snap last" || f.StallLostMs == nil || *f.StallLostMs < 0 {
+		t.Fatalf("failure %+v, want stage snap last and stall_lost_ms of at least 0", f)
+	}
+}
+
+func TestPerfProbeWaitsForItsTimers(t *testing.T) {
+	const warmup, until = 20 * time.Millisecond, 60 * time.Millisecond
+	takes := 0
+	take := func() (windowSnap, error) {
+		takes++
+		return windowSnap{at: time.Now()}, nil
+	}
+	p := startProbe(warmup, until, nil, take)
+	p.onWindow(true)
+	time.Sleep(30 * time.Millisecond)
+	p.onWindow(false)
+	res := p.wait()
+	if res.err != nil || res.firedDeadline < until || res.firedWarmup < warmup || takes != 2 {
+		t.Fatalf("closed before the deadline: err %v, deadline %v, warmup %v, %d takes; want nil, at least %v and %v, 2 takes",
+			res.err, res.firedDeadline, res.firedWarmup, takes, until, warmup)
+	}
+	stage := func(err error) string {
+		var se stageError
+		if errors.As(err, &se) {
+			return se.Stage
+		}
+		return ""
+	}
+	p = startProbe(warmup, until, nil, take)
+	p.onWindow(true)
+	time.Sleep(30 * time.Millisecond)
+	if res := p.wait(); stage(res.err) != "window" {
+		t.Fatalf("ended before the close: err %v, want stage window", res.err)
+	}
+	p = startProbe(warmup, until, nil, take)
+	if res := p.wait(); stage(res.err) != "window" {
+		t.Fatalf("never opened: err %v, want stage window", res.err)
+	}
+}
+
 func readReport(t *testing.T, dir, prefix string, v any) {
 	t.Helper()
 	files, _ := filepath.Glob(filepath.Join(dir, prefix+"*.json"))
@@ -796,6 +936,9 @@ func TestPerfNoiseRuleKnownAnswer(t *testing.T) {
 		// the run far above the limit does not make it noisy; foreign_cores is
 		// max(0.1, 0.05) of the quiet windows
 		{"run above the limit", noiseRule{}, nil, true, want{0.1, 0.05, 2.15, 0.008, 0.1, 0, true, false}},
+		// latency judges its run too: foreign_cores max(0.1, 2.15, 0.05) =
+		// 2.15 > 0.25, noisy
+		{"run judged in latency", noiseRule{inRun: true}, nil, true, want{0.1, 0.05, 2.15, 0.008, 2.15, 0, true, true}},
 		// after: idle 3.7, Q 0.3 > 0.25, noisy
 		{"noisy after", noiseRule{}, func(_, post, _ *[2]windowSnap) { post[1].scope.Idle = sec(3.7) }, true,
 			want{0.1, 0.3, 2.15, 0.008, 0.3, 0, true, true}},
