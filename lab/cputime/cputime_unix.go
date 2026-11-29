@@ -14,5 +14,9 @@ func Process() (time.Duration, bool) {
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
 		return 0, false
 	}
-	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano()), true
+	return timevalSum(ru.Utime, ru.Stime), true
+}
+
+func timevalSum(user, system syscall.Timeval) time.Duration {
+	return time.Duration(user.Nano() + system.Nano())
 }
