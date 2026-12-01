@@ -304,8 +304,10 @@ type standIn struct {
 
 func (s *standIn) install(t *testing.T) {
 	t.Helper()
-	exec, probe := execute, probeRTT
-	t.Cleanup(func() { execute, probeRTT = exec, probe })
+	exec, probe, sleep := execute, probeRTT, loadSleep
+	t.Cleanup(func() { execute, probeRTT, loadSleep = exec, probe, sleep })
+	// a run of the stand-in takes no time, nor do the quiet windows around it
+	loadSleep = func(time.Duration) {}
 	execute = func(cfg lab.Config) (*lab.Run, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()

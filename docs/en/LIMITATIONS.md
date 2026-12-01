@@ -27,6 +27,21 @@ English | [Русский](../ru/LIMITATIONS.md)
     net_setup_failed, and the node limits do not change between profiles;
   - the randomness of netem is not seeded, and the network probe runs before and after a run, not
     during it.
+- The load mark (EXPERIMENT, "Host load") does not see everything:
+  - the host measure H exists only from a Windows host where sweep.sh runs from Git Bash; on a
+    virtual guest without a record (Linux CI, WSL, another host) the rows are absent and not
+    checked;
+  - on a Linux host without a VM (native) the host inside the run is not judged, G sees the quiet
+    windows only; such runs are counted on their own and are not checked by default;
+  - foreign work in the guest only inside the run is not judged: the residual of the run window
+    grows with the run's own traffic;
+  - frequency, cache, SMT and other VMs of the host below the limit do not mark; a burst is marked
+    only when c·min(d, 2L)/(2L) > T_host + 0.3;
+  - that the guest's vCPU time is charged to the VmmemWSL process is checked by the calibration K3;
+    when it fails H_B becomes the rule, when that fails too H does not qualify on this host;
+  - the outcome of the check K2 (an editor with gopls started on the host) is written here after the
+    calibration;
+  - stops of the host's VM are not caught by the mark; the Docker Desktop backend log sees them.
 - One/two-node observation in `lab/nodeview` covers actual API buffers and metadata of the own
   layer, transport and Deliver. It neither snapshots all memory nor proves other copies absent.
   Same-user processes have separate address spaces but are not isolated from each other's OS

@@ -31,6 +31,7 @@ case "$args" in
   "exec jimichi-netns tc -s qdisc show dev lo") cat "$STAND/stats" 2>/dev/null ;;
   "exec jimichi-netns uname -r") echo 5.15.167.4-microsoft-standard-WSL2+ ;;
   *" jimichi/lab:dev -out "*) exit "${LAB_CODE:-0}" ;;
+  "info --format "*) n=$(($(cat "$STAND/info.n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STAND/info.n"; sed -n "${n}p" "$STAND/systime" ;;
   "run --rm --network container:"*" ip -o route get "*) printf '%s\n' "$ROUTE" ;;
   "run --rm --network container:"*" sh -c "*"date +%s.%N") echo 1764590410.500000000 ;;
   "run --rm --network container:"*" sh -c tc qdisc show"*) cat "$STAND/node-tc" 2>/dev/null ;;

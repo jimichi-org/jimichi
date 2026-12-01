@@ -100,7 +100,7 @@ Topology: echo, 8a7b140.
   The submillisecond differences reflect this fixture and host.
 - The series retained all 110 captures, including 169 unanswered messages across ten 200 ms
   constant-rate captures. There were no circuit closures, resource-limited captures or drops.
-  The kind cluster was stopped. Reports record VM load, seeds and revision. Earlier runs
+  The kind cluster was stopped. Reports record VM load, seeds and revision. Load mark not measured (series before the rule). Earlier runs
   on the same configuration showed run-to-run variation. [LIMITATIONS](docs/en/LIMITATIONS.md).
 
 ## Network profile results
@@ -137,7 +137,7 @@ the clean runs:
   0.629 / 0.584 at 35 ms and 0.876 / 0.777 at 70 ms, the same direction with a different size.
 - Every line has at least 4 clean runs of 5. Five runs per point stay descriptive, and `lan` in the
   holder (MTU 1500, GSO off) is not the bare loopback of the tables above; the two are compared
-  only in words. [EXPERIMENT](docs/en/EXPERIMENT.md#network-profiles),
+  only in words. Load mark not measured (series before the rule). [EXPERIMENT](docs/en/EXPERIMENT.md#network-profiles),
   [LIMITATIONS](docs/en/LIMITATIONS.md).
 
 ## Reproduce
@@ -154,6 +154,7 @@ make sweep-profiles
 ```
 
 - `scripts/sweep.sh` builds the lab image, runs `cmd/lab` in it and records the revision in every row, marked `-dirty` when the tree differs from the commit.
+- Run from Git Bash on Windows, `scripts/sweep.sh` keeps a host load record `hostload-<stamp>.log` and its clock verdict `hostload-<stamp>.clock` next to the reports, and waits `SWEEP_SETTLE` seconds (60) after the image build before the first set; `HOSTLOAD=off` runs without the record. The main, rates, paced, cover and conversation sets mark runs with foreign load and print medians with and without them ([EXPERIMENT](docs/en/EXPERIMENT.md#host-load), "Host load").
 - Reports are JSON files in `artifacts/`, which is not part of the repository: rows with the configuration, seeds and revision (`correlation-*`, `paths-*`), medians (`summary-*`), window counts (`detail-*`) and verdicts (`deny-*`). The figures above are drawn from the `summary-*` reports. Stop the kind cluster and run no build on the host while a series runs.
 
 ## Timing-mark results
@@ -185,6 +186,7 @@ optimized Go 1.27.3, Linux/amd64, base seed 1. Binary SHA256:
 One-minute Linux load across all 1920 before/after samples: min/median/max 0.34/0.69/1.32 on a
 reported 32-CPU environment. These are load averages, not percentages or independent trials;
 no load threshold or post-hoc exclusion was applied. Timing/load effects were not isolated.
+Load mark not measured (series before the rule).
 
 This is one-process loopback echo: one delayed client-entry flow, five ungated candidates,
 completed forward frames into relay 3 including padding, a known epoch, common clock and fixed
@@ -301,8 +303,8 @@ Block 6 measures what the protection costs on both suites. Measured at
 [`7435107`](https://github.com/jimichi-org/jimichi/commit/743510791289422bc2b1f07d28785e99287bf656):
 `cmd/lab -set perf`, 30 repeats, seed 2, 2760 runs (2749 clean, 11 noisy out of the medians, 0
 stalled); the relay and wire benchmarks, 30 calls of `go test -bench -cpu 1`, none dropped. A Linux
-container with Go 1.27.4 under Docker Desktop (WSL2 VM, 32 vCPU), kind stopped. Medians [0.95
-interval]:
+container with Go 1.27.4 under Docker Desktop (WSL2 VM, 32 vCPU), kind stopped. Load mark not measured (series before the rule).
+Medians [0.95 interval]:
 
 | Measure | c25519 | GOST | GOST / c25519 |
 |---|---|---|---|
