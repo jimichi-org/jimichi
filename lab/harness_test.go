@@ -589,3 +589,87 @@ func TestExecuteWaitsTheTailOfTheProfile(t *testing.T) {
 		}
 	}
 }
+
+// h = 3: relay-70ms waits half its 66.5 ms period on each of the 2 hops before
+// the last link, 2 x 33.25 = 66.5 ms; delay-70ms the 33.25 ms mean on each,
+// 66.5 ms as well; without node measures nothing
+func TestNodeOffset(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		cfg  Config
+		want time.Duration
+	}{
+		{"relay-70ms", Config{Hops: 3, RelayPeriod: 66500 * time.Microsecond}, 66500 * time.Microsecond},
+		{"delay-70ms", Config{Hops: 3, RelayDelay: 33250 * time.Microsecond}, 66500 * time.Microsecond},
+		{"none", Config{Hops: 3}, 0},
+	} {
+		if got := NodeOffset(c.cfg); got != c.want {
+			t.Errorf("%s: NodeOffset %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// h = 3: relay-70ms drains for 300 + 4 x 3 x 66.5 = 1098 ms; delay-70ms for
+// 300 + 8 x 3 x 33.25 = 1098 ms as well. In means of the delay that is
+// 300/33.25 + 24 = 33.02, and the 5 stages of an echo without held cells
+// outlast it with P(Gamma(5) > 33.02) = e^-33.02 sum_{k<5} 33.02^k/k! =
+// 2.56e-10; at 4 means a hop it would be P(Gamma(5) > 21.02) = 7.36e-6
+func TestDrainWithDelay(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		cfg  Config
+		want time.Duration
+	}{
+		{"none", Config{Hops: 3}, 300 * time.Millisecond},
+		{"relay-70ms", Config{Hops: 3, RelayPeriod: 66500 * time.Microsecond}, 1098 * time.Millisecond},
+		{"delay-70ms", Config{Hops: 3, RelayDelay: 33250 * time.Microsecond}, 1098 * time.Millisecond},
+	} {
+		if got := drainLimit(c.cfg); got != c.want {
+			t.Errorf("%s: drain %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// the marked and conversation runs and an external exit run relays without
+// the delay, so a row would name a measure that never acted; the conversation
+// returns from check before the other cases, so the delay is checked first
+func TestValidateRefusesDelayWithOtherTopologies(t *testing.T) {
+	d := 33250 * time.Microsecond
+	for name, cfg := range map[string]Config{
+		"marks":        {RelayDelay: d, Mark: &MarkConfig{}},
+		"conversation": {RelayDelay: d, Conversation: &ConversationConfig{}},
+		"exit":         {RelayDelay: d, Exit: &client.Node{}},
+		"negative":     {RelayDelay: -time.Nanosecond},
+		"above max":    {RelayDelay: relay.MaxDelay + time.Nanosecond},
+	} {
+		if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "relay delay") {
+			t.Errorf("%s: %v, want the delay refused", name, err)
+		}
+	}
+	for name, cfg := range map[string]Config{
+		"delay-70ms": {RelayDelay: d},
+		"max":        {RelayDelay: relay.MaxDelay},
+		"with clock": {RelayDelay: d, RelayPeriod: 66500 * time.Microsecond},
+	} {
+		if err := Validate(cfg); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// every echo passes five stages, so the relays count five delayed cells for
+// each, less at most one cell per stage still uncounted after its write when
+// the counters are read, and never more than five for each message sent
+func TestExecuteWithRelayDelay(t *testing.T) {
+	run, err := Execute(Config{Hops: 3, Flows: 2, Duration: 300 * time.Millisecond, SendEvery: 20 * time.Millisecond, Seed: 14, RelayDelay: 5 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	echoes, flows := uint64(len(run.Latency)), uint64(run.Config.Flows)
+	if echoes == 0 || run.RelayBroken != 0 || run.BrokenFlows != 0 {
+		t.Fatalf("%d echoes, %d broken circuits, %d broken flows", echoes, run.RelayBroken, run.BrokenFlows)
+	}
+	if run.RelayDelayed+5*flows < 5*echoes || run.RelayDelayed > 5*uint64(run.Sent) {
+		t.Fatalf("%d cells delayed for %d echoes of %d messages", run.RelayDelayed, echoes, run.Sent)
+	}
+}

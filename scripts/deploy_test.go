@@ -529,3 +529,45 @@ func TestNoManifestGrantsNetAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// the flag package takes -delay and --delay alike
+var delayFlag = regexp.MustCompile(`(^|[\s"'\[,])--?delay\b`)
+
+func TestDelayFlagPatternTakesBothSpellings(t *testing.T) {
+	for text, want := range map[string]bool{
+		`args: ["-period", "190ms", "-delay", "10ms"]`: true,
+		`args: ["--delay=10ms"]`:                       true,
+		`relay -delay=33ms`:                            true,
+		`relay --delay 33ms`:                           true,
+		"- -delay\n- 10ms":                             true,
+		"- --delay\n- 10ms":                            true,
+		`tc qdisc add dev eth0 root netem delay 10ms`:  false,
+		`args: ["-period", "190ms"]`:                   false,
+		`node-delay: 0`:                                false,
+	} {
+		if got := delayFlag.MatchString(text); got != want {
+			t.Errorf("%q: match %v, want %v", text, got, want)
+		}
+	}
+}
+
+// the node delay is a measure of block 1 only: the stand's client window for
+// -peer has no term for it, so no manifest turns it on
+func TestNoManifestTurnsOnTheNodeDelay(t *testing.T) {
+	err := filepath.WalkDir(filepath.Join("..", "deploy"), func(file string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		text, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		if delayFlag.Match(text) {
+			t.Errorf("%s passes -delay", file)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

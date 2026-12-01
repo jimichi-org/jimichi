@@ -408,12 +408,23 @@ English | [Русский](../ru/LIMITATIONS.md)
 - A link is covered by own-clock sending only if the node sending on it has the measure turned on.
   The client cannot check that the nodes of its chain do: a node without the measure carries the
   timing onwards, and the protection is gone on its outgoing links.
-- A node does not mix. It adds no random delay, gathers no batches and does not reorder cells
-  between circuits: it forwards a cell at once or, with own-clock sending, sends one frame per
-  tick in the order of arrival within the circuit. The wait for a tick, behind the cells that
-  arrived earlier, is the only delay it adds. A node delay level is planned
-  ([#45](https://github.com/jimichi-org/jimichi/issues/45)), mixing with reordering across
-  circuits as well ([#82](https://github.com/jimichi-org/jimichi/issues/82)).
+- A node does not mix and gathers no batches: it changes the order of cells neither within a
+  circuit nor across circuits. Without measures a cell leaves at once or, with own-clock sending,
+  one frame per tick in the order of arrival. With -delay every data cell waits an exponential time
+  of mean -delay, but never leaves before the one ahead of it in the same circuit and direction;
+  under a dense flow the wait is longer than the draw, and a burst of k cells leaves in H_k groups
+  on average, the last at about μ H_k. The measure only blurs timing and mixes nothing; it makes no
+  claim of unlinkability. A delay without padding does not change the number of cells: with an
+  observation window much longer than the mean, the counts per window are almost the same. The
+  setup control cell, padding, and the opening and closing of connections are not delayed ([#43](https://github.com/jimichi-org/jimichi/issues/43)).
+  The measure is off by default and in the stand's manifests; the client cannot check that the
+  nodes turned it on. Mixing with reordering across circuits is planned ([#82](https://github.com/jimichi-org/jimichi/issues/82)).
+- With -period and -delay together a circuit holds up to 2 x -queue + 2 cells per direction in
+  memory.
+- With -delay and no -period a node does not wait for a slow next node: a stall longer than about
+  -queue cells closes the circuit instead of holding back the previous node.
+- -delay is at most 400 ms: with a larger mean the replies of a conversation and mailbox client
+  would run past its reply timeout of 10 s; the client window formula of -peer has no delay term.
 - Every circuit runs over a connection of its own, and a second setup on a link that already
   carries a circuit is dropped. Otherwise a second timer on the same link would double its frame
   rate and give away the number of circuits.

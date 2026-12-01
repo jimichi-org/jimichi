@@ -554,7 +554,7 @@ func TestLoadHostRecordThroughTheCommand(t *testing.T) {
 		t.Fatalf("status %d, stderr %q", status, stderr)
 	}
 	rows := readNetReport[[]result](t, out, "correlation-")
-	if len(rows) != 14 {
+	if len(rows) != 16 {
 		t.Fatalf("%d rows", len(rows))
 	}
 	for i, r := range rows {

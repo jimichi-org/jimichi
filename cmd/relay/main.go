@@ -29,7 +29,7 @@ type config struct {
 	logEvery            time.Duration
 	exit                string
 	mailbox             mailbox.Limits
-	period              time.Duration
+	period, delay       time.Duration
 	queue, setupCache   int
 	auth                bool
 	name, advertise     string
@@ -127,7 +127,8 @@ func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, peers *string) {
 	fs.IntVar(&cfg.mailbox.Queues, "mailbox-queues", cfg.mailbox.Queues, "with -exit mailbox: queues the node holds; a put for a new one evicts the queue fetched least recently only if nobody fetched it within -mailbox-ttl")
 	fs.IntVar(&cfg.mailbox.Records, "mailbox-records", cfg.mailbox.Records, fmt.Sprintf("with -exit mailbox: records the node holds in all, %d bytes each", mailbox.RecordSize))
 	fs.DurationVar(&cfg.period, "period", 0, "send one frame per circuit and direction every period, padding when idle; 0 forwards at once")
-	fs.IntVar(&cfg.queue, "queue", 64, "cells a circuit may queue per direction when -period is set")
+	fs.DurationVar(&cfg.delay, "delay", 0, "hold every data cell for an exponential time of this mean before it is queued or sent, in the order of its circuit; setup cells and padding are not held; 0 sends at once; at most 400ms")
+	fs.IntVar(&cfg.queue, "queue", 64, "cells a circuit may queue per direction when -period or -delay is set; with both, each holds this many")
 	fs.IntVar(&cfg.setupCache, "setup-cache", wire.DefaultSetupCache, fmt.Sprintf("setups remembered per onion key to refuse a replay, 0 for the default, at most %d; when full the node refuses new circuits under that key, until restart or, with -onion-rotate, until the next key is published", relay.MaxSetupCache))
 	fs.BoolVar(&cfg.auth, "auth", true, "serve a descriptor signed under a certificate from jimichi enroll and extend only to the roster nodes it names, over authenticated links; false serves it unsigned and extends to any address over anonymous links")
 	fs.StringVar(&cfg.name, "name", "", "node name for its certificate, required with -auth")
@@ -293,8 +294,8 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 		go logCounters(r, n, cfg.logEvery, logger)
 	}
 
-	logger.Printf("relay listening on %s, info on %s, suite=%s, keymem=%s, locked=%v, harden=%v, period=%v, auth=%v, onion_rotate=%v, consistency=%v, exit=%s",
-		cells.Addr(), infoLn.Addr(), provider.Suite(), cfg.keymem, staticPriv.Locked(), cfg.harden, cfg.period, cfg.auth, cfg.onionRotate, n.check, cfg.exit)
+	logger.Printf("relay listening on %s, info on %s, suite=%s, keymem=%s, locked=%v, harden=%v, period=%v, delay=%v, auth=%v, onion_rotate=%v, consistency=%v, exit=%s",
+		cells.Addr(), infoLn.Addr(), provider.Suite(), cfg.keymem, staticPriv.Locked(), cfg.harden, cfg.period, cfg.delay, cfg.auth, cfg.onionRotate, n.check, cfg.exit)
 	return untilStopped(stop, served, logger)
 }
 
@@ -319,6 +320,7 @@ func relayConfig(provider jcrypto.CryptoProvider, staticPriv *secmem.Buffer, sta
 		StaticPub:      staticPub,
 		Deliver:        deliver,
 		Period:         cfg.period,
+		Delay:          cfg.delay,
 		QueueCells:     cfg.queue,
 		SetupCache:     cfg.setupCache,
 
@@ -432,10 +434,10 @@ func logCounters(r *relay.Relay, n *node, every time.Duration, logger *log.Logge
 	for range t.C {
 		s := r.Stats().Snapshot()
 		roster, held, refused := n.peerState()
-		logger.Printf("counters accepted=%d forwarded=%d delivered=%d dropped=%d padding=%d broken=%d"+
+		logger.Printf("counters accepted=%d forwarded=%d delivered=%d dropped=%d padding=%d delayed=%d delay_held=%d broken=%d"+
 			" accept_retries=%d refused_links=%d refused_busy=%d refused_source=%d refused_rate=%d refused_setups=%d refused_extend=%d failed_extend=%d timed_out=%d expired=%d"+
 			" cert=%s roster=%d peers=%d descriptor_requests=%d mirror_requests=%d peer_mirror_requests=%d peers_refused=%d onion_epoch=%d onion_rotate_failed=%d",
-			s.Accepted, s.Forwarded, s.Delivered, s.Dropped, s.Padding, s.Broken,
+			s.Accepted, s.Forwarded, s.Delivered, s.Dropped, s.Padding, s.Delayed, s.DelayHeld, s.Broken,
 			s.AcceptRetries, s.RefusedLinks, s.RefusedBusy, s.RefusedSource, s.RefusedRate, s.RefusedSetups, s.RefusedExtend, s.FailedExtend, s.TimedOut, s.Expired,
 			n.certState(), roster, held, n.descriptorRequests.Load(), n.mirrorRequests.Load(), n.peerMirrorRequests.Load(), refused, n.onionEpoch(), n.onionFailures())
 	}

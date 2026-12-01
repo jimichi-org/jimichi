@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 	"sync"
@@ -1311,6 +1312,28 @@ type linkTap struct {
 	bwd     []uint64
 	lastFwd wire.Cell
 	ends    chan [2]*link.Conn
+	// when each whole frame came off the link, padding included
+	fwdAt, bwdAt []time.Time
+}
+
+// stamps every whole frame read once armed: ReadCell never returns padding,
+// and the handshake before arming is not made of frames
+type frameClock struct {
+	net.Conn
+	frame int
+	armed atomic.Bool
+	got   int
+	stamp func()
+}
+
+func (f *frameClock) Read(b []byte) (int, error) {
+	n, err := f.Conn.Read(b)
+	if f.armed.Load() {
+		for f.got += n; f.got >= f.frame; f.got -= f.frame {
+			f.stamp()
+		}
+	}
+	return n, err
 }
 
 func newLinkTap(p jcrypto.CryptoProvider) *linkTap {
@@ -1328,19 +1351,24 @@ func (lt *linkTap) dial(ctx context.Context, network, addr string) (net.Conn, er
 	return near, nil
 }
 
-func (lt *linkTap) run(far, up net.Conn) {
+func (lt *linkTap) run(rawFar, rawUp net.Conn) {
+	frame, _ := link.FrameSize(lt.p)
+	far := &frameClock{Conn: rawFar, frame: frame, stamp: func() { lt.stamp(&lt.fwdAt) }}
+	up := &frameClock{Conn: rawUp, frame: frame, stamp: func() { lt.stamp(&lt.bwdAt) }}
 	in, err := link.AcceptWithConfig(far, lt.p, link.AcceptConfig{Local: link.Local{StaticPriv: nil, StaticPub: nil, Identity: nil}, AllowAnonymous: true})
 	if err != nil {
 		_ = far.Close()
 		_ = up.Close()
 		return
 	}
+	far.armed.Store(true)
 	out, err := link.Dial(up, lt.p, nil, nil)
 	if err != nil {
 		_ = in.Close()
 		_ = up.Close()
 		return
 	}
+	up.armed.Store(true)
 	select {
 	case lt.ends <- [2]*link.Conn{in, out}:
 	default:
@@ -1389,6 +1417,18 @@ func (lt *linkTap) note(c *wire.Cell, to *[]uint64) {
 	lt.mu.Lock()
 	*to = append(*to, h.Counter)
 	lt.mu.Unlock()
+}
+
+func (lt *linkTap) stamp(to *[]time.Time) {
+	lt.mu.Lock()
+	*to = append(*to, time.Now())
+	lt.mu.Unlock()
+}
+
+func (lt *linkTap) frameTimes() (fwd, bwd []time.Time) {
+	lt.mu.Lock()
+	defer lt.mu.Unlock()
+	return append([]time.Time(nil), lt.fwdAt...), append([]time.Time(nil), lt.bwdAt...)
 }
 
 func (lt *linkTap) seen() (fwd, bwd []uint64) {
@@ -2268,5 +2308,249 @@ func TestSendRefusesAMessageAboveTheLimit(t *testing.T) {
 				t.Fatalf("no reply to a message of %d bytes, the limit", limit)
 			}
 		})
+	}
+}
+
+// setup cells are written before any stage exists, so a stage never counts
+// one: once the setup has reached the exit and the relays have closed, no cell
+// was delayed. A timing bound would let a delayed setup through now and then
+func TestSetupIsNotDelayed(t *testing.T) {
+	p := c25519.New()
+	exit := startScriptedExit(t, p)
+	middle := startRelay(t, p, relay.Config{Delay: relay.MaxDelay})
+	entry := startRelay(t, p, relay.Config{Delay: relay.MaxDelay})
+	cl, err := client.Dial(client.Config{Provider: p, Chain: append(chainOf(entry, middle), exit.node())})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer cl.Close()
+	exit.circuit(t)
+	if s := closedCounters([]*node{entry, middle}); s.Delayed != 0 {
+		t.Fatalf("delayed %d cells of the setup, want 0", s.Delayed)
+	}
+}
+
+func delayedChain(t *testing.T, cfg relay.Config) (cl *client.Client, nodes []*node) {
+	t.Helper()
+	return tappedDelayedChain(t, c25519.New(), cfg, nil, nil)
+}
+
+// a nil tap leaves its link as it is: first sits between the entry and the
+// middle, second between the middle and the exit
+func tappedDelayedChain(t *testing.T, p jcrypto.CryptoProvider, cfg relay.Config, first, second *linkTap) (cl *client.Client, nodes []*node) {
+	t.Helper()
+	exitCfg := cfg
+	exitCfg.Deliver = func(_ uint64, payload []byte) []byte { return payload }
+	exit := startRelay(t, p, exitCfg)
+	middleCfg, entryCfg := cfg, cfg
+	if second != nil {
+		middleCfg.Dial = second.dial
+	}
+	if first != nil {
+		entryCfg.Dial = first.dial
+	}
+	middle := startRelay(t, p, middleCfg)
+	entry := startRelay(t, p, entryCfg)
+	cl, err := client.Dial(client.Config{Provider: p, Chain: chainOf(entry, middle, exit)})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { _ = cl.Close() })
+	return cl, []*node{entry, middle, exit}
+}
+
+// the counters are final once every relay has closed: Close waits for the
+// teardown of each circuit, and with it for its stages
+func closedCounters(nodes []*node) (sum relay.Counters) {
+	for _, n := range nodes {
+		n.r.Close()
+		s := n.r.Stats().Snapshot()
+		sum.Delayed += s.Delayed
+		sum.DelayHeld += s.DelayHeld
+		sum.Broken += s.Broken
+		sum.Padding += s.Padding
+		sum.Dropped += s.Dropped
+	}
+	return sum
+}
+
+func expectEchoes(t *testing.T, cl *client.Client, from, to int, limit time.Duration) {
+	t.Helper()
+	if err := echoesInTurn(cl, from, to, limit); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func echoesInTurn(cl *client.Client, from, to int, limit time.Duration) error {
+	timeout := time.After(limit)
+	for i := from; i < to; i++ {
+		select {
+		case got, open := <-cl.Replies():
+			if !open {
+				return fmt.Errorf("the circuit ended after %d echoes", i)
+			}
+			if string(got) != strconv.Itoa(i) {
+				return fmt.Errorf("echo %d is %q", i, got)
+			}
+		case <-timeout:
+			return fmt.Errorf("%d echoes of %d", i, to)
+		}
+	}
+	return nil
+}
+
+// every message is sent once the echo of the one before is back, so each of
+// the 200 passes five stages: the entry and the middle twice, the exit once
+// with its reply, 2 x 200 + 2 x 200 + 200 = 1000 cells delayed. The stage
+// counts a cell after its write, so the counter trails the client by one cell
+// until the relays close
+func TestDelayedChainDeliversAndReplies(t *testing.T) {
+	cl, nodes := delayedChain(t, relay.Config{Delay: 5 * time.Millisecond})
+	const messages = 200
+	for i := 0; i < messages; i++ {
+		if err := cl.Send([]byte(strconv.Itoa(i))); err != nil {
+			t.Fatalf("Send %d: %v", i, err)
+		}
+		expectEchoes(t, cl, i, i+1, 3*time.Second)
+	}
+	if s := closedCounters(nodes); s.Delayed != 5*messages || s.Broken != 0 {
+		t.Fatalf("delayed %d cells and closed %d circuits, want %d and 0", s.Delayed, s.Broken, 5*messages)
+	}
+}
+
+// the exit holds a cover reply the same way as an echo, or the time of a reply
+// would tell the nodes behind it which cells were real: each of the 50 messages
+// follows two cover cells, and every one of the 150 replies passes the exit stage
+func TestDelayedExitHoldsCoverReplies(t *testing.T) {
+	cl, nodes := delayedChain(t, relay.Config{Delay: 5 * time.Millisecond})
+	const messages, covers = 50, 2
+	for i := 0; i < messages; i++ {
+		for j := 0; j < covers; j++ {
+			if err := cl.SendCover(); err != nil {
+				t.Fatalf("SendCover: %v", err)
+			}
+		}
+		if err := cl.Send([]byte(strconv.Itoa(i))); err != nil {
+			t.Fatalf("Send %d: %v", i, err)
+		}
+		expectEchoes(t, cl, i, i+1, 3*time.Second)
+	}
+	exit := nodes[2]
+	exit.r.Close()
+	s := exit.r.Stats().Snapshot()
+	if want := uint64(messages * (covers + 1)); s.Delivered != want || s.Delayed != want || s.Broken != 0 {
+		t.Fatalf("the exit opened %d cells, delayed %d replies and closed %d circuits, want %d, %d and 0",
+			s.Delivered, s.Delayed, s.Broken, want, want)
+	}
+}
+
+// a cell every 1 ms against a 2 ms mean puts the stages at rho = 2, where a
+// FIFO delay would grow without bound; held cells only wait for the one ahead,
+// so the echoes come back in order and no circuit closes. By the model the
+// mean wait is 1.7516 x 2 ms and a stage holds about 3.5 cells by Little's law,
+// far below the 64 of its queue [the input is not Poisson]
+func TestDelayedChainKeepsOrderAboveCapacity(t *testing.T) {
+	if testing.Short() {
+		t.Skip("sends 2000 cells over two seconds")
+	}
+	cl, nodes := delayedChain(t, relay.Config{Delay: 2 * time.Millisecond, QueueCells: 64})
+	const messages = 2000
+	done := make(chan error, 1)
+	go func() { done <- echoesInTurn(cl, 0, messages, 30*time.Second) }()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for i := 0; i < messages; i++ {
+		<-tick.C
+		if err := cl.Send([]byte(strconv.Itoa(i))); err != nil {
+			t.Fatalf("Send %d: %v", i, err)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if s := closedCounters(nodes); s.Broken != 0 || s.Delayed != 5*messages {
+		t.Fatalf("closed %d circuits and delayed %d cells, want 0 and %d", s.Broken, s.Delayed, 5*messages)
+	}
+}
+
+// with clocks the stage hands its cells to the pacer, which still sends one
+// frame per tick and pads the rest: 100 messages in batches of 10 pass five
+// stages each, 500 cells delayed. Both links between relays are tapped, so
+// every stage that feeds a clock is on the wire: the entry and the middle
+// forward, the exit's replies and the middle backward
+func TestDelayedPacedChain(t *testing.T) {
+	period := 20 * time.Millisecond
+	p := c25519.New()
+	first, second := newLinkTap(p), newLinkTap(p)
+	cl, nodes := tappedDelayedChain(t, p, relay.Config{Period: period, Delay: 5 * time.Millisecond}, first, second)
+	const messages, batch = 100, 10
+	for i := 0; i < messages; i += batch {
+		for j := i; j < i+batch; j++ {
+			if err := cl.Send([]byte(strconv.Itoa(j))); err != nil {
+				t.Fatalf("Send %d: %v", j, err)
+			}
+		}
+		expectEchoes(t, cl, i, i+batch, 5*time.Second)
+	}
+	oneAt, oneBackAt := first.frameTimes()
+	twoAt, twoBackAt := second.frameTimes()
+	one, oneBack := first.seen()
+	two, twoBack := second.seen()
+	for _, l := range []struct {
+		name  string
+		cells int
+		at    []time.Time
+	}{
+		{"entry to middle", len(one), oneAt},
+		{"middle to entry", len(oneBack), oneBackAt},
+		{"middle to exit", len(two), twoAt},
+		{"exit to middle", len(twoBack), twoBackAt},
+	} {
+		if l.cells != messages {
+			t.Fatalf("%s: %d data cells, want %d", l.name, l.cells, messages)
+		}
+		// a stage writing past its clock puts each cell inside a gap of one
+		// period between two padding frames and splits it, one part at most
+		// half a period: 100 short gaps. On the clock none is short but the one
+		// after the setup frame, which leaves before the first tick, and the odd
+		// pair of ticks a late scheduler lets through together
+		short := 0
+		for k := 1; k < len(l.at); k++ {
+			if l.at[k].Sub(l.at[k-1]) < period/2 {
+				short++
+			}
+		}
+		if limit := 2 + len(l.at)/50; short > limit {
+			t.Fatalf("%s: %d of %d gaps under half a period, want at most %d", l.name, short, len(l.at)-1, limit)
+		}
+	}
+	if s := closedCounters(nodes); s.Delayed != 5*messages || s.Broken != 0 || s.Padding == 0 {
+		t.Fatalf("delayed %d, broken %d, padding %d; want %d, 0 and some padding", s.Delayed, s.Broken, s.Padding, 5*messages)
+	}
+}
+
+// a stage of two queued cells holds three: two in its queue and one on its
+// timer. A burst of ten against a 400 ms mean finds it full by the fourth
+// cell at the latest; the circuit closes as broken and every cell the stage
+// took is either passed on or counted as dropped
+func TestFullDelayQueueEndsTheCircuit(t *testing.T) {
+	p := c25519.New()
+	exit := startNode(t, p, func(_ uint64, payload []byte) []byte { return payload })
+	entry := startRelay(t, p, relay.Config{Delay: relay.MaxDelay, QueueCells: 2})
+	cl, err := client.Dial(client.Config{Provider: p, Chain: chainOf(entry, exit)})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer cl.Close()
+	for i := 0; i < 10; i++ {
+		_ = cl.Send([]byte("ping"))
+	}
+	expectEnd(t, cl)
+	s := closedCounters([]*node{entry})
+	if s.Broken < 1 {
+		t.Fatalf("the entry closed %d circuits as broken, want at least 1", s.Broken)
+	}
+	if taken := s.Delayed + s.Dropped; taken < 2 || s.Dropped < 1 || s.Dropped > 3 {
+		t.Fatalf("delayed %d and dropped %d cells, want at least the two the stage took before it was full", s.Delayed, s.Dropped)
 	}
 }
