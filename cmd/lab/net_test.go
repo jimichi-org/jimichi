@@ -518,7 +518,7 @@ func TestProfilesRunInBlocks(t *testing.T) {
 	if len(three) != 48 || !slices.EqualFunc(three, sequence("lan,wan30,wan100"), func(a, b lab.Config) bool { return a.Net == b.Net && a.Seed == b.Seed }) {
 		t.Fatalf("%d runs, or two invocations differ", len(three))
 	}
-	for b := 0; b < 14; b++ {
+	for b := 0; b < len(three)/3; b++ {
 		block := three[3*b : 3*b+3]
 		var hosts []string
 		for _, cfg := range block {

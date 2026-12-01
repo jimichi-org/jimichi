@@ -579,12 +579,16 @@ level delay-70ms of the paced set) holds every data cell for an exponential time
 | Client cover | held: the node cannot tell it; the exit can, but holds the cover reply the same way, or the timing would give away the real ones |
 | Draw | 8 bytes of crypto/rand, U = (k + 1)/2^53 in (0, 1], X = -μ ln U truncated to the nanosecond; X is at most 53 ln 2 μ = 36.7 μ; the node takes no seed |
 | Run drain | 300 ms + 4h (Rate + RelayPeriod + Jitter) + 8h RelayDelay: 1098 ms for delay-70ms, as for relay-70ms; the tail of five stages without held cells beyond it P(Gamma(5) > 33.02) = 2.6e-10 |
-| End of reading | after the drain a sleep up to origin + Duration + network tail + (h - 1)(RelayPeriod/2 + RelayDelay), so the shifted windows of auc_node_offset are complete; for relay-* and both-* this is up to 66.5 ms later than in the published series: windows, auc, latency and cost are the same, but Closures, broken_flows and the relay counters are read later, so flow_closed and broken_runs of these rows are checked against the published series before claiming comparability |
+| End of reading | after the drain a sleep up to origin + Duration + network tail + (h - 1)(RelayPeriod/2 + RelayDelay), so the shifted windows of auc_node_offset are complete; for relay-* and both-* this is up to 66.5 ms later than in the published series: windows, auc, latency and cost are the same, but Closures, broken_flows and the relay counters are read later, so flow_closed and broken_runs of these rows are checked against the published series before claiming comparability; relay_link_multiplier of delay-70ms is computed on the window without this shift: cells of the last 66.5 ms of the window reach the link to the exit after it ends, and the row has no padding to make up for them, so the multiplier is low by about NodeOffset/Duration, 0.2% at 30 s |
 | Combinations | the lab refuses RelayDelay with a mark, an external exit and the conversation topology: their relays do not turn the delay on |
 
 - The measure only blurs the timing of the cells of one circuit and mixes nothing: the counter
   order is kept, and with one circuit per connection there is nothing on a link to mix. No claim
   of unlinkability or mixing rests on it.
+- The setup control cell crosses the chain at once, so the setup of a circuit can be matched on
+  the entry link and the last link at any μ (LIMITATIONS). The windows of delay-70ms, as of every
+  level, open after the last setup frame (openWindow): setup timing does not enter the AUC, and
+  the measure claims nothing about the linkability of setup.
 - Difference from a FIFO delay (a pause Exp(μ) before each cell of a queue, leaving at
   max(a_i, t_(i-1)) + X_i): the realised FIFO delay depends on the load, with Poisson arrivals
   μ/(1 - ρ) on average, ρ = λμ, and is unbounded at ρ ≥ 1. Two cells at one moment: the node's rule
@@ -2303,8 +2307,11 @@ Training, test and null levels:
   use, a link that already carries a circuit, an unreachable next node), replies too long for a
   cell (a cover reply goes back under the same number), cells still waiting in the queue of a
   circuit that closed and, when a node forwards at once, cells towards the next node and replies
-  of the exit whose write met a link that node had already closed itself. A write that fails for
-  any other reason closes the circuit and is counted in relay_broken_circuits, not here.
+  of the exit whose write met a link that node had already closed itself. With -delay such a cell
+  of a delay stage is counted here in both directions (without the measure the middle and the
+  entry do not count such a backward cell), and so are cells that reach a stage already stopped
+  by a failed handoff. A write that fails for any other reason closes the circuit and is counted
+  in relay_broken_circuits, not here.
 - relay_delay is the mean of the node delay ("0s" without the measure), relay_delayed_cells the
   cells the delay stages of the relays passed on, relay_delay_held_cells those of them that waited
   for the cell ahead. At h = 3 every echo makes five delayed cells: relay_delayed_cells = 5 × echoes

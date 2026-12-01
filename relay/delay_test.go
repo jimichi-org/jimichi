@@ -348,3 +348,31 @@ func BenchmarkDelayDraw(b *testing.B) {
 		_ = drawDelay(levelMean)
 	}
 }
+
+// a handoff that fails for any reason but a teardown closes the stage's link
+// and counts the circuit once; cells pushed after that are lost to the teardown
+// that follows, so the stage takes them as dropped instead of refusing them
+// into a second break
+func TestDelayerFailedHandoffCountsTheCircuitOnce(t *testing.T) {
+	p, _, _ := pacedPipe(t, time.Hour, 2)
+	stats := &Stats{}
+	d := newDelayerWith(func() time.Duration { return 0 }, 2, stats, p.out, func(queued) error { return errQueueFull })
+	if !d.push(dataCell(t, 0), true) {
+		t.Fatal("the stage refused its first cell")
+	}
+	select {
+	case <-d.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the stage kept running after a failed handoff")
+	}
+	const after = 5
+	for i := 1; i <= after; i++ {
+		if !d.push(dataCell(t, uint64(i)), true) {
+			t.Fatalf("cell %d refused after the stage stopped", i)
+		}
+	}
+	d.close()
+	if s := stats.Snapshot(); s.Broken != 1 || s.Dropped != after || s.Delayed != 0 {
+		t.Errorf("broken %d, dropped %d, delayed %d; want 1, %d and 0", s.Broken, s.Dropped, s.Delayed, after)
+	}
+}

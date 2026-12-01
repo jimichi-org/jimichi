@@ -394,7 +394,8 @@ A node can also hold data cells back (node delay):
   direction, so the counter order on the next link is kept and nothing is mixed.
 - The stage queue is bounded by -queue; a cell arriving at a full one closes the circuit and is
   counted with the closed circuits. Cells left in the stage when the circuit is torn down are
-  counted as dropped.
+  counted as dropped. A stage whose handoff fails closes its link; the circuit is counted with the
+  closed ones once, and cells that reach the stopped stage are counted as dropped.
 - The draw comes from crypto/rand, 8 bytes per cell; the node takes no seed.
 - The setup control cell (the node writes it before the stages exist), padding, and the opening
   and closing of connections are not delayed.

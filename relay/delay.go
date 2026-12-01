@@ -79,6 +79,14 @@ func newDelayerWith(sample func() time.Duration, size int, stats *Stats, out *li
 // full pacer
 func (d *delayer) push(cell *wire.Cell, forwarded bool) bool {
 	select {
+	case <-d.done:
+		// a stage stops early only on a failed handoff, after which it closed its
+		// link and counted the circuit: a refusal here would count it again
+		d.stats.add(&d.stats.Dropped)
+		return true
+	default:
+	}
+	select {
 	case d.queue <- arrival{q: queued{cell: cell, forwarded: forwarded}, at: time.Now()}:
 		return true
 	default:

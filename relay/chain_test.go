@@ -1312,6 +1312,28 @@ type linkTap struct {
 	bwd     []uint64
 	lastFwd wire.Cell
 	ends    chan [2]*link.Conn
+	// when each whole frame came off the link, padding included
+	fwdAt, bwdAt []time.Time
+}
+
+// stamps every whole frame read once armed: ReadCell never returns padding,
+// and the handshake before arming is not made of frames
+type frameClock struct {
+	net.Conn
+	frame int
+	armed atomic.Bool
+	got   int
+	stamp func()
+}
+
+func (f *frameClock) Read(b []byte) (int, error) {
+	n, err := f.Conn.Read(b)
+	if f.armed.Load() {
+		for f.got += n; f.got >= f.frame; f.got -= f.frame {
+			f.stamp()
+		}
+	}
+	return n, err
 }
 
 func newLinkTap(p jcrypto.CryptoProvider) *linkTap {
@@ -1329,19 +1351,24 @@ func (lt *linkTap) dial(ctx context.Context, network, addr string) (net.Conn, er
 	return near, nil
 }
 
-func (lt *linkTap) run(far, up net.Conn) {
+func (lt *linkTap) run(rawFar, rawUp net.Conn) {
+	frame, _ := link.FrameSize(lt.p)
+	far := &frameClock{Conn: rawFar, frame: frame, stamp: func() { lt.stamp(&lt.fwdAt) }}
+	up := &frameClock{Conn: rawUp, frame: frame, stamp: func() { lt.stamp(&lt.bwdAt) }}
 	in, err := link.AcceptWithConfig(far, lt.p, link.AcceptConfig{Local: link.Local{StaticPriv: nil, StaticPub: nil, Identity: nil}, AllowAnonymous: true})
 	if err != nil {
 		_ = far.Close()
 		_ = up.Close()
 		return
 	}
+	far.armed.Store(true)
 	out, err := link.Dial(up, lt.p, nil, nil)
 	if err != nil {
 		_ = in.Close()
 		_ = up.Close()
 		return
 	}
+	up.armed.Store(true)
 	select {
 	case lt.ends <- [2]*link.Conn{in, out}:
 	default:
@@ -1390,6 +1417,18 @@ func (lt *linkTap) note(c *wire.Cell, to *[]uint64) {
 	lt.mu.Lock()
 	*to = append(*to, h.Counter)
 	lt.mu.Unlock()
+}
+
+func (lt *linkTap) stamp(to *[]time.Time) {
+	lt.mu.Lock()
+	*to = append(*to, time.Now())
+	lt.mu.Unlock()
+}
+
+func (lt *linkTap) frameTimes() (fwd, bwd []time.Time) {
+	lt.mu.Lock()
+	defer lt.mu.Unlock()
+	return append([]time.Time(nil), lt.fwdAt...), append([]time.Time(nil), lt.bwdAt...)
 }
 
 func (lt *linkTap) seen() (fwd, bwd []uint64) {
@@ -2293,12 +2332,25 @@ func TestSetupIsNotDelayed(t *testing.T) {
 
 func delayedChain(t *testing.T, cfg relay.Config) (cl *client.Client, nodes []*node) {
 	t.Helper()
-	p := c25519.New()
+	return tappedDelayedChain(t, c25519.New(), cfg, nil, nil)
+}
+
+// a nil tap leaves its link as it is: first sits between the entry and the
+// middle, second between the middle and the exit
+func tappedDelayedChain(t *testing.T, p jcrypto.CryptoProvider, cfg relay.Config, first, second *linkTap) (cl *client.Client, nodes []*node) {
+	t.Helper()
 	exitCfg := cfg
 	exitCfg.Deliver = func(_ uint64, payload []byte) []byte { return payload }
 	exit := startRelay(t, p, exitCfg)
-	middle := startRelay(t, p, cfg)
-	entry := startRelay(t, p, cfg)
+	middleCfg, entryCfg := cfg, cfg
+	if second != nil {
+		middleCfg.Dial = second.dial
+	}
+	if first != nil {
+		entryCfg.Dial = first.dial
+	}
+	middle := startRelay(t, p, middleCfg)
+	entry := startRelay(t, p, entryCfg)
 	cl, err := client.Dial(client.Config{Provider: p, Chain: chainOf(entry, middle, exit)})
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
@@ -2423,9 +2475,14 @@ func TestDelayedChainKeepsOrderAboveCapacity(t *testing.T) {
 
 // with clocks the stage hands its cells to the pacer, which still sends one
 // frame per tick and pads the rest: 100 messages in batches of 10 pass five
-// stages each, 500 cells delayed
+// stages each, 500 cells delayed. Both links between relays are tapped, so
+// every stage that feeds a clock is on the wire: the entry and the middle
+// forward, the exit's replies and the middle backward
 func TestDelayedPacedChain(t *testing.T) {
-	cl, nodes := delayedChain(t, relay.Config{Period: 20 * time.Millisecond, Delay: 5 * time.Millisecond})
+	period := 20 * time.Millisecond
+	p := c25519.New()
+	first, second := newLinkTap(p), newLinkTap(p)
+	cl, nodes := tappedDelayedChain(t, p, relay.Config{Period: period, Delay: 5 * time.Millisecond}, first, second)
 	const messages, batch = 100, 10
 	for i := 0; i < messages; i += batch {
 		for j := i; j < i+batch; j++ {
@@ -2434,6 +2491,38 @@ func TestDelayedPacedChain(t *testing.T) {
 			}
 		}
 		expectEchoes(t, cl, i, i+batch, 5*time.Second)
+	}
+	oneAt, oneBackAt := first.frameTimes()
+	twoAt, twoBackAt := second.frameTimes()
+	one, oneBack := first.seen()
+	two, twoBack := second.seen()
+	for _, l := range []struct {
+		name  string
+		cells int
+		at    []time.Time
+	}{
+		{"entry to middle", len(one), oneAt},
+		{"middle to entry", len(oneBack), oneBackAt},
+		{"middle to exit", len(two), twoAt},
+		{"exit to middle", len(twoBack), twoBackAt},
+	} {
+		if l.cells != messages {
+			t.Fatalf("%s: %d data cells, want %d", l.name, l.cells, messages)
+		}
+		// a stage writing past its clock puts each cell inside a gap of one
+		// period between two padding frames and splits it, one part at most
+		// half a period: 100 short gaps. On the clock none is short but the one
+		// after the setup frame, which leaves before the first tick, and the odd
+		// pair of ticks a late scheduler lets through together
+		short := 0
+		for k := 1; k < len(l.at); k++ {
+			if l.at[k].Sub(l.at[k-1]) < period/2 {
+				short++
+			}
+		}
+		if limit := 2 + len(l.at)/50; short > limit {
+			t.Fatalf("%s: %d of %d gaps under half a period, want at most %d", l.name, short, len(l.at)-1, limit)
+		}
 	}
 	if s := closedCounters(nodes); s.Delayed != 5*messages || s.Broken != 0 || s.Padding == 0 {
 		t.Fatalf("delayed %d, broken %d, padding %d; want %d, 0 and some padding", s.Delayed, s.Broken, s.Padding, 5*messages)
