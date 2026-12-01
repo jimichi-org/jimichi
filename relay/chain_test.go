@@ -2272,23 +2272,22 @@ func TestSendRefusesAMessageAboveTheLimit(t *testing.T) {
 	}
 }
 
-// setup cells are written before any stage exists, so a node with the
-// longest delay still extends at once: the setup reaches the exit within a
-// handshake per hop, far below the 400 ms mean
+// setup cells are written before any stage exists, so a stage never counts
+// one: once the setup has reached the exit and the relays have closed, no cell
+// was delayed. A timing bound would let a delayed setup through now and then
 func TestSetupIsNotDelayed(t *testing.T) {
 	p := c25519.New()
 	exit := startScriptedExit(t, p)
 	middle := startRelay(t, p, relay.Config{Delay: relay.MaxDelay})
 	entry := startRelay(t, p, relay.Config{Delay: relay.MaxDelay})
-	start := time.Now()
 	cl, err := client.Dial(client.Config{Provider: p, Chain: append(chainOf(entry, middle), exit.node())})
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
 	defer cl.Close()
 	exit.circuit(t)
-	if took := time.Since(start); took >= 200*time.Millisecond {
-		t.Fatalf("the setup reached the exit after %v, want under 200ms", took)
+	if s := closedCounters([]*node{entry, middle}); s.Delayed != 0 {
+		t.Fatalf("delayed %d cells of the setup, want 0", s.Delayed)
 	}
 }
 
@@ -2364,6 +2363,32 @@ func TestDelayedChainDeliversAndReplies(t *testing.T) {
 	}
 	if s := closedCounters(nodes); s.Delayed != 5*messages || s.Broken != 0 {
 		t.Fatalf("delayed %d cells and closed %d circuits, want %d and 0", s.Delayed, s.Broken, 5*messages)
+	}
+}
+
+// the exit holds a cover reply the same way as an echo, or the time of a reply
+// would tell the nodes behind it which cells were real: each of the 50 messages
+// follows two cover cells, and every one of the 150 replies passes the exit stage
+func TestDelayedExitHoldsCoverReplies(t *testing.T) {
+	cl, nodes := delayedChain(t, relay.Config{Delay: 5 * time.Millisecond})
+	const messages, covers = 50, 2
+	for i := 0; i < messages; i++ {
+		for j := 0; j < covers; j++ {
+			if err := cl.SendCover(); err != nil {
+				t.Fatalf("SendCover: %v", err)
+			}
+		}
+		if err := cl.Send([]byte(strconv.Itoa(i))); err != nil {
+			t.Fatalf("Send %d: %v", i, err)
+		}
+		expectEchoes(t, cl, i, i+1, 3*time.Second)
+	}
+	exit := nodes[2]
+	exit.r.Close()
+	s := exit.r.Stats().Snapshot()
+	if want := uint64(messages * (covers + 1)); s.Delivered != want || s.Delayed != want || s.Broken != 0 {
+		t.Fatalf("the exit opened %d cells, delayed %d replies and closed %d circuits, want %d, %d and 0",
+			s.Delivered, s.Delayed, s.Broken, want, want)
 	}
 }
 

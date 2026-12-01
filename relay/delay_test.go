@@ -82,7 +82,7 @@ func ksTwo(a, b []float64) float64 {
 // P(X > 3) = e^-3 = 0.049787, so |share - e^-3| <= 5 sqrt(0.049787 x 0.950213 / n) = 0.00344;
 // KS to Exp(1) at a false alarm of 10^-6 (DKW): sqrt(ln(2/10^-6) / (2n)) = 0.00852;
 // KS between two sources at 10^-6: sqrt(ln(2/10^-6) / 2) x sqrt(2/n) = 0.01205.
-// the seeded streams are fixed, crypto/rand fails a bound about once in 10^6 runs
+// the seeded streams are fixed, crypto/rand fails a bound about 10^-6 per check, a few in 10^6 runs
 func TestExpDelayDistribution(t *testing.T) {
 	const n = 100000
 	samples := map[string][]float64{}
