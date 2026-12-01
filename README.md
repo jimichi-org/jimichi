@@ -255,6 +255,41 @@ A GOST guess costs 0.57 of an Argon2id guess, outside the 0.8-1.25 target of its
 on GPUs is not measured ([LIMITATIONS](docs/en/LIMITATIONS.md)). Method and conditions:
 [EXPERIMENT](docs/en/EXPERIMENT.md#block-5-client-container-adversaries-a5-and-a6), block 5.
 
+## Performance results
+
+Topology: echo, one process on loopback, and go test benchmarks, `7435107`.
+
+Block 6 measures what the protection costs on both suites. Measured at
+[`7435107`](https://github.com/jimichi-org/jimichi/commit/743510791289422bc2b1f07d28785e99287bf656):
+`cmd/lab -set perf`, 30 repeats, seed 2, 2760 runs (2749 clean, 11 noisy out of the medians, 0
+stalled); the relay and wire benchmarks, 30 calls of `go test -bench -cpu 1`, none dropped. A Linux
+container with Go 1.27.4 under Docker Desktop (WSL2 VM, 32 vCPU), kind stopped. Medians [0.95
+interval]:
+
+| Measure | c25519 | GOST | GOST / c25519 |
+|---|---|---|---|
+| Round trip through 1 / 2 / 3 relays, p50 | 82.7 / 106.6 / 120.6 µs | 150.9 / 224.1 / 300.6 µs | 2.49 [2.43, 2.53] at 3 |
+| A node on 1 vCPU, cells per second at saturation | 184 370 | 21 468 | 0.116 [0.116, 0.117] |
+| Node CPU per cell, 1 vCPU | 5.41 µs | 46.5 µs | 8.57 [8.54, 8.63] |
+| Setup at a node, one onion key | 73.3 µs | 1 607 µs | 21.9 [21.7, 22.1] |
+| Setup at a node, two keys (grace period) | 146.3 µs | 3 184 µs | 21.6 [21.5, 21.8] |
+| Sealing a cell for 3 hops | 1.31 µs | 22.5 µs | 17.2 [17.1, 17.3] |
+| A 3-relay chain in one process, messages per second | 309 880 at 64 flows, not saturated | 58 990, saturated | - |
+
+- Memory locking (`all` against `nolock`) stayed within ±5% in every claim with a verdict:
+  latency at three hops and the node at one vCPU on both suites, the chain and the node at two
+  vCPUs on GOST. A setup costs 2.2% more with it on c25519. No secmem buffer lies on the path of a
+  cell: the working AEAD state of the cell keys is on the Go heap
+  ([LIMITATIONS](docs/en/LIMITATIONS.md), [#39](https://github.com/jimichi-org/jimichi/issues/39)),
+  so this measures locking on the setup path only.
+- With two live onion keys a setup costs 1.99 times one key on c25519 and 1.97 on GOST.
+- A CPU here is a guest vCPU; the numbers say nothing about physical cores, a network or a
+  cluster. At two and four vCPUs on c25519 neither the node nor the load generator was busy up to
+  0.9, so the bound is not identified and those lines have no saturation value.
+
+Full tables, the layer operations by position and the method:
+[EXPERIMENT](docs/en/EXPERIMENT.md#block-6-performance-and-primitive-cost), block 6.
+
 ## What is measured
 
 | Block | Today | Planned |
@@ -264,7 +299,7 @@ on GPUs is not measured ([LIMITATIONS](docs/en/LIMITATIONS.md)). Method and cond
 | Key material | `lab -set keymem`: cooperative exact-byte matching of three client circuit cell keys in exported Go Object payloads, `none` versus `all`, active and after Close; registered series measured ([results](#cooperative-key-memory-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 4) | external memory acquisition, disk/swap searches and other secrets, deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
 | Client container | `lab -set vault`: whether the area the cover password does not open, or the whole file, tells a two-volume container from a one-volume one or from random bytes, with controls, a trace of file states and integrity cases; series measured on both suites ([results](#client-container-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 5) | the cost of a guess on GPUs ([#161](https://github.com/jimichi-org/jimichi/issues/161)), filesystem traces ([#162](https://github.com/jimichi-org/jimichi/issues/162)) |
 | Forward secrecy | unit tests: a setup cell stops opening once the node releases the onion key it was built for | setup cells recorded by a neighbour attacked with keys taken from node memory, by the age of the recording, unmeasured and deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
-| Cost | round-trip latency through the chain, the bandwidth multiplier of cover and padding, benchmarks of key agreement, signing and sealing a cell, GOST versus X25519 | node throughput at saturation, goodput per client, a setup while a node holds two onion keys, the latency of a one-node chain, the cost of memory locking ([#118](https://github.com/jimichi-org/jimichi/issues/118)) |
+| Cost | round-trip latency through the chain, the bandwidth multiplier of cover and padding; `lab -set perf` and `-set bench`: latency by hop count from one node, chain and node throughput at saturation, goodput per client, a setup at a node with one and two onion keys, layer operations by position, the cost of memory locking, GOST versus X25519; series measured ([results](#performance-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 6) | latency over an emulated network ([#46](https://github.com/jimichi-org/jimichi/issues/46)) |
 
 Threat modelling follows the FSTEC methodology of 2021-02-05; scenarios are named in plain words.
 
