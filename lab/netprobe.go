@@ -50,6 +50,9 @@ func ProbeRTT(n Network) ([]time.Duration, error) {
 
 // the round trips by connection and request, -1 where no reply came
 func probeConns(n Network) ([][]time.Duration, error) {
+	if err := n.checkHost(); err != nil {
+		return nil, err
+	}
 	spacing, conns, per := ProbeSchedule(n)
 	ln, err := net.Listen("tcp", net.JoinHostPort(n.ListenHost(), "0"))
 	if err != nil {

@@ -309,7 +309,7 @@ jobs:
       - name: probe sch_netem
         id: probe
         run: |
-          if docker run --rm --network none --cap-drop ALL --cap-add NET_ADMIN jimichi/netem:dev tc qdisc add dev lo root netem delay 1ms; then
+          if docker run --rm --network none --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only jimichi/netem:dev tc qdisc add dev lo root netem delay 1ms; then
             echo "netem=yes" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::sch_netem unavailable on $(uname -r), netem-lab skipped"
@@ -357,7 +357,7 @@ jobs:
       - name: probe sch_netem
         id: probe
         run: |
-          if docker run --rm --network none --cap-drop ALL --cap-add NET_ADMIN jimichi/netem:dev tc qdisc add dev lo root netem delay 1ms; then
+          if docker run --rm --network none --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only jimichi/netem:dev tc qdisc add dev lo root netem delay 1ms; then
             echo "netem=yes" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::sch_netem unavailable on $(uname -r), cluster-netem skipped"

@@ -92,11 +92,10 @@ func (c Config) check() error {
 // a relay this process does not start listens where the profile cannot reach
 func (c Config) checkNet() error {
 	n := c.Net
+	if err := n.checkHost(); err != nil {
+		return err
+	}
 	if n.Host != "" {
-		ip := net.ParseIP(n.Host).To4()
-		if ip == nil || ip[0] != 127 {
-			return fmt.Errorf("lab: network host %q outside 127.0.0.0/8", n.Host)
-		}
 		if c.Mark != nil || c.Exit != nil || c.Conversation != nil {
 			return fmt.Errorf("lab: a network host does not combine with marks, an external exit or the conversation topology")
 		}

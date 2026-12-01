@@ -252,7 +252,9 @@ sent + dropped ≥ 200000 доля dropped в [0.4%, 0.6%]. Без него `swe
 выведенном из зерна (поток StreamNetOrder), зерно повтора от профиля не зависит. Пара (lan, p) того
 же повтора разделена минутами. Реализованные фазы клиентов совпадают только у вариантов без
 расписания (none): у вариантов с расписанием установка под профилем дольше, и фазы расходятся при
-общих розыгрышах. Фазы часов узлов зерном не управляются ни при каком профиле. Случайность netem
+общих розыгрышах. Фазы часов узлов зерном не управляются ни при каком профиле. Под профилем установка
+идёт через цепочку дольше миллисекунды, но первая фаза пейсера узла по-прежнему случайна, поэтому
+фаза часов узла с фазой клиента не совпадает и под профилем. Случайность netem
 зерном не управляется: повторяемость только по распределению.
 
 Поля:
@@ -261,14 +263,14 @@ sent + dropped ≥ 200000 доля dropped в [0.4%, 0.6%]. Без него `swe
 |---|---|
 | net_profile, net_delay, net_jitter, net_loss | профиль: имя, проход, полуширина, потеря |
 | net_host | адрес слушателя узлов прогона |
-| net_lo_mtu, net_netns | MTU lo; bare (65536, голый loopback), shaped (1500, держатель), unknown |
+| net_lo_mtu, net_netns | MTU lo из /sys/class/net/lo/mtu; bare (65536, голый loopback), shaped (1500, держатель), unknown |
 | net_offsets | смещения exit, exit_back, entry_back; null в окружении perf, строки несут смещения своего числа хопов |
 | net_explicit | `-net` задан явно |
 | net_probe_before, net_probe_after | проба: planned, samples, rtt_p50, rtt_iqr, rtt_min, rtt_max, want, tolerance, ok, reason; null без `-net` |
 | net_mismatch, net_mismatch_reason | профиль не подтверждён на прогоне |
 | net_setup_failed | отказ установки под профилем |
 | tcp_out_segs, tcp_retrans_segs | разность счётчиков /proc/net/snmp netns lab за прогон; null вне Linux и при сбросе |
-| auc_zero_offset | только блок 1, null при d = 0 |
+| auc_zero_offset | только блок 1, null при смещении выхода (h-1)d = 0 |
 | order_index, kernel | место прогона в запуске, ядро |
 
 Наборы: main, rates и paced берут несколько профилей, cover и perf один (perf не lan только с

@@ -85,8 +85,10 @@ netem-clear:
 netem-lab-up: netem-image
 	bash scripts/netem.sh lab-up
 
+# the stamp reaches netem.sh through the environment, never through the shell
+netem-lab-down: export STAMP := $(STAMP)
 netem-lab-down:
-	bash scripts/netem.sh lab-down $(STAMP)
+	bash scripts/netem.sh lab-down
 
 sweep-profiles:
 	NET_PROFILES=lan,wan30,wan100 bash scripts/sweep.sh -set main -flows 10 -duration 30s -repeats 5 -bins 10ms,100ms -seed 1

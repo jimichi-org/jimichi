@@ -256,7 +256,9 @@ an order derived from the seed (stream StreamNetOrder); the seed of a repeat doe
 profile. A pair (lan, p) of one repeat is minutes apart. Realised client phases coincide only for
 variants without a schedule (none): with a schedule the setup takes longer under a profile, and the
 phases drift apart while sharing the draws. Phases of relay clocks are never seeded, under any
-profile. The randomness of netem is not seeded: repeatability is only in distribution.
+profile. Under a profile the setup takes longer than a millisecond to cross the chain, but the
+first phase of a relay pacer is still random, so a relay clock does not share the client's phase
+under a profile either. The randomness of netem is not seeded: repeatability is only in distribution.
 
 Fields:
 
@@ -264,14 +266,14 @@ Fields:
 |---|---|
 | net_profile, net_delay, net_jitter, net_loss | the profile: name, traversal, half width, loss |
 | net_host | the listener address of the run's relays |
-| net_lo_mtu, net_netns | MTU of lo; bare (65536, bare loopback), shaped (1500, the holder), unknown |
+| net_lo_mtu, net_netns | MTU of lo from /sys/class/net/lo/mtu; bare (65536, bare loopback), shaped (1500, the holder), unknown |
 | net_offsets | offsets exit, exit_back, entry_back; null in the perf environment, the rows carry those of their hop count |
 | net_explicit | `-net` given explicitly |
 | net_probe_before, net_probe_after | the probe: planned, samples, rtt_p50, rtt_iqr, rtt_min, rtt_max, want, tolerance, ok, reason; null without `-net` |
 | net_mismatch, net_mismatch_reason | the profile not confirmed on the run |
 | net_setup_failed | a setup failure under the profile |
 | tcp_out_segs, tcp_retrans_segs | difference of the /proc/net/snmp counters of lab's netns over the run; null outside Linux and on a reset |
-| auc_zero_offset | block 1 only, null at d = 0 |
+| auc_zero_offset | block 1 only, null when the exit offset (h-1)d is 0 |
 | order_index, kernel | the run's place in the invocation, the kernel |
 
 Sets: main, rates and paced take several profiles, cover and perf one (perf other than lan only

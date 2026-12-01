@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
-	"net"
+	"os"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jimichi-org/jimichi/lab"
@@ -76,16 +78,21 @@ func outOf(p *lab.Probe) *probeOut {
 }
 
 // the MTU of lo tells the bare loopback of the published series, 65536, from
-// the holder of scripts/netem.sh, 1500
+// the holder of scripts/netem.sh, 1500; sysfs rather than netlink, which lab
+// does not speak
 func loMTU() *int {
 	if runtime.GOOS != "linux" {
 		return nil
 	}
-	i, err := net.InterfaceByName("lo")
+	b, err := os.ReadFile("/sys/class/net/lo/mtu")
 	if err != nil {
 		return nil
 	}
-	return &i.MTU
+	mtu, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		return nil
+	}
+	return &mtu
 }
 
 func netnsOf(mtu *int) string {

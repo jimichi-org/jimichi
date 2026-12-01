@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -617,5 +618,23 @@ func TestReportsCarryTheNetworkFields(t *testing.T) {
 	}
 	if count(flatKeys(reflect.TypeFor[coverRow]()), "auc_zero_offset") != 0 || count(flatKeys(reflect.TypeFor[perfRow]()), "auc_zero_offset") != 0 {
 		t.Error("auc_zero_offset outside block 1")
+	}
+}
+
+// lab reads the MTU of lo from sysfs; it must be the one the kernel gives the
+// interface, 65536 on a fresh netns and 1500 in the holder
+func TestLoMTUIsTheKernelsOwn(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		if loMTU() != nil {
+			t.Fatal("an MTU outside Linux")
+		}
+		t.Skip("sysfs is Linux only")
+	}
+	i, err := net.InterfaceByName("lo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loMTU(); got == nil || *got != i.MTU {
+		t.Fatalf("loMTU %v, the kernel %d", got, i.MTU)
 	}
 }

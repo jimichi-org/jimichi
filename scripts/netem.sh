@@ -6,7 +6,8 @@
 #
 #   netem.sh profiles               the table, as lab.Profiles has it
 #   netem.sh lab-up                 the holder; prints the stamp of its snapshot
-#   netem.sh lab-down <stamp>       counts, the loss verdict, removes the holder
+#   netem.sh lab-down <stamp>       counts, the loss verdict, removes the holder;
+#                                   the stamp may come in $STAMP instead
 #   NET_PROFILE=p netem.sh kind apply|check|counts|clear|show|rule
 set -euo pipefail
 
@@ -213,7 +214,7 @@ kind_targets() {
     -o go-template='{{range .items}}{{if and (eq .status.phase "Running") (not .metadata.deletionTimestamp)}}{{.metadata.name}} {{.metadata.uid}} {{.status.podIP}} {{.spec.nodeName}}{{"\n"}}{{end}}{{end}}') || exit 1
   [ -n "$pods" ] || { echo "no running relay or client pod" >&2; exit 1; }
   while read -r name uid ip node; do
-    if ! [[ "$node" =~ ^$CLUSTER-(control-plane|worker[0-9]*)$ ]]; then
+    if ! [[ "$node" =~ ^"$CLUSTER"-(control-plane|worker[0-9]*)$ ]]; then
       echo "$name runs on $node, not on a node of kind-$CLUSTER" >&2
       exit 1
     fi
@@ -278,7 +279,7 @@ date +%s.%N") || { echo "netem on $name ($node $dev) failed" >&2; exit 1; }
 }
 
 kind_check() {
-  local row args t name uid node dev out want snapshot current
+  local row args t name uid node dev out want snapshot current flows
   row=$(profile_row "$NET_PROFILE") || exit 2
   args=$(netem_args "$row")
   kind_targets
@@ -302,8 +303,10 @@ kind_check() {
       fi
       continue
     fi
-    if ! grep -qE "^${want} ?$" <<<"$out" ||
-      ! grep -q "match 00002328/0000ffff at 20" <<<"$out" || ! grep -q "match 23280000/ffff0000 at 20" <<<"$out"; then
+    # each match line follows the filter line that names its class
+    flows=$(awk '$1 == "filter" { f = ""; for (i = 1; i < NF; i++) if ($i == "flowid") f = $(i + 1) } $1 == "match" { print $2, $4, f }' <<<"$out")
+    if ! grep -qE "^${want} ?$" <<<"$out" || ! grep -qE "^qdisc prio 1: root " <<<"$out" ||
+      ! grep -qx "00002328/0000ffff 20 1:3" <<<"$flows" || ! grep -qx "23280000/ffff0000 20 1:3" <<<"$flows"; then
       echo "$name: $dev does not carry $NET_PROFILE on port $CELL_PORT:" >&2
       printf '%s\n' "$out" >&2
       exit 1
@@ -355,7 +358,7 @@ kind_rule() {
 case "${1:-}" in
   profiles) profiles ;;
   lab-up) lab_up ;;
-  lab-down) lab_down "${2:-}" ;;
+  lab-down) lab_down "${2:-${STAMP:-}}" ;;
   kind)
     case "${2:-}" in
       apply) kind_apply ;;

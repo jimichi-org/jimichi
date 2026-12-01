@@ -135,6 +135,31 @@ func confinedCalls(t *testing.T, docker []string) {
 	}
 }
 
+// the probe of sch_netem in CI starts the only NET_ADMIN containers outside
+// netem.sh: they hold the same confinement, in a netns of their own
+func TestCIConfinesItsNetAdminContainers(t *testing.T) {
+	text, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probes := 0
+	for i, line := range strings.Split(string(text), "\n") {
+		if strings.Contains(line, "--privileged") || strings.Contains(line, "--network host") {
+			t.Errorf("ci.yml:%d: a privileged call: %s", i+1, line)
+		}
+		if !strings.Contains(line, "NET_ADMIN") {
+			continue
+		}
+		probes++
+		if !strings.Contains(line, "--network none"+netemConfined) {
+			t.Errorf("ci.yml:%d: NET_ADMIN outside --network none with the confinement: %s", i+1, line)
+		}
+	}
+	if probes == 0 {
+		t.Error("ci.yml has no probe of sch_netem")
+	}
+}
+
 // the netem arguments netem.sh builds from its table; lab/netprofile_test.go
 // holds the table equal to lab.Profiles, since the scripts do not import lab
 func TestNetemProfilesKnownAnswer(t *testing.T) {
@@ -247,15 +272,17 @@ func netemStats(sent30, dropped30, sent100, dropped100 int) string {
 // 0.7%, outside; 0 of 1000 is below 200000 and only recorded
 func TestLabDownLossVerdictKnownAnswer(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		stats  string
-		status int
-		want   string
+		name     string
+		stats    string
+		status   int
+		want     string
+		stampEnv bool
 	}{
-		{"wan30 dropped one", netemStats(1000, 1, 1000, 0), 1, "verdict failed: wan30 sent 1000 dropped 1"},
-		{"wan100 at 0.5%", netemStats(1000, 0, 995000, 5000), 0, "verdict ok"},
-		{"wan100 at 0.7%", netemStats(1000, 0, 993000, 7000), 1, "verdict failed: wan100 sent 993000 dropped 7000"},
-		{"wan100 below 200000", netemStats(1000, 0, 1000, 0), 0, "verdict ok"},
+		{"wan30 dropped one", netemStats(1000, 1, 1000, 0), 1, "verdict failed: wan30 sent 1000 dropped 1", false},
+		{"wan100 at 0.5%", netemStats(1000, 0, 995000, 5000), 0, "verdict ok", false},
+		{"wan100 at 0.7%", netemStats(1000, 0, 993000, 7000), 1, "verdict failed: wan100 sent 993000 dropped 7000", false},
+		{"wan100 below 200000", netemStats(1000, 0, 1000, 0), 0, "verdict ok", false},
+		{"the stamp from make", netemStats(1000, 0, 1000, 0), 0, "verdict ok", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := newNetemStand(t)
@@ -274,7 +301,11 @@ func TestLabDownLossVerdictKnownAnswer(t *testing.T) {
 			}
 			s.file(t, "holder", "")
 			s.file(t, "stats", c.stats)
-			status, _, stderr, docker, _ := s.run(t, nil, "lab-down", stamp)
+			args, env := []string{"lab-down", stamp}, []string(nil)
+			if c.stampEnv {
+				args, env = []string{"lab-down"}, []string{"STAMP=" + stamp}
+			}
+			status, _, stderr, docker, _ := s.run(t, env, args...)
 			if status != c.status || !strings.Contains(stderr, c.want) {
 				t.Fatalf("status %d, stderr %q; want %d and %q", status, stderr, c.status, c.want)
 			}
@@ -384,6 +415,16 @@ func TestKindCheckNeedsNetemOnTheSamePods(t *testing.T) {
 	}
 	if status, _, stderr, _, _ := s.run(t, []string{"NET_PROFILE=wan30", route, "PODS=relay-1-xyz uid-2 10.244.1.5 jimichi-worker"}, "kind", "check"); status != 1 || !strings.Contains(stderr, "changed since apply") {
 		t.Errorf("a new pod passed: %d %q", status, stderr)
+	}
+	for _, broken := range []struct{ name, tc string }{
+		{"the dport filter to class 1:1", strings.Replace(nodeTC, "ht 800 bkt 0 flowid 1:3", "ht 800 bkt 0 flowid 1:1", 1)},
+		{"the sport filter to class 1:1", strings.Replace(nodeTC, "ht 801 bkt 0 flowid 1:3", "ht 801 bkt 0 flowid 1:1", 1)},
+		{"no prio at the root", strings.Replace(nodeTC, "qdisc prio 1: root refcnt 2", "qdisc prio 1: parent ffff:fff1", 1)},
+	} {
+		s.file(t, "node-tc", broken.tc)
+		if status, _, _, _, _ := s.run(t, []string{"NET_PROFILE=wan30", route}, "kind", "check"); status != 1 {
+			t.Errorf("check passed %s", broken.name)
+		}
 	}
 	s.file(t, "node-tc", "qdisc noqueue 0: root refcnt 2\n")
 	if status, _, _, _, _ := s.run(t, []string{"NET_PROFILE=wan30", route}, "kind", "check"); status != 1 {

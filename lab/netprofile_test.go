@@ -99,7 +99,8 @@ func TestOffsetsAndEchoFloorKnownAnswer(t *testing.T) {
 // wan30, h = 3, d+j = 35 ms: setup 10·35 = 350, drain 6·35 = 210, tail
 // 6·35 + 50 = 260. wan100, h = 3, d+j = 120 ms: setup 10·120 + 3000 = 4200,
 // drain 6·120 + 3·(240 + 200) = 720 + 1320 = 2040, tail 720 + 50 = 770. wan30
-// at h = 2: setup 5·35 = 175. lan and a host without delay: all 0
+// at h = 2: setup 5·35 = 175. lan and a host without delay: all 0, so
+// Execute keeps the 5 s setup wait and the drain of the bare loopback
 func TestAllowancesKnownAnswer(t *testing.T) {
 	for _, c := range []struct {
 		name               string

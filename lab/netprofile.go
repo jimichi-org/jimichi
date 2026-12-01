@@ -3,6 +3,7 @@ package lab
 import (
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,6 +68,17 @@ func (n Network) Netem() []string {
 		args = append(args, "loss", "random", strconv.FormatFloat(n.Loss*100, 'f', -1, 64)+"%")
 	}
 	return args
+}
+
+// every listener of a profile stays on the loopback, whoever built the profile
+func (n Network) checkHost() error {
+	if n.Host == "" {
+		return nil
+	}
+	if ip := net.ParseIP(n.Host).To4(); ip == nil || ip[0] != 127 {
+		return fmt.Errorf("lab: network host %q outside 127.0.0.0/8", n.Host)
+	}
+	return nil
 }
 
 func (n Network) ListenHost() string {

@@ -2,6 +2,7 @@ package lab
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -521,6 +522,11 @@ func TestConfigRefusesNetworksOffTheProfile(t *testing.T) {
 	} {
 		if err := Validate(cfg); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, host := range []string{"10.0.0.1", "0.0.0.0", "::", "localhost"} {
+		if _, err := ProbeRTT(Network{Host: host}); err == nil || !strings.Contains(err.Error(), "outside 127.0.0.0/8") {
+			t.Errorf("probe on %q: %v", host, err)
 		}
 	}
 }
