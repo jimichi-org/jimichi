@@ -21,9 +21,10 @@ share no random sequence. The chains sampled in block 3 are drawn from a stream 
 derived from the seed in the same way. The seeds of the training runs of block 7 come from the base
 seed through a stream of their own, and the shift and the permutation of the labels of its null
 level from streams of their own of the run's seed. The phases of node clocks and the draws of the
-node delay come from the node's own generator, not from the seed, as in a real deployment. Every report row records the
-configuration, the seeds, the code revision, the run window, loadavg before and after and the load
-mark (section "Host load") for these traffic sets. Block 4 records its own schedule and environment without seeded secrets.
+node delay come from the node's own generator, not from the seed, as in a real deployment. Every
+report row records the configuration, the seeds, the code revision, the run window, loadavg before
+and after and the load mark (section "Host load") for these traffic sets.
+Block 4 records its own schedule and environment without seeded secrets.
 
 ## Adversary models
 
@@ -256,10 +257,11 @@ Order and pairs: a block is (variant, repeat). Inside a block the profiles run o
 an order derived from the seed (stream StreamNetOrder); the seed of a repeat does not depend on the
 profile. A pair (lan, p) of one repeat is minutes apart. Realised client phases coincide only for
 variants without a schedule (none): with a schedule the setup takes longer under a profile, and the
-phases drift apart while sharing the draws. Phases of relay clocks and draws of the node delay
-are never seeded, under any profile. Under a profile the setup takes longer than a millisecond to cross the chain, but the
-first phase of a relay pacer is still random, so a relay clock does not share the client's phase
-under a profile either. The randomness of netem is not seeded: repeatability is only in distribution.
+phases drift apart while sharing the draws. Phases of relay clocks and draws of the node delay are
+never seeded, under any profile. Under a profile the setup takes longer than a millisecond to cross
+the chain, but the first phase of a relay pacer is still random, so a relay clock does not share the
+client's phase under a profile either. The randomness of netem is not seeded: repeatability is only
+in distribution.
 
 Fields:
 
@@ -514,7 +516,7 @@ verdict comes only after lab exits:
 
 Status: partly implemented. The lab runs the baseline attack over the series with cover traffic,
 a constant rate at the client, nodes on their own clocks and one level of exponential delay at the
-nodes in the echo topology; the series of the delay level is planned ([#N](https://github.com/jimichi-org/jimichi/issues/N)); the correlator of the
+nodes in the echo topology; the series of the delay level is planned ([#249](https://github.com/jimichi-org/jimichi/issues/249)); the correlator of the
 two entries of the conversation topology is implemented, its series is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)); the rest of
 this block is planned.
 
@@ -566,7 +568,7 @@ multiplier against attack AUC; confidence intervals across runs are planned with
 
 #### Node delay
 
-Status: implemented, series planned ([#N](https://github.com/jimichi-org/jimichi/issues/N)). A node with `-delay` (the field lab.Config.RelayDelay,
+Status: implemented, series planned ([#249](https://github.com/jimichi-org/jimichi/issues/249)). A node with `-delay` (the field lab.Config.RelayDelay,
 level delay-70ms of the paced set) holds every data cell for an exponential time of mean μ.
 
 | What | How |
@@ -577,6 +579,7 @@ level delay-70ms of the paced set) holds every data cell for an exponential time
 | Client cover | held: the node cannot tell it; the exit can, but holds the cover reply the same way, or the timing would give away the real ones |
 | Draw | 8 bytes of crypto/rand, U = (k + 1)/2^53 in (0, 1], X = -μ ln U truncated to the nanosecond; X is at most 53 ln 2 μ = 36.7 μ; the node takes no seed |
 | Run drain | 300 ms + 4h (Rate + RelayPeriod + Jitter) + 8h RelayDelay: 1098 ms for delay-70ms, as for relay-70ms; the tail of five stages without held cells beyond it P(Gamma(5) > 33.02) = 2.6e-10 |
+| End of reading | after the drain a sleep up to origin + Duration + network tail + (h - 1)(RelayPeriod/2 + RelayDelay), so the shifted windows of auc_node_offset are complete; for relay-* and both-* this is up to 66.5 ms later than in the published series: windows, auc, latency and cost are the same, but Closures, broken_flows and the relay counters are read later, so flow_closed and broken_runs of these rows are checked against the published series before claiming comparability |
 | Combinations | the lab refuses RelayDelay with a mark, an external exit and the conversation topology: their relays do not turn the delay on |
 
 - The measure only blurs the timing of the cells of one circuit and mixes nothing: the counter
@@ -753,17 +756,21 @@ counter is in the nonce of the layer as well. Therefore:
 
 - a dropped, copied, reordered or replaced frame on a link closes the link and the circuit with it;
   the client sees this in flow_closed and broken_flows, while the count of circuits closed by a
-  node does not grow;
-- a participating node that breaks the counter order (a drop or a copy without renumbering) closes
-  the circuit at the next node: relay_broken_circuits;
-- renumbering after a drop does not pass the layer at the next node: the cell is dropped
-  (relay_dropped_cells), the circuit does not close, but the flow in that direction stops.
+  node is not a sign of it;
+- forward, a participating node that breaks the counter order (a drop or a copy without
+  renumbering) closes the circuit at the next node: relay_broken_circuits; renumbering after a drop
+  does not pass the layer at the next node: the cell is dropped (relay_dropped_cells), the circuit
+  does not close, but the forward flow stops;
+- backward, nodes open no layer and check only the counter: a gap or a copy closes the circuit at
+  the next node (relay_broken_circuits), or at the client when the entry breaks the order; a
+  renumbered cell does not open at the client, and the client closes the circuit (flow_closed).
 
 These are visible refusals, not a covert mark. A packet lost on the line does not drop a cell: TCP
 retransmits it, and for a mark it is the same delay. There is no separate series of marks by drop.
 Only a delay that keeps the order can stay covert; that is what the block measures, against nodes
-sending on their own clocks (the periods in the table below). And it is not always covert: at a
-period of 75 ms the mark closed every circuit (table below).
+sending on their own clocks (the periods in the table below). At a period of 75 ms the circuits
+closed in every run, with the mark and in sham alike: this is availability loss from the node
+period, not a trace of the mark (table below).
 
 The synchronous lab wrapper delays encrypted frames of one selected client-entry connection,
 after encryption and before the entry completed-frame tap. It bypasses handshake bytes and
@@ -2301,10 +2308,11 @@ Training, test and null levels:
 - relay_delay is the mean of the node delay ("0s" without the measure), relay_delayed_cells the
   cells the delay stages of the relays passed on, relay_delay_held_cells those of them that waited
   for the cell ahead. At h = 3 every echo makes five delayed cells: relay_delayed_cells = 5 × echoes
-  plus the cells under way when the counters are read. auc_node_offset is the AUC with the exit
-  windows shifted further by (h - 1)(RelayPeriod/2 + RelayDelay), on rows with node measures, null
-  otherwise; the summary carries its median auc_node_offset_median, in the unflagged part too. Older
-  reports lack these fields: read them as "0s", 0 and null.
+  plus the cells under way when the counters are read, less at most one cell per stage not yet
+  counted. auc_node_offset is the AUC with the exit windows shifted further by
+  (h - 1)(RelayPeriod/2 + RelayDelay), on rows with node measures, null otherwise; the summary
+  carries its median auc_node_offset_median, in the unflagged part too. Older reports lack these
+  fields: read them as "0s", 0 and null.
 
 ### Comparisons
 
@@ -2415,15 +2423,14 @@ Rules:
   remainder of a shared random number divided by the schedule of the level, so levels with the same
   schedule get the same phases, levels with different schedules share them for only part of the
   flows, and a level without a schedule has no phases; relay clock phases and node delay draws are
-  each run's own. Such
-  runs are compared as pairs by repeat number, by Wilcoxon's test, over the pairs where both runs
-  are clean; the number of dropped pairs is reported alongside, since a pair stays only when both
-  levels survived. A pair shares random numbers, not time: the levels of a set run one after
-  another, and a pair does not cancel drift in host load. Two quantities of one run are compared as
-  pairs in the same way, for example two attacks on the same links. Runs with different -seed
-  values are independent and are compared by Mann-Whitney's test. Block 2 instead retains failed
-  and closed attempts in its binary endpoint, pairs conditions by repeat block and calibrates its
-  within-run detector by exhaustive code randomization, as specified in that block.
+  each run's own. Such runs are compared as pairs by repeat number, by Wilcoxon's test, over the
+  pairs where both runs are clean; the number of dropped pairs is reported alongside, since a pair
+  stays only when both levels survived. A pair shares random numbers, not time: the levels of a set
+  run one after another, and a pair does not cancel drift in host load. Two quantities of one run
+  are compared as pairs in the same way, for example two attacks on the same links. Runs with
+  different -seed values are independent and are compared by Mann-Whitney's test. Block 2 instead
+  retains failed and closed attempts in its binary endpoint, pairs conditions by repeat block and
+  calibrates its within-run detector by exhaustive code randomization, as specified in that block.
 - A p-value is reported only together with the effect size, and a significant but negligible
   difference is called negligible.
 - A Holm family holds only comparisons where rejecting the null hypothesis is the result. A

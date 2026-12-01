@@ -121,7 +121,7 @@ Decisions taken:
 - GenerateSigning issues the long-term pair for node authentication, separate from the ephemeral
   one.
 - crypto/rand is the only standard-library crypto package used outside crypto/: randomness for
-  identifiers, serial numbers and padding. It is not counted as a primitive.
+  identifiers, serial numbers, padding and the node delay draws. It is not counted as a primitive.
 - DerivePair gives an agreement pair of the same shape as GenerateEphemeral, but as a function of
   a secret of exactly KeySize bytes and a Context: one secret and ctx give one pair, others an
   independent one. It is a provider method rather than caller code: each suite samples its scalar
