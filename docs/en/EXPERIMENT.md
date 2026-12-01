@@ -1269,7 +1269,13 @@ The cost (30 opens per password, one process, CPU only):
 
 ### Block 6. Performance and primitive cost
 
-Status: implemented; no series is recorded. go test -bench covers key generation, key agreement,
+Status: series recorded at revision 7435107
+([#216](https://github.com/jimichi-org/jimichi/issues/216)): the perf set, 30 repeats, seed 2,
+92 cells, 2760 runs; relay and wire benchmarks, 30 calls. A Linux container with Go 1.27.4 in
+Docker Desktop (WSL2 VM on kernel 5.15.167.4, 32 vCPU, Ryzen 9 9950X3D), kind stopped. Results at
+the end of the block.
+
+go test -bench covers key generation, key agreement,
 signing, verification, one AEAD layer of a cell, the transcript hash, the derivation of the hop
 keys and the chaining of two agreements, the key from a password and the pair from a secret on
 both suites (crypto/suite), the setup at a node with one and with two onion keys (relay) and the
@@ -1530,6 +1536,123 @@ Not measured in block 6:
 - memory per circuit;
 - the value of the model s̄ on the testbed;
 - physical cores under a hypervisor.
+
+#### Results of the series
+
+Topology: echo, one process on loopback, revision 7435107.
+
+The perf set: 2760 runs, 2749 clean, 11 noisy (out of the medians, at most two per line), 0
+stalled, 0 unchecked. The acceptance conditions held: the heartbeat pinned, NO_HZ_IDLE and exact
+idle, foreign_trend at most 0.0061 cores, in clean runs stall_lost_ms at most 29.94 and
+probe_late_ms at most 5.02 against a 100 ms limit (latency 6.3 and 1.1 against 25 ms); the link
+between noise and outcome |rho| at most 0.04 per part; noise_sensitivity is empty, so the noisy
+runs change no median, bound or verdict. The Docker Desktop log, with a periodic line every 30 s,
+showed no interval over 30.01 s across the series: the VM did not stop. A CPU is a guest vCPU
+(virtualized, topology_known false); the numbers say nothing about physical cores.
+
+Round-trip latency, µs, median of 30 runs [0.95 interval], level all:
+
+| Hops | c25519 p50 | p95 | p99 | GOST p50 | p95 | p99 | GOST / c25519, p50 |
+|---|---|---|---|---|---|---|---|
+| 1 | 82.7 [82.4, 83.4] | 149 | 190 | 150.9 [150.1, 151.6] | 266 | 322 | 1.82 [1.80, 1.84] |
+| 2 | 106.6 [105.6, 107.7] | 214 | 291 | 224.1 [223.4, 228.3] | 443 | 542 | 2.11 [2.09, 2.14] |
+| 3 | 120.6 [119.5, 122.2] | 270 | 385 | 300.6 [293.8, 308.3] | 612 | 735 | 2.49 [2.43, 2.53] |
+
+- Increment per hop, p50: c25519 23.7 [22.8, 24.9] µs from one node to two and 13.8 [12.0, 15.9]
+  from two to three; GOST 73.1 [72.0, 75.4] and 73.8 [68.5, 84.6]. The first increment includes
+  one more link with an observer tap (threats to validity), which may account for the first
+  increment on c25519 being larger than the second.
+
+Throughput of a three-node chain, the whole testbed process, messages per second, median [0.95
+interval], level all:
+
+| F flows | c25519 | GOST |
+|---|---|---|
+| 4 | 65 800 [65 486, 66 191] | 31 742 [31 312, 32 098] |
+| 8 | 110 062 [109 562, 111 603] | 48 966 [48 604, 49 789] |
+| 16 | 241 757 [237 033, 251 649] | 56 193 [55 443, 56 742] |
+| 32 | 294 012 [291 664, 295 581] | 58 073 [57 324, 58 800] |
+| 64 | 309 880 [306 835, 311 660] | 58 990 [58 412, 59 745] |
+
+- GOST saturates: X_sat 58 990 messages per second, goodput at F = 64: 409 kB/s per client on
+  average. c25519 does not saturate at F = 64 (rising, +5.4% over F = 32): the ladder stops at 64
+  flows, X_sat is not set, and the comparison of the suites by capacity comes from the node part.
+
+A node, the exit of a one-node chain on n pinned vCPUs, cells per second at step k = 16 circuits per
+CPU, median; c in core-nanoseconds per cell at the saturated step:
+
+| n | c25519 T | reason | GOST T | reason |
+|---|---|---|---|---|
+| 1 | 184 370, T_sat | | 21 468, T_sat | |
+| 2 | 227 247 | unattributed | 43 906, T_sat | |
+| 4 | 317 394 | unattributed | 73 358 | unattributed |
+
+- c at n = 1: c25519 5 413 [5 398, 5 441] core-ns per cell, GOST 46 500 [46 260, 46 670]; the
+  GOST / c25519 ratio 8.57 [8.54, 8.63]. GOST at n = 2: c 42 040 [41 850, 42 320], E_2 1.02
+  [1.01, 1.03].
+- T GOST / c25519 at n = 1: 0.116 [0.116, 0.117].
+- unattributed: at n = 2 and n = 4 on c25519 and at n = 4 on GOST every clean run of step k = 16
+  has class other: neither the node (U_node about 0.75 on c25519 at n = 2) nor the load generator
+  (U_par medians 0.15-0.22) is busy up to 0.9, and class other does not tell a node held by something other
+  than the processor from a generator with serial steps, so the bound is not identified; step
+  k = 16 at n = 4 is already at the code limit of 64 circuits, so the ladder cannot be extended.
+  These lines are recorded as a result, with no T_sat and no c.
+
+The contribution of mlock, the ratio all / nolock, median [interval at level 1 - 0.05/10],
+margin 1 ± 0.05:
+
+| Part | Measure | c25519 | Verdict | GOST | Verdict |
+|---|---|---|---|---|---|
+| latency | p50 at three hops | 0.998 [0.981, 1.027] | equivalent | 1.001 [0.989, 1.043] | equivalent |
+| chain | X at F = 64 | 0.995 [0.987, 1.010] | not saturated | 1.001 [0.997, 1.004] | equivalent |
+| node, n = 1 | T at k = 16 | 1.003 [0.999, 1.011] | equivalent | 1.002 [0.995, 1.006] | equivalent |
+| node, n = 2 | T at k = 16 | 1.002 [0.984, 1.014] | not saturated | 0.996 [0.985, 1.009] | equivalent |
+| node, n = 4 | T at k = 16 | 1.003 [0.982, 1.016] | not saturated | 0.994 [0.984, 1.011] | not saturated |
+
+- Memory locking changes neither latency nor capacity by more than ±5% in any claim with a
+  verdict: no secmem buffer lies on the path of a cell (TestCellPathCreatesNoKey,
+  TestEchoPathCreatesNoKey), and the series confirms it. The working AEAD state of the cell keys
+  is on the Go heap, outside secmem (LIMITATIONS, "Go runtime"), so locking costs only on the
+  setup path; once the AEAD state is built per call from secmem
+  ([#39](https://github.com/jimichi-org/jimichi/issues/39)), the cell path has to be measured
+  again. Without saturation there is no verdict and the ratio is descriptive.
+
+Topology: none, go test benchmarks in one process, revision 7435107.
+
+The relay and wire benchmarks: 30 complete calls, 0 dropped, 32 leaves, `-cpu 1` under taskset on
+one vCPU. Median over calls; a ratio is the median of the ratios of pairs from one call [0.95
+interval].
+
+| Setup at a node, level all | c25519 | GOST | GOST / c25519 |
+|---|---|---|---|
+| one onion key | 73.3 µs, 6 888 B, 98 allocations | 1 607 µs, 659 kB, 10 679 allocations | 21.9 [21.7, 22.1] |
+| two keys, layer under the current one | 146.3 µs | 3 184 µs | 21.6 [21.5, 21.8] |
+| two keys, layer under the previous one | 146.5 µs | 3 152 µs | 21.6 [21.4, 21.9] |
+
+- Two keys against one: c25519 1.99 [1.99, 2.01] under the current key and 1.99 [1.98, 1.99]
+  under the previous one, GOST 1.97 [1.95, 1.99] and 1.96 [1.96, 1.98]: during the grace period a
+  setup costs two key agreements. The model s̄ at d = 22/60 with uniform arrivals: c25519
+  100.1 µs, GOST 2 179 µs per setup.
+- The contribution of mlock to a setup, all / nolock, descriptive: c25519 1.022 [1.018, 1.025],
+  GOST 1.004 [0.994, 1.011] with one key; with two keys c25519 1.022 [1.015, 1.024] under
+  the current key and 1.022 [1.017, 1.025] under the previous one, GOST 0.997 [0.994, 1.006] and
+  1.006 [0.995, 1.010].
+
+| Layer operation | c25519, ns | GOST, ns | GOST / c25519 |
+|---|---|---|---|
+| Seal, client, 1 hop | 515 | 7 835 | 15.18 [15.16, 15.25] |
+| Seal, 2 hops | 919 | 15 269 | 16.7 [16.6, 16.8] |
+| Seal, 3 hops | 1 315 | 22 481 | 17.2 [17.1, 17.3] |
+| Peel, entry | 740 | 8 011 | 10.8 [10.7, 10.9] |
+| Peel, middle | 742 | 7 752 | 10.5 [10.4, 10.5] |
+| OpenLast, exit | 868 | 7 681 | 8.83 [8.81, 8.89] |
+| SealReply, exit, 128-byte reply | 1 384 | 8 247 | 5.96 [5.92, 5.99] |
+| Wrap, middle | 650 | 7 772 | 11.9 [11.9, 12.0] |
+| Wrap, entry | 467 | 7 744 | 16.7 [16.7, 16.8] |
+| OpenExit, client, 3 hops | 1 402 | 22 498 | 16.1 [16.0, 16.1] |
+
+- Windows host load from samples every 10 s during the calls: 8% on average, one sample at 25%.
+  The benchmarks have no noise threshold and no call was dropped.
 
 ### Block 7. Cell indistinguishability, adversary A2
 
@@ -1898,7 +2021,7 @@ Rules:
 | 2 | repeat block, all executed attempts retained | correct declaration with responsive survival per executed planned attempt; each positive relay period against zero within each client mode | matched Wilcoxon, fixed ten-comparison Holm family; degenerate p=1, unavailable null; only complete forty-block series inferential | exhaustive balanced-code global no-mark test within each run; contemporaneous decoys and separate sham arm; no resistance-threshold or equivalence claim |
 | 3 ([#117](https://github.com/jimichi-org/jimichi/issues/117)) | planned initial echo chain and -peer side process (its first chain), retaining refusals and unavailable outcomes, for shares and the mean R; clean run for AUC, the request feature and the mean R with circuits set up at once | shares of chains and the mean share of the route recovered against the model; residual linking AUC from the vantage point of the rogue nodes against the A1 AUC on the same runs; scenarios of the block against each other | shares: Wilson interval, mean R: normal interval; agreement by equivalence with a margin set before the series at level 1 - 0.05/m, for the mean R only where linking is exact by construction; deviation in SE of the model as a consistency check; AUC: Wilcoxon for a claimed difference, "not lower" only as non-inferiority by an interval of the paired differences with a margin set before the series; Holm over non-degenerate comparisons | the model proportion is known exactly, so the question is agreement, not rejection; both attacks watch the same links of one run |
 | 5, series recorded at 28e5ca4 ([#214](https://github.com/jimichi-org/jimichi/issues/214)) | container of the sample, M of each class | the AUC of every feature of variants A2 and A1 against 0.5 | BCa interval over containers, 10000 resamples, at level 1 - 0.05/3; a variant distinguishes when any interval excludes 0.5, in either direction; only when K1 and K2 pass | three features give one verdict; an AUC near 0.5 refutes only these features, and indistinguishability rests on the reasoning of CRYPTO ("Container") |
-| 6, series not recorded | clean run of `-set perf`; a repeat is a block with its cells in random order; a pair is the two levels of one repeat (sharing the message gaps in the latency part, with no common random numbers in the throughput parts); for the benchmarks the k-th complete go test call | GOST against X25519; the increment per hop; the number of CPUs; with memory locking and without | suites, hops, CPUs: the median of paired ratios or differences with the order-statistic interval at 0.95, throughput only when both sides saturate; mlock: equivalence of the interval of the median ratio at level 1 - 0.05/m within the corridor 1 ± δ, δ set before the series, the size by resampling the pilot with the same interval; no Holm family, no comparison of the block is a rejection | a multiple difference is described by its size; no secmem buffer is on the path of a cell, so the claim about the cost of locking is an equivalence, and a non-significant p would show nothing |
+| 6, series recorded at 7435107 | clean run of `-set perf`; a repeat is a block with its cells in random order; a pair is the two levels of one repeat (sharing the message gaps in the latency part, with no common random numbers in the throughput parts); for the benchmarks the k-th complete go test call | GOST against X25519; the increment per hop; the number of CPUs; with memory locking and without | suites, hops, CPUs: the median of paired ratios or differences with the order-statistic interval at 0.95, throughput only when both sides saturate; mlock: equivalence of the interval of the median ratio at level 1 - 0.05/m within the corridor 1 ± δ, δ set before the series, the size by resampling the pilot with the same interval; no Holm family, no comparison of the block is a rejection | a multiple difference is described by its size; no secmem buffer is on the path of a cell, so the claim about the cost of locking is an equivalence, and a non-significant p would show nothing |
 | 7, series planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | clean run of the series | AUC of the cell distinguisher on the run (unfolded), D and TV against the null level of the same run; the immediate mode with cover traffic against the constant rate by the per-run AUC and by the excess D - D_0 and TV - TV_0 over the null level, not by D and TV themselves: they depend on the group sizes, and the share of payload cells agrees between runs and modes only on average | a difference: D and TV against the null level by Wilcoxon over runs, the modes by the pairing rule above, Holm over the non-degenerate comparisons; equality with guessing: equivalence in which the lower bound of the s-quantile and the upper bound of the (1 - s)-quantile of the per-run AUC at level 1 - 0.05/m lie in the corridor [0.45, 0.55], at the constant-rate level only; the per-run AUCs of the series are independent since the direction comes from training runs outside it; s and the number of runs are set before the series from the pilot, m by the claim plan of the block | indistinguishability is claimed by equivalence of the AUC, not by a non-significant p, and bounds the share of runs that separate, not only the centre; D and TV serve only claims of a difference |
 
 ## Threats to validity
@@ -1917,7 +2040,7 @@ Rules:
 | Construct | AUC alone does not imply a practical attack | TPR at FPR 0.01 and top-1 accuracy are reported alongside; the precision at the base rate is in the summary: for linking at the F of the testbed and at a pi fixed before the series, for cells at the share of payload cells on the testbed |
 | Internal | block 6: foreign work on the CPUs of the run, and a load generator that runs out before the node | the node and the load are pinned to different CPUs, noise as extra cores from idle time in quiet windows with a threshold set before the series, noisy runs out of the medians, the link of noise to outcome in the summary, bottleneck classes, other not charged to the node, the cells of a repeat in random order |
 | Internal | block 6: how the kernel accounts processor time: the tick columns of /proc/stat undercount short bursts, and without interrupt time accounting a softirq in task context is in the task's getrusage | the class of the node and the noise from idle time with tickless idle, the kernel accounting in the report; without exact idle U_node and the noise check are undefined; c from getrusage, the tick share and task time are written beside them |
-| Internal | block 6: a stop of the host's virtual machine, steal 0 | a heartbeat process on the reserved CPU and the probe timers, a stalled run out of the medians and counted; on the pilot the gaps in the log of the virtual machine are set against the excluded runs |
+| Internal | block 6: a stop of the host's virtual machine, steal 0 | a heartbeat process on the reserved CPU and the probe timers, a stalled run out of the medians and counted; on the pilot and in the series the intervals of the periodic line of the Docker Desktop log (every 30 s) are set against the excluded runs |
 | Internal | block 6: the host preempting a vCPU, invisible in the guest: the preempted time is charged to a task or to idle, and no timer is late | not excluded by the heartbeat; visible as noise in a quiet window, and in the latency part in the window of the run; the acceptance of every invocation sets the log of the virtual machine against the excluded runs |
 | Internal | block 6: foreign work only inside the run, with no trace in the quiet windows | in the latency part excluded by the window of the run; in the chain and node parts not excluded, foreign_run_cores in the row as a diagnostic |
 | Internal | block 6: frequency and boost, one core under load runs faster than several | frequency and governor are not controlled, the governor is written; E_n is descriptive, and the frequency and the shared resources of the processor are in it |
@@ -1964,7 +2087,7 @@ comparison will be made: the conditions differ, and that will be stated.
    volume: they show only that the ciphertext has no statistical structure.
 6. The cost table: GOST against X25519 from the benchmarks, latency by hop count, the throughput of
    a chain and of a node, the cost of memory locking (block 6, `cmd/lab -set perf` and
-   `-set bench`): implemented, no series recorded.
+   `-set bench`): series recorded at revision 7435107, results in block 6.
 7. A forged conversation: `cmd/lab -set deny` on both suites. Holding only its own keys, the
    recipient builds a transcript that passes the same check as the genuine one, while a forgery
    made with a fresh key in place of the recipient's fails it. Shown with its limits: offline
