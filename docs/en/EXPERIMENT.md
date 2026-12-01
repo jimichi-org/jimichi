@@ -1593,7 +1593,7 @@ CPU, median; c in core-nanoseconds per cell at the saturated step:
 - T GOST / c25519 at n = 1: 0.116 [0.116, 0.117].
 - unattributed: at n = 2 and n = 4 on c25519 and at n = 4 on GOST every clean run of step k = 16
   has class other: neither the node (U_node about 0.75 on c25519 at n = 2) nor the load generator
-  (U_par 0.15-0.22) is busy up to 0.9, and class other does not tell a node held by something other
+  (U_par medians 0.15-0.22) is busy up to 0.9, and class other does not tell a node held by something other
   than the processor from a generator with serial steps, so the bound is not identified; step
   k = 16 at n = 4 is already at the code limit of 64 circuits, so the ladder cannot be extended.
   These lines are recorded as a result, with no T_sat and no c.
@@ -1640,7 +1640,7 @@ interval].
 
 | Layer operation | c25519, ns | GOST, ns | GOST / c25519 |
 |---|---|---|---|
-| Seal, client, 1 hop | 515 | 7 835 | 15.2 [15.2, 15.2] |
+| Seal, client, 1 hop | 515 | 7 835 | 15.18 [15.16, 15.25] |
 | Seal, 2 hops | 919 | 15 269 | 16.7 [16.6, 16.8] |
 | Seal, 3 hops | 1 315 | 22 481 | 17.2 [17.1, 17.3] |
 | Peel, entry | 740 | 8 011 | 10.8 [10.7, 10.9] |
