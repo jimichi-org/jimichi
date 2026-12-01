@@ -27,6 +27,9 @@ type Config struct {
 	Jitter     time.Duration
 	// every relay sends on its own clock with this period; zero forwards at once
 	RelayPeriod time.Duration
+	// every relay this process starts holds each data cell for an exponential
+	// time of this mean before its clock or link; zero forwards as before
+	RelayDelay time.Duration
 	// timing does not depend on the suite, but its cost does; zero is c25519
 	Suite   jcrypto.Suite
 	Payload int
@@ -67,6 +70,15 @@ const maxWindow = 64
 func (c Config) check() error {
 	if err := c.checkNet(); err != nil {
 		return err
+	}
+	switch {
+	case c.RelayDelay < 0 || c.RelayDelay > relay.MaxDelay:
+		return fmt.Errorf("lab: relay delay %v outside 0..%v", c.RelayDelay, relay.MaxDelay)
+	// the marked and conversation runs build their relays without the delay,
+	// and an external exit does not take it, so the measure would be left out
+	// of a row that names it
+	case c.RelayDelay > 0 && (c.Mark != nil || c.Conversation != nil || c.Exit != nil):
+		return fmt.Errorf("lab: a relay delay does not combine with marks, an external exit or the conversation topology")
 	}
 	if c.Conversation != nil {
 		return c.checkConversation()
@@ -165,6 +177,10 @@ type Run struct {
 	// cells the relays themselves dropped, from their aggregated counters
 	RelayDropped uint64
 	RelayPadding uint64
+	// cells the delay stages of the relays passed on, and those of them held
+	// back by the cell ahead
+	RelayDelayed   uint64
+	RelayDelayHeld uint64
 	// circuits the relays closed, for any cause in relay.Counters.Broken; such a
 	// flow stops before the run ends
 	RelayBroken uint64
@@ -283,7 +299,7 @@ func Execute(cfg Config) (*Run, error) {
 			continue
 		}
 		observed := i == cfg.Hops-2
-		n, err := startNodeAt(cfg.Net.ListenHost(), provider, cfg.RelayPeriod, observed, lastHopDial)
+		n, err := startRelayWith(cfg.Net.ListenHost(), provider, nodeTiming{cfg.RelayPeriod, cfg.RelayDelay}, echo, observed, lastHopDial)
 		if err != nil {
 			return nil, err
 		}
@@ -434,13 +450,10 @@ func Execute(cfg Config) (*Run, error) {
 		return latency.pending()
 	}
 
-	// a fixed drain would cut the latency tail of a slow schedule; a message
-	// lost on the way never answers, so the wait is bounded by the configuration
-	drain := 300*time.Millisecond + time.Duration(4*cfg.Hops)*(cfg.Rate+cfg.RelayPeriod+cfg.Jitter) + cfg.Net.drainExtra(cfg.Hops)
-	_ = waitFor(func() bool { return pending() == 0 }, drain)
+	_ = waitFor(func() bool { return pending() == 0 }, drainLimit(cfg))
 	// without echoes to wait for the drain ends at once, and the traces shifted
-	// by the network would stop short of their windows
-	time.Sleep(time.Until(start.Add(origin + cfg.Duration + cfg.Net.tail(cfg.Hops))))
+	// by the network or by the node measures would stop short of their windows
+	time.Sleep(time.Until(start.Add(origin + cfg.Duration + cfg.Net.tail(cfg.Hops) + NodeOffset(cfg))))
 
 	run := &Run{Config: cfg, Entry: entry, EntryBack: entryBack, Sent: sent, Origin: origin, Labels: labels, Payload: max(cfg.Payload, flowField+seqField)}
 	if windowed != nil {
@@ -478,10 +491,28 @@ func Execute(cfg Config) (*Run, error) {
 func (r *Run) addRelay(c relay.Counters) {
 	r.RelayDropped += c.Dropped
 	r.RelayPadding += c.Padding
+	r.RelayDelayed += c.Delayed
+	r.RelayDelayHeld += c.DelayHeld
 	r.RelayBroken += c.Broken
 	r.RelayTimedOut += c.TimedOut
 	r.RelayExpired += c.Expired
 	r.RelayRefused += c.RefusedLinks + c.RefusedBusy + c.RefusedSource + c.RefusedRate + c.RefusedSetups
+}
+
+// a fixed drain would cut the latency tail of a slow schedule; a message lost
+// on the way never answers, so the wait is bounded by the configuration. The
+// delay takes 8 means a hop: an echo crosses 2h - 1 stages, and with 5 stages
+// of a 33.25 ms mean the bound of 300 ms + 24 means leaves P(Gamma(5) > 33.02)
+// = 2.6e-10 of the echoes behind
+func drainLimit(cfg Config) time.Duration {
+	return 300*time.Millisecond + time.Duration(4*cfg.Hops)*(cfg.Rate+cfg.RelayPeriod+cfg.Jitter) +
+		time.Duration(8*cfg.Hops)*cfg.RelayDelay + cfg.Net.drainExtra(cfg.Hops)
+}
+
+// the mean wait the node measures add before the last link: h - 1 hops on the
+// way there, each half a period of its clock and the mean of its delay
+func NodeOffset(cfg Config) time.Duration {
+	return time.Duration(cfg.Hops-1) * (cfg.RelayPeriod/2 + cfg.RelayDelay)
 }
 
 // a frame on the origin counts inside the window, and a coarse clock can give
@@ -820,6 +851,12 @@ func startRelay(provider jcrypto.CryptoProvider, period time.Duration, deliver r
 }
 
 func startRelayAt(host string, provider jcrypto.CryptoProvider, period time.Duration, deliver relay.Deliver, observed bool, dial func(context.Context, string, string) (net.Conn, error)) (*node, error) {
+	return startRelayWith(host, provider, nodeTiming{period: period}, deliver, observed, dial)
+}
+
+type nodeTiming struct{ period, delay time.Duration }
+
+func startRelayWith(host string, provider jcrypto.CryptoProvider, timing nodeTiming, deliver relay.Deliver, observed bool, dial func(context.Context, string, string) (net.Conn, error)) (*node, error) {
 	priv, pub, err := provider.GenerateEphemeral()
 	if err != nil {
 		return nil, err
@@ -830,7 +867,8 @@ func startRelayAt(host string, provider jcrypto.CryptoProvider, period time.Dura
 		StaticPriv:     priv,
 		StaticPub:      pub,
 		Deliver:        deliver,
-		Period:         period,
+		Period:         timing.period,
+		Delay:          timing.delay,
 		// every flow of a run reaches the relays from the loopback address, so a
 		// per-source limit would count the whole run as one peer
 		MaxHandshakesPerSource: -1,
