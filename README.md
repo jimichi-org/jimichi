@@ -91,7 +91,7 @@ Topology: echo, 8a7b140.
 
 ### Bounds of these numbers
 
-- One process on loopback, not the kind testbed below: no network delay, no certificates, onion key rotation or per-address limits, and anonymous links between relays; the network profiles lan, wan30 and wan100 now exist (netem in a netns holder, `NET_PROFILES=... bash scripts/sweep.sh`, [EXPERIMENT](docs/en/EXPERIMENT.md), "Network profiles"), these tables stay series on the bare loopback, and the series over the profiles is planned.
+- One process on loopback, not the kind testbed below: no network delay, no certificates, onion key rotation or per-address limits, and anonymous links between relays; the network profiles lan, wan30 and wan100 now exist (netem in a netns holder, `NET_PROFILES=... bash scripts/sweep.sh`, [EXPERIMENT](docs/en/EXPERIMENT.md), "Network profiles"), these tables stay series on the bare loopback; the series over the profiles is a table of its own ([network profile results](#network-profile-results)).
 - Echo topology: the last relay echoes every message, so the conversation of two clients through a mailbox is not in these numbers; the conversation topology is implemented in `cmd/lab -set conversation` ([EXPERIMENT](docs/en/EXPERIMENT.md), block 1), and its series is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
 - 5 runs per point: no difference is claimed as significant; the full series of thirty runs per point is still to come ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
 - The attack is the baseline one: it counts cells only and ranks pairs of flows by Pearson correlation of the counts per window, on the forward direction only and with no time shift; the moments the connections of a circuit open and close match along the chain and are not part of it yet ([#43](https://github.com/jimichi-org/jimichi/issues/43)); a learned correlator remains planned ([#67](https://github.com/jimichi-org/jimichi/issues/67)); a separate timing-mark series is measured ([#116](https://github.com/jimichi-org/jimichi/issues/116), [results](#timing-mark-results)).
@@ -103,6 +103,43 @@ Topology: echo, 8a7b140.
   The kind cluster was stopped. Reports record VM load, seeds and revision. Earlier runs
   on the same configuration showed run-to-run variation. [LIMITATIONS](docs/en/LIMITATIONS.md).
 
+## Network profile results
+
+Topology: echo, one process in a netns holder, `8b7b963`.
+
+The same sets under three network profiles: `lan` (no delay, inside the holder), `wan30` (30 ms ±
+5 per traversal, a link round trip of 60 ms) and `wan100` (100 ms ± 20 and 0.5% loss per
+traversal, a link round trip of 200 ms). Measured at
+[`8b7b963`](https://github.com/jimichi-org/jimichi/commit/8b7b96330a28f90737c231c0a12a3a05dbc56f92):
+`main`, `rates` and `paced`, 10 flows, 5 x 30 s per point, seed 1, c25519, 330 runs; 328 clean, 2
+left out because the profile was not confirmed (wan100), no circuit closed and no setup failed.
+All three holder verdicts were ok (wan30 dropped 0; wan100 dropped 0.500-0.504% of its packets in each). Medians of
+the clean runs:
+
+| Protection | AUC 10 ms, lan / wan30 / wan100 | AUC 100 ms, lan / wan30 / wan100 | Median round trip, lan / wan30 / wan100 |
+|---|---|---|---|
+| none | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 | 0.138 / 181 / 607 ms |
+| cover on top, +2x | 1.000 / 1.000 / 0.998 | 1.000 / 1.000 / 1.000 | 0.122 / 181 / 618 ms |
+| constant rate at the client, 70 ms | 0.939 / 0.951 / 0.920 | 0.939 / 0.956 / 0.856 | 48 / 228 / 661 ms |
+| constant rate at the client, 35 ms | 0.942 / 0.932 / 0.664 | 0.947 / 0.906 / 0.453 | 20 / 200 / 645 ms |
+| relays on their own clocks, 66.5 ms | 0.441 / 0.501 / 0.460 | 0.506 / 0.552 / 0.573 | 185 / 365 / 811 ms |
+| relays on their own clocks, 33.25 ms | 0.426 / 0.461 / 0.451 | 0.462 / 0.463 / 0.488 | 84 / 265 / 713 ms |
+| both, client 70 ms, relays 66.5 ms | 0.523 / 0.586 / 0.508 | 0.508 / 0.608 / 0.464 | 212 / 424 / 1217 ms |
+| both, client 35 ms, relays 33.25 ms | 0.538 / 0.541 / 0.453 | 0.493 / 0.556 / 0.513 | 103 / 304 / 1339 ms |
+
+- The observer's windows are shifted by the nominal delay of the path, so the attack knows the
+  mean delay; a drop of AUC under a profile comes from the netem network model, not from a protection of the system.
+- Under wan100 the jitter of the path blurs a constant client rate at 35 ms: the 10 ms AUC fell
+  from 0.942 to 0.664. At 70 ms it stayed at 0.920.
+- With relay clocks, alone or with a client rate, the median AUC stayed within 0.426-0.608 under
+  every profile (relay clocks alone 0.426-0.573); single clean runs ranged 0.229-0.787.
+- The `paced` set repeats the constant client rate: under wan100 it gives 10 ms / 100 ms AUC of
+  0.629 / 0.584 at 35 ms and 0.876 / 0.777 at 70 ms, the same direction with a different size.
+- Every line has at least 4 clean runs of 5. Five runs per point stay descriptive, and `lan` in the
+  holder (MTU 1500, GSO off) is not the bare loopback of the tables above; the two are compared
+  only in words. [EXPERIMENT](docs/en/EXPERIMENT.md#network-profiles),
+  [LIMITATIONS](docs/en/LIMITATIONS.md).
+
 ## Reproduce
 
 The numbers above come from these runs:
@@ -113,6 +150,7 @@ bash scripts/sweep.sh -set rates -flows 10 -duration 30s -repeats 5 -bins 10ms,1
 bash scripts/sweep.sh -set paced -flows 10 -duration 30s -repeats 5 -bins 10ms,100ms
 bash scripts/sweep.sh -set paths -rogue 1
 bash scripts/sweep.sh -set paths -rogue 2
+make sweep-profiles
 ```
 
 - `scripts/sweep.sh` builds the lab image, runs `cmd/lab` in it and records the revision in every row, marked `-dirty` when the tree differs from the commit.
@@ -299,7 +337,7 @@ Full tables, the layer operations by position and the method:
 | Key material | `lab -set keymem`: cooperative exact-byte matching of three client circuit cell keys in exported Go Object payloads, `none` versus `all`, active and after Close; registered series measured ([results](#cooperative-key-memory-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 4) | external memory acquisition, disk/swap searches and other secrets, deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
 | Client container | `lab -set vault`: whether the area the cover password does not open, or the whole file, tells a two-volume container from a one-volume one or from random bytes, with controls, a trace of file states and integrity cases; series measured on both suites ([results](#client-container-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 5) | the cost of a guess on GPUs ([#161](https://github.com/jimichi-org/jimichi/issues/161)), filesystem traces ([#162](https://github.com/jimichi-org/jimichi/issues/162)) |
 | Forward secrecy | unit tests: a setup cell stops opening once the node releases the onion key it was built for | setup cells recorded by a neighbour attacked with keys taken from node memory, by the age of the recording, unmeasured and deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
-| Cost | round-trip latency through the chain, the bandwidth multiplier of cover and padding; `lab -set perf` and `-set bench`: latency by hop count from one node, chain and node throughput at saturation, goodput per client, a setup at a node with one and two onion keys, layer operations by position, the cost of memory locking, GOST versus X25519; series measured ([results](#performance-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 6) | latency under the network profiles, the series is planned ([EXPERIMENT](docs/en/EXPERIMENT.md), "Network profiles") |
+| Cost | round-trip latency through the chain, the bandwidth multiplier of cover and padding; `lab -set perf` and `-set bench`: latency by hop count from one node, chain and node throughput at saturation, goodput per client, a setup at a node with one and two onion keys, layer operations by position, the cost of memory locking, GOST versus X25519; series measured ([results](#performance-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 6) | the latency part of block 6 under a network profile ([EXPERIMENT](docs/en/EXPERIMENT.md), "Network profiles") |
 
 Threat modelling follows the FSTEC methodology of 2021-02-05; scenarios are named in plain words.
 

@@ -156,7 +156,8 @@ data, not that one volume cannot be told from two.
 
 ## Network profiles
 
-Status: implemented, the series over profiles is planned. A network profile is a condition of the
+Status: the series over the profiles is recorded at revision 8b7b963, results at the end of the
+section. A network profile is a condition of the
 testbed, not a protection measure: the system has no switch for it, nodes and clients stay the
 same. Delay and loss come from netem of the Linux kernel, not from testbed code.
 
@@ -280,6 +281,41 @@ Sets: main, rates and paced take several profiles, cover and perf one (perf othe
 with the latency part); mark, keymem, vault, paths, deny, bench, conversation and the nodeview sets
 refuse an explicit `-net`.
 
+### Recorded series over the profiles
+
+Revision 8b7b963 ([#46](https://github.com/jimichi-org/jimichi/issues/46)), `make sweep-profiles`:
+`main`, `rates` and `paced` under lan, wan30 and wan100, 10 flows, 5 x 30 s per point, seed 1,
+c25519, in a Linux container under Docker Desktop (WSL2 VM on kernel 5.15.167.4 with sch_netem, 32
+vCPU), kind stopped, Windows host load 3.7% on average, 35% at most in samples every 10 s. 330
+runs: 328 clean, 2 with net_mismatch (wan100, one in main add-2x and one in paced both-35ms), 0
+broken, 0 net_setup_failed. The three holder verdicts were ok: wan30 dropped 0, wan100 dropped
+0.500%, 0.503% and 0.504% of its packets. Every line has at least 4 clean runs of 5, so the report rule
+(a line with fewer than 3 clean runs of 5 gives no median claim) leaves every median claim in
+place. Medians of the clean runs:
+
+| Protection | AUC 10 ms, lan / wan30 / wan100 | AUC 100 ms, lan / wan30 / wan100 | Median round trip, lan / wan30 / wan100 |
+|---|---|---|---|
+| none | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 | 0.138 / 181 / 607 ms |
+| cover on top, +2x | 1.000 / 1.000 / 0.998 | 1.000 / 1.000 / 1.000 | 0.122 / 181 / 618 ms |
+| constant rate at the client, 70 ms | 0.939 / 0.951 / 0.920 | 0.939 / 0.956 / 0.856 | 48 / 228 / 661 ms |
+| constant rate at the client, 35 ms | 0.942 / 0.932 / 0.664 | 0.947 / 0.906 / 0.453 | 20 / 200 / 645 ms |
+| relays on their own clocks, 66.5 ms | 0.441 / 0.501 / 0.460 | 0.506 / 0.552 / 0.573 | 185 / 365 / 811 ms |
+| relays on their own clocks, 33.25 ms | 0.426 / 0.461 / 0.451 | 0.462 / 0.463 / 0.488 | 84 / 265 / 713 ms |
+| both, client 70 ms, relays 66.5 ms | 0.523 / 0.586 / 0.508 | 0.508 / 0.608 / 0.464 | 212 / 424 / 1217 ms |
+| both, client 35 ms, relays 33.25 ms | 0.538 / 0.541 / 0.453 | 0.493 / 0.556 / 0.513 | 103 / 304 / 1339 ms |
+
+- The rows of a constant client rate come from `rates`, the rows of relay clocks and both from
+  `paced`; the windows are shifted by the nominal delay, so the attack knows the mean delay.
+- Under wan100 the jitter of the path blurs a constant client rate at 35 ms: the 10 ms AUC fell
+  from 0.942 under lan to 0.664, the 100 ms AUC from 0.947 to 0.453. At 70 ms the 10 ms AUC stayed
+  at 0.920. This is the network model, not a protection of the system.
+- Relay clocks and both kept the median AUC at 0.426-0.608 under every profile (relay clocks alone
+  0.426-0.573); single clean runs ranged 0.229-0.787.
+- `paced` repeats the constant client rate: under wan100 its 10 ms / 100 ms AUC is 0.629 / 0.584
+  at 35 ms and 0.876 / 0.777 at 70 ms, the same direction as `rates` with a different size.
+- lan in the holder differs from the bare loopback of the published tables (MTU 1500, prio, GSO
+  off); the link between them is only descriptive. Five runs per point give no significance claim.
+
 ## Experiment blocks
 
 ### Block 1. Flow linking, adversary A1
@@ -307,7 +343,7 @@ deep-learning correlator as the strongest adversary is planned as well
 | Fetch schedule of the recipient | BRate = ARate, BRate = 2 ARate | conversation |
 | Leak, positive control | no, yes | conversation |
 | Primitive suite | GOST, X25519 | both |
-| Network profile | lan, wan30, wan100 (section "Network profiles"); series planned | echo |
+| Network profile | lan, wan30, wan100 (section "Network profiles"); series recorded at 8b7b963 | echo |
 
 Plan: one factor at a time against the baseline, then a full factorial over the subset where cover
 traffic and delay are expected to interact. The headline result is the curve of bandwidth
@@ -2180,7 +2216,7 @@ search or a learned correlator may be stronger, so it is no upper bound.
 | Internal | the adversary sees ideal timestamps, unlike a real network | the marks stay ideal and on one clock; under a network profile (section "Network profiles") the network noise lies between the points of observation, imperfect marks are outside the measure ([#167](https://github.com/jimichi-org/jimichi/issues/167)) |
 | Internal | synthetic load is too regular | messages leave with exponential gaps, one profile; a heavy-tailed model and several activity profiles are planned |
 | Internal | the labels of block 7 are wrong, and the distinguisher is trained and tested against the wrong truth | the wrapper of the client's provider labels a cell by the AEAD instance of the innermost layer and the associated data of a data cell, not by length (a test with equal lengths on c25519 at three hops); in every run the labels are checked against the forward frames and the number of payload labels against the number of messages minus those dropped; a run that disagrees is left out and counted (label_mismatch) |
-| External | the testbed runs on one machine and the series in one process over loopback, network delays are not modelled | absolute latency figures of the published series belong to loopback and do not carry over to a network; the profiles lan, wan30 and wan100 exist, their series is planned; the netem model: uniform i.i.d. delay and Bernoulli loss, the same on every link, without a rate, queues or competing traffic |
+| External | the testbed runs on one machine and the series in one process over loopback, network delays are modelled only by the netem profiles | absolute latency figures of the published series belong to loopback and do not carry over to a network; the series over the profiles lan, wan30 and wan100 is recorded at 8b7b963 (section "Network profiles"), the other published tables belong to loopback; the netem model: uniform i.i.d. delay and Bernoulli loss, the same on every link, without a rate, queues or competing traffic |
 | Internal | the environment of the netns holder: prio, MTU 1500, GSO off; host noise delays the timers of netem | lan inside the holder is the control of the pairs, net_netns tells the holder from the bare loopback; a probe before and after every run, net_mismatch, the load before and after, pairs close in time; the link to the series on the bare loopback is descriptive only |
 | Construct | conversation topology: the correlator knows which entry belongs to side A and which to B, and the tick period | this knowledge favours the observer; nothing is claimed of an observer without knowledge of the sides, and the numbers are not compared with the echo topology |
 | Construct | the leak control emulates a send-at-once schedule the system does not have | the control checks the instrument, not the system: it shows that an extra cell per message is visible through the real path |
