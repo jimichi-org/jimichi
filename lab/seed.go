@@ -34,6 +34,8 @@ const (
 	streamConvPhases
 	streamConvGaps
 	StreamConvLevels
+	// the order of the network profiles inside a block of cmd/lab
+	StreamNetOrder
 )
 
 // Derive mixes the parts into the seed with splitmix64, so neighbouring seeds,

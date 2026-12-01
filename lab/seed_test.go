@@ -45,6 +45,7 @@ func TestStreamsKeepTheirValues(t *testing.T) {
 		{"perf order", StreamPerfOrder, 23}, {"perf power", StreamPerfPower, 24},
 		{"conversation order", streamConvOrder, 25}, {"conversation phases", streamConvPhases, 26},
 		{"conversation gaps", streamConvGaps, 27}, {"conversation levels", StreamConvLevels, 28},
+		{"net order", StreamNetOrder, 29},
 	} {
 		if c.got != c.want {
 			t.Errorf("stream %s is %d, want %d", c.name, c.got, c.want)
