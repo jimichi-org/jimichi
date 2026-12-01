@@ -367,7 +367,7 @@ runs stands next to it.
   X = Δ(irq + softirq) with interrupt time accounting.
 - G = max(Q before, Q after) with `-load-guest-window both`, only Q before with `pre`.
 - The check of block 6: the windows before, after and of the run [p1, q0] are no lower than minus
-  their bound with an exact idle. The run window does not judge: its residual grows with the run's
+  their bound with an exact idle, with either window of G. The run window does not judge: its residual grows with the run's
   own traffic (load_guest_run_cores, a diagnostic). B, the guest's busy time over the run window
   without the own share taken out, is written for H_B.
 - guest_tail_cores: the largest median over the levels of (Q after - Q before) over the runs with
@@ -379,13 +379,13 @@ runs stands next to it.
 - The sampler `scripts/hostload.ps1` (Windows PowerShell 5.1, no administrator rights, no WMI)
   writes every P = 2 s cumulative counters in the hostload-v1 format: busy and total of the host
   (GetSystemTimes), the time of the VmmemWSL process (vm), of vmwp and vmcompute (vmaux), of other
-  vmmem processes (vmother) and its own (self), in 100 ns units, with the QPC monotonic clock;
-  every 5 samples the process that grew most (top).
+  vmmem processes (vmother) and its own (self), in 100 ns units, with the QPC monotonic clock. No
+  process name but those of the VM goes into the record.
 - Over interval i between samples h_i = (Δbusy - Δvm - Δself)/(hz·Δt_i) host cores; with
   `-load-host-subtract vm+aux` Δvmaux is taken out as well. vmother stays in H: other VMs of the
   host are foreign work.
 - The rule: H_peak = max h_i over the intervals that meet W_h. Diagnostics: the mean weighted by
-  the overlap, L the longest interval in W_h, the number of intervals, top, and
+  the overlap, L the longest interval in W_h, the number of intervals and
   H_B = (host busy over W_h) - B.
 - A valid interval: no counter went back, Δtotal/(hz·Δt·cpus) lies in [0.95, 1.05], the same
   VmmemWSL processes, at least one, stand at both ends. A step of the host's wall clock,
@@ -469,12 +469,14 @@ The values of K1-K4 and the distribution of H_peak from K1 are written here befo
   it.
 - outcome: PooledRankCorrelation of a measure (G with guest ok, H_peak with host ok or gap) and the
   outcome (the AUC; for main, rates and paced also the median latency) over the lines, the clean
-  rows, marked or not, together.
+  rows, marked or not, together. rows counts line rows, not runs: a main run enters once per bin.
 - Printing: a `load:` line before the table, flg, unc and the AUC median without the marked runs
   with its minimum and maximum in each line; for cover and conversation the median without the
   marked runs with its 95% interval and the corridor verdict; a `load outcome rho` line at the end.
 
-The README rule, computed by the code:
+The README rule. The code computes the first three rows; the last is applied at review from
+load_unchecked_runs, virtualized and clock_after of the summary and from the `.clock` file, whose
+verdict comes only after lab exits:
 
 | Level | Condition | Action |
 |---|---|---|
@@ -495,11 +497,16 @@ The README rule, computed by the code:
   `<SWEEP_OUT>/hostload-<stamp>.log`, waits SWEEP_SETTLE after the build, probes the clocks and
   passes `-host-load` and `-host-clock` to the sets with the mark; for the other sets the record is
   written without the flags.
-- `-ExecutionPolicy Bypass` holds for the sampler's process alone; the script only reads counters.
+- `-ExecutionPolicy Bypass` holds for the sampler's process alone. Add-Type compiles the sampler
+  once before the first sample, through csc.exe with its files in %TEMP%; after that the script
+  only reads counters and writes only its record.
+- The sampler stops on its stop file, when the shell of the sweep is gone (a sweep killed before
+  its trap) or after 24 h. Without the Windows pid of its shell sweep.sh stops with code 2.
 - `HOSTLOAD=off` turns the sampler off: such a series without H is not checked. There is no sampler
   from WSL or on Linux.
 - The cost: two quiet windows of 1 s per run, about 6.7% of a 30 s main run; `-load-warm`, 5 s
-  before the first run with a host record.
+  before the first run with a host record. Without a record there is no such pause, and
+  first_run_guest_cores shows the first run.
 
 ## Experiment blocks
 
