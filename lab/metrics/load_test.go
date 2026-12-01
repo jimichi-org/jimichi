@@ -32,15 +32,19 @@ func hostT2(t *testing.T, s []metrics.HostSample, from, to, gap float64) metrics
 // h = (Δbusy - Δvm - Δself)/(hz Δt) = (4-1)/2 = 1.5, (8-1)/2 = 3.5, then
 // (2-1)/2 = 0.5 four times; peak 3.5 is not over 4.0; the overlaps are 1.3,
 // 2, 2, 2, 2, 1.2, so the mean is (1.5*1.3 + 3.5*2 + 0.5*2*3 + 0.5*1.2)/10.5 =
-// 12.55/10.5 = 1.1952381; L = 2
+// 12.55/10.5 = 1.1952381; L = 2. The host busy over the window takes each
+// Δbusy 4, 8, 2, 2, 2, 2 by its share inside the window, 1.3/2 = 0.65, 1, 1,
+// 1, 1, 1.2/2 = 0.6: 2.6 + 8 + 2 + 2 + 2 + 1.2 = 17.8, over hz 1 and 10.5 s,
+// Busy = 17.8/10.5 = 1.6952381
 func TestHostForeignKnownAnswer(t *testing.T) {
 	from, to := metrics.ClockWindow(1.0, 11.0, -0.2, 0.3)
 	if !near(from, 0.7) || !near(to, 11.2) {
 		t.Fatalf("ClockWindow = [%v, %v], want [0.7, 11.2]", from, to)
 	}
 	got := hostT2(t, t2Samples(), from, to, 3)
-	if got.Status != "ok" || got.Intervals != 6 || !near(got.Peak, 3.5) || math.Abs(got.Mean-1.1952381) > 1e-7 || !near(got.MaxInterval, 2) {
-		t.Fatalf("HostForeign = %+v, want ok, 6 intervals, peak 3.5, mean 1.1952381, L 2", got)
+	if got.Status != "ok" || got.Intervals != 6 || !near(got.Peak, 3.5) || math.Abs(got.Mean-1.1952381) > 1e-7 || !near(got.MaxInterval, 2) ||
+		math.Abs(got.Busy-1.6952381) > 1e-7 {
+		t.Fatalf("HostForeign = %+v, want ok, 6 intervals, peak 3.5, mean 1.1952381, L 2, busy 1.6952381", got)
 	}
 	if flagged, by, checked := metrics.LoadVerdict(0, true, got.Peak, got.Status, 0.25, 4.0); flagged || len(by) != 0 || !checked {
 		t.Fatalf("LoadVerdict = %v %v %v, want not flagged and checked", flagged, by, checked)

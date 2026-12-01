@@ -33,7 +33,10 @@ func guestSnap(at, idle, parent float64) windowSnap {
 // 100)/2 µs = 0.08 + 0.0004 = 0.0804 over 1 s; of the run 0.0804/20 =
 // 0.00402. G = max(0.3, 0.05) = 0.3 > 0.25: ok and flagged by the guest; B =
 // (80 - 70)/20 = 0.5. With 71.2 s idle in the run: (80 - 71.2 - 9)/20 = -0.01
-// < -0.00402, inconsistent, not flagged
+// < -0.00402, inconsistent, not flagged. Under the window pre G is Q before
+// alone, 0.3, yet the window after still checks the accounting: with 4.1 s
+// idle after, (4 - 4.1 - 0.05)/1 = -0.15 < -0.0804, inconsistent; with 3.9 s,
+// ok
 func TestGuestReadingReuse(t *testing.T) {
 	rule := noiseRule{scope: []int{0, 1, 2, 3}}
 	judge := func(runIdle float64) *loadRun {
@@ -72,6 +75,17 @@ func TestGuestReadingReuse(t *testing.T) {
 	r.judgeGuest(rule, [2]windowSnap{guestSnap(0, 0, 0), guestSnap(1, 3.5, 0.2)}, [2]windowSnap{guestSnap(21, 73.5, 9.2), guestSnap(22, 77.4, 9.25)}, 0.25, "both", false)
 	if r.mark.LoadGuestStatus != "inexact" || r.gOK {
 		t.Errorf("inexact idle: %s", r.mark.LoadGuestStatus)
+	}
+	for _, c := range []struct {
+		idleAfter float64
+		want      string
+	}{{4.1, "inconsistent"}, {3.9, "ok"}} {
+		r = &loadRun{mark: emptyLoadMark()}
+		r.judgeGuest(rule, [2]windowSnap{guestSnap(0, 0, 0), guestSnap(1, 3.5, 0.2)},
+			[2]windowSnap{guestSnap(21, 73.5, 9.2), guestSnap(22, 73.5+c.idleAfter, 9.25)}, 0.25, "pre", true)
+		if r.mark.LoadGuestStatus != c.want || !is(r.mark.LoadGuest, 0.3) {
+			t.Errorf("pre, %.1f s idle after: status %s, G %s; want %s, 0.3", c.idleAfter, r.mark.LoadGuestStatus, dash(r.mark.LoadGuest), c.want)
+		}
 	}
 }
 
@@ -252,9 +266,9 @@ func TestConversationPrintsLoadMark(t *testing.T) {
 	}
 }
 
-// T14: a byte order mark, CRLF, hz 100 and qpf 1000, a key the parser does not
-// know, a top entry, an error of PowerShell between two samples and a half
-// written last line. Three samples and one bad line; 4 cpus at hz 100 fill
+// T14: a byte order mark, CRLF, hz 100 and qpf 1000, keys the parser does not
+// know, one of them naming a host process, an error of PowerShell between two
+// samples and a half written last line. Three samples and one bad line; 4 cpus at hz 100 fill
 // 800 a 2 s interval, and the interval over the bad line is 4 s, a gap at g
 // 3. A header of another version is an error
 func TestParseHostLoad(t *testing.T) {
@@ -268,8 +282,11 @@ func TestParseHostLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(l.samples) != 3 || l.bad != 1 || l.cpus != 4 || l.hz != 100 || l.period != 2 || len(l.tops) != 1 || l.tops[0].top != "Code:0.50" {
+	if len(l.samples) != 3 || l.bad != 1 || l.cpus != 4 || l.hz != 100 || l.period != 2 {
 		t.Fatalf("parsed %+v", l)
+	}
+	if kept := fmt.Sprintf("%+v", l); strings.Contains(kept, "Code") {
+		t.Fatalf("the parsed record keeps a process name: %s", kept)
 	}
 	ivs := l.intervals()
 	if len(ivs) != 2 || ivs[1].Dt != 4 || ivs[0].Dt != 2 {
@@ -368,11 +385,19 @@ func runWindows(c *loadCtx, n int) {
 // ahead of its monotonic clock: [85,115] on the wall is [80,110] on mono,
 // [120,150] is [115,145]. Between the close of run 2 and the opening of run 3
 // the wall moved 10 s and mono 5 s, |10 - 5| > 0.25: runs 3 and 4 are clock,
-// runs 1 and 2 keep the status of their record, ok
+// runs 1 and 2 keep the status of their record, ok. H_B of run 1: the 15
+// intervals of [10,40] each lie inside it with Δbusy 2, so the host is busy
+// 15*2/(1*30) = 1.0 cores; with the guest busy B = 0.25, H_B = 1.0 - 0.25 =
+// 0.75. Run 2 has no B, so no H_B
 func TestLoadWallStep(t *testing.T) {
 	c := labelledCtx(t, testHostLog(160), [2]float64{0, 0}, [2]float64{10, 10}, [2]float64{40, 40}, [2]float64{45, 45}, [2]float64{75, 75},
 		[2]float64{85, 80}, [2]float64{115, 110}, [2]float64{120, 115}, [2]float64{150, 145})
-	runWindows(c, 4)
+	c.label()
+	for range 4 {
+		c.after(c.before("none"))
+	}
+	c.runs[0].busy = 0.25
+	c.join()
 	var got []string
 	for _, r := range c.runs {
 		got = append(got, r.mark.LoadHostStatus)
@@ -381,8 +406,11 @@ func TestLoadWallStep(t *testing.T) {
 		t.Fatalf("statuses %v", got)
 	}
 	// h = (2 - 1)/2 = 0.5 in every interval
-	if m := c.runs[0].mark; !is(m.LoadHostPeak, 0.5) || m.LoadHostIntervals != 15 || m.LoadChecked {
+	if m := c.runs[0].mark; !is(m.LoadHostPeak, 0.5) || m.LoadHostIntervals != 15 || m.LoadChecked || !is(m.LoadHostB, 0.75) {
 		t.Fatalf("run 1: %s", encode(t, m))
+	}
+	if m := c.runs[1].mark; m.LoadHostB != nil {
+		t.Fatalf("run 2 without B: %s", encode(t, m))
 	}
 }
 
@@ -466,7 +494,7 @@ func TestLoadMarkKeys(t *testing.T) {
 		values[k.(string)] = v
 	}
 	want := "started_at ended_at load_guest_status load_guest_pre_cores load_guest_post_cores load_guest_cores load_guest_run_cores load_guest_busy_cores load_guest_bound_cores " +
-		"load_host_status load_host_peak_cores load_host_mean_cores load_host_b_cores load_host_max_interval_s load_host_intervals load_host_top load_flagged load_flagged_by load_checked"
+		"load_host_status load_host_peak_cores load_host_mean_cores load_host_b_cores load_host_max_interval_s load_host_intervals load_flagged load_flagged_by load_checked"
 	if !slices.Equal(keys, strings.Fields(want)) {
 		t.Fatalf("keys %v", keys)
 	}
@@ -477,7 +505,7 @@ func TestLoadMarkKeys(t *testing.T) {
 		}
 	}
 	empty, _ := json.Marshal(emptyLoadMark())
-	for _, part := range []string{`"load_guest_status":"unavailable"`, `"load_host_status":"absent"`, `"load_host_top":[]`, `"load_flagged_by":[]`} {
+	for _, part := range []string{`"load_guest_status":"unavailable"`, `"load_host_status":"absent"`, `"load_flagged_by":[]`} {
 		if !strings.Contains(string(empty), part) {
 			t.Errorf("an empty mark lacks %s: %s", part, empty)
 		}
@@ -494,7 +522,8 @@ func TestLoadMarkKeys(t *testing.T) {
 // of the record, h = (2e7 - 1e7)/(1e7 * 2) = 0.5 in every interval, and the
 // summary carries the load object with its four correlations. The stand-in
 // runs take no time, so the guest's quiet windows would read nothing: they are
-// off here
+// off here. A record that names a host process other than the VM's, in a key
+// or in its header, puts that name into no report and no output
 func TestLoadHostRecordThroughTheCommand(t *testing.T) {
 	s := &standIn{}
 	s.install(t)
@@ -504,9 +533,9 @@ func TestLoadHostRecordThroughTheCommand(t *testing.T) {
 	line := func(k int) string {
 		at := now.Add(time.Duration(2*k) * time.Second).UTC().Format(time.RFC3339Nano)
 		n := int64(k + 2)
-		return fmt.Sprintf("%s mono=%d busy=%d total=%d vm=%d vmaux=0 vmother=0 self=0 vmpids=1\n", at, n*20000000, n*20000000, n*80000000, n*10000000)
+		return fmt.Sprintf("%s mono=%d busy=%d total=%d vm=%d vmaux=0 vmother=0 self=0 vmpids=1 top=Telegram:3.10\n", at, n*20000000, n*20000000, n*80000000, n*10000000)
 	}
-	text := "# hostload-v1 os=windows cpus=4 hz=10000000 qpf=10000000 period=2 vmproc=VmmemWSL:1 tool=t\n" + line(-2) + line(-1) + line(0)
+	text := "# hostload-v1 os=windows cpus=4 hz=10000000 qpf=10000000 period=2 vmproc=VmmemWSL:1,Telegram:7 tool=t\n" + line(-2) + line(-1) + line(0)
 	if err := os.WriteFile(record, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -545,5 +574,21 @@ func TestLoadHostRecordThroughTheCommand(t *testing.T) {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}
+	}
+	reports, err := os.ReadDir(out)
+	if err != nil || len(reports) == 0 {
+		t.Fatalf("reports: %v", err)
+	}
+	for _, e := range reports {
+		b, err := os.ReadFile(filepath.Join(out, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "Telegram") {
+			t.Errorf("%s names a host process", e.Name())
+		}
+	}
+	if strings.Contains(stdout, "Telegram") || strings.Contains(stderr, "Telegram") {
+		t.Errorf("the output names a host process")
 	}
 }

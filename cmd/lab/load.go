@@ -21,8 +21,6 @@ const (
 	// jump, and L_max, the visibility delay of the host record allowed for
 	loadWallStep = 0.25
 	loadLateMax  = 2.0
-	// a top entry of the record covers the last five samples
-	loadTopSamples = 5
 )
 
 var loadSets = []string{"main", "rates", "paced", "cover", conversationTopology}
@@ -100,14 +98,13 @@ type loadMark struct {
 	LoadHostB           *float64 `json:"load_host_b_cores"`
 	LoadHostMaxInterval *float64 `json:"load_host_max_interval_s"`
 	LoadHostIntervals   int      `json:"load_host_intervals"`
-	LoadHostTop         []string `json:"load_host_top"`
 	LoadFlagged         bool     `json:"load_flagged"`
 	LoadFlaggedBy       []string `json:"load_flagged_by"`
 	LoadChecked         bool     `json:"load_checked"`
 }
 
 func emptyLoadMark() loadMark {
-	return loadMark{LoadGuestStatus: "unavailable", LoadHostStatus: "absent", LoadHostTop: []string{}, LoadFlaggedBy: []string{}}
+	return loadMark{LoadGuestStatus: "unavailable", LoadHostStatus: "absent", LoadFlaggedBy: []string{}}
 }
 
 // one run of a set: its window on the VM's wall clock and what the guest
@@ -262,15 +259,17 @@ func (c *loadCtx) after(r *loadRun) {
 	c.runs = append(c.runs, r)
 }
 
-// G from the quiet windows around the run, checked by NoiseVerdict with the
-// run's own window [p1, q0] as a check of the accounting
+// G from the quiet windows around the run, checked by NoiseVerdict over both
+// quiet windows, whichever G takes, with the run's own window [p1, q0] as a
+// check of the accounting
 func (r *loadRun) judgeGuest(rule noiseRule, pre, post [2]windowSnap, limit float64, window string, exact bool) {
 	m := &r.mark
 	before, after, during := rule.reading(pre[0], pre[1]), rule.reading(post[0], post[1]), rule.reading(pre[1], post[0])
 	m.LoadGuestPre, m.LoadGuestPost, m.LoadGuestRun = opt(before.Foreign), opt(after.Foreign), opt(during.Foreign)
-	judged := []metrics.NoiseReading{before, after}
+	quiet := []metrics.NoiseReading{before, after}
+	judged := quiet
 	if window == "pre" {
-		judged = judged[:1]
+		judged = quiet[:1]
 	}
 	g, bound := math.Inf(-1), math.Inf(-1)
 	for _, j := range judged {
@@ -292,7 +291,7 @@ func (r *loadRun) judgeGuest(rule noiseRule, pre, post [2]windowSnap, limit floa
 	case !exact:
 		m.LoadGuestStatus = "inexact"
 	default:
-		if checked, _ := metrics.NoiseVerdict(judged, during, limit, true); checked {
+		if checked, _ := metrics.NoiseVerdict(quiet, during, limit, true); checked {
 			m.LoadGuestStatus, r.gOK = "ok", true
 		} else {
 			m.LoadGuestStatus = "inconsistent"
@@ -347,11 +346,6 @@ func (c *loadCtx) join() {
 			hl := metrics.HostForeign(ivs, c.log.cpus, c.log.hz, from, to, c.f.gap.Seconds(), c.f.subtract == "vm+aux")
 			m.LoadHostPeak, m.LoadHostMean, m.LoadHostMaxInterval = opt(hl.Peak), opt(hl.Mean), opt(hl.MaxInterval)
 			m.LoadHostB, m.LoadHostIntervals = opt(hl.Busy-r.busy), hl.Intervals
-			for _, t := range c.log.tops {
-				if t.wall >= from && t.wall-loadTopSamples*c.log.period <= to {
-					m.LoadHostTop = append(m.LoadHostTop, t.top)
-				}
-			}
 			if c.fresh && !r.stepped {
 				m.LoadHostStatus, h = hl.Status, hl.Peak
 			}

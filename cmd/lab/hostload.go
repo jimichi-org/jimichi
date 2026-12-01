@@ -22,19 +22,14 @@ type hostLog struct {
 	hz, qpf, period float64
 	vmproc          string
 	samples         []metrics.HostSample
-	tops            []hostTop
 	bad             int
 	stopped         bool
 }
 
-type hostTop struct {
-	wall float64
-	top  string
-}
-
 var errNoHeader = errors.New("no " + hostLoadVersion + " header")
 
-// a byte order mark, CRLF and keys it does not know are taken; a last line
+// a byte order mark, CRLF and keys it does not know are taken, the latter
+// never kept, so no other name of the record reaches a report; a last line
 // without its newline may be half written and is left for the next read; a
 // line it cannot read is skipped and counted. Only the header is an error
 func parseHostLoad(r io.Reader) (hostLog, error) {
@@ -137,9 +132,6 @@ func (l *hostLog) sample(line string) bool {
 	s.Mono /= l.qpf
 	s.VMPids = pids
 	l.samples = append(l.samples, s)
-	if top := kv["top"]; top != "" {
-		l.tops = append(l.tops, hostTop{wall: s.Wall, top: top})
-	}
 	return true
 }
 
