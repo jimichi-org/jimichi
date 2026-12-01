@@ -189,18 +189,12 @@ func (c *loadCtx) start() error {
 			c.log = l
 			break
 		}
-		var final error
-		if !errors.Is(err, errNoHeader) && !errors.Is(err, io.ErrUnexpectedEOF) && !isNotExist(err) {
-			final = err
+		// the sampler may not have written its header yet
+		pending := errors.Is(err, errNoHeader) || errors.Is(err, fs.ErrNotExist)
+		if !pending || !time.Now().Before(deadline) {
+			return fmt.Errorf("-host-load %s: %v within %v", c.f.hostPath, err, loadHeaderWait)
 		}
-		if final == nil && time.Now().Before(deadline) {
-			c.wait(loadPoll)
-			continue
-		}
-		if final == nil {
-			final = err
-		}
-		return fmt.Errorf("-host-load %s: %v within %v", c.f.hostPath, final, loadHeaderWait)
+		c.wait(loadPoll)
 	}
 	if period := time.Duration(c.log.period * float64(time.Second)); c.f.gap <= period {
 		return fmt.Errorf("-load-gap %v must be above the period of the record, %v", c.f.gap, period)
@@ -312,7 +306,7 @@ func (c *loadCtx) finish() {
 	if c == nil {
 		return
 	}
-	end := c.label()
+	c.label()
 	if c.f.hostPath != "" {
 		target := math.Inf(-1)
 		if n := len(c.runs); n > 0 && c.clock {
@@ -328,8 +322,7 @@ func (c *loadCtx) finish() {
 			}
 			c.wait(loadPoll)
 		}
-		end = c.label()
-		c.printAge("end", end)
+		c.printAge("end", c.label())
 	}
 	c.join()
 }
@@ -536,5 +529,3 @@ func loadNoteSuffix(note string) string {
 	}
 	return "  load: " + note
 }
-
-func isNotExist(err error) bool { return errors.Is(err, fs.ErrNotExist) }
