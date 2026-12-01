@@ -30,6 +30,7 @@ type coverFlags struct {
 	suite          jcrypto.Suite
 	rev, out       string
 	net            netCtx
+	load           *loadCtx
 	// the place of the next run in the invocation
 	order *int
 	// the clock the step check reads; nil is the time since cover started
@@ -136,8 +137,10 @@ type coverRow struct {
 	Kernel     string `json:"kernel"`
 	netStatic
 	netRun
+	loadMark
 
 	scores []metrics.Score
+	lrun   *loadRun
 	// of the direction trained on every usable training run of the level
 	noDirection string
 	levelUnused []string
@@ -181,6 +184,10 @@ func cover(cfg coverFlags, stdout, stderr io.Writer) int {
 	if code := netPreflight([]lab.Profile{cfg.net.profile}, cfg.net.explicit, stderr); code != 0 {
 		return code
 	}
+	if err := cfg.load.start(); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
 	order := 0
 	cfg.order = &order
 
@@ -195,6 +202,10 @@ func cover(cfg coverFlags, stdout, stderr io.Writer) int {
 		}
 		rows = append(rows, level...)
 	}
+	cfg.load.finish()
+	for i := range rows {
+		rows[i].loadMark = rows[i].lrun.mark
+	}
 
 	if err := write(stdout, cfg.out, "cells-cover-"+stamp, rows); err != nil {
 		fmt.Fprintf(stderr, "report: %v\n", err)
@@ -202,6 +213,10 @@ func cover(cfg coverFlags, stdout, stderr io.Writer) int {
 	}
 	sum := summariseCover(rows, cfg.corridor, cfg.claims)
 	sum.netStatic = staticOf(cfg.net.profile, cfg.hops)
+	if setup := cfg.load.setup(); setup != nil {
+		setup.Outcome = coverOutcome(rows)
+		sum.Load = setup
+	}
 	printCoverSummary(stdout, sum)
 	if err := write(stdout, cfg.out, "summary-cover-"+stamp, sum); err != nil {
 		fmt.Fprintf(stderr, "summary: %v\n", err)
@@ -284,17 +299,20 @@ func coverRun(cfg coverFlags, v variant, role string, repeat int, seed int64, st
 		*cfg.order++
 	}
 	before := loadavg()
+	lr := cfg.load.before(v.label)
 	run, nr, err := cfg.net.run(c)
 	if err != nil {
 		fmt.Fprintf(stderr, "run failed: %v\n", err)
 		return labelledRun{}, 1
 	}
+	cfg.load.after(lr)
 	if nr.NetSetupFailed {
 		fmt.Fprintf(stderr, "%s %s %d: a flow could not be set up under %s, the run is counted as broken\n", v.label, role, repeat, cfg.net.profile.Name)
 		row := coverRow{Traffic: v.label, Seed: c.Seed, Suite: c.Suite.String(), Mode: modeName(c.Mode), Rate: c.Rate.String(),
 			CoverEvery: c.CoverEvery.String(), RelayPeriod: c.RelayPeriod.String(), Jitter: c.Jitter.String(), Send: c.SendEvery.String(),
 			Duration: c.Duration.String(), Flows: c.Flows, Hops: c.Hops, FlowClosed: []bool{}, FlowClosedAfter: []string{}}
 		coverStamp(&row, cfg, role, repeat, step, order, before, nr)
+		row.lrun = lr
 		return labelledRun{row: row}, 0
 	}
 	if run.Sent == 0 {
@@ -303,6 +321,7 @@ func coverRun(cfg coverFlags, v variant, role string, repeat int, seed int64, st
 	}
 	row := coverBase(run, v.label)
 	coverStamp(&row, cfg, role, repeat, step, order, before, nr)
+	row.lrun = lr
 	if nr.NetMismatch {
 		fmt.Fprintf(stderr, "%s %s %d: the profile %s did not act on the run (%s), it is left out\n", v.label, role, repeat, cfg.net.profile.Name, nr.NetMismatchReason)
 	}
@@ -657,6 +676,15 @@ type coverLevel struct {
 	CellBaseRate  *float64 `json:"cell_base_rate"`
 	CellPrecision *float64 `json:"cell_precision"`
 	Multiplier    *float64 `json:"bandwidth_multiplier_median"`
+
+	// over the clean claim runs; unflagged is the level without the flagged
+	// claim runs, its training runs kept
+	LoadFlaggedRuns     int         `json:"load_flagged_runs"`
+	LoadUncheckedRuns   int         `json:"load_unchecked_runs"`
+	LoadNativeRuns      int         `json:"load_native_runs"`
+	TrainingRunsFlagged int         `json:"training_runs_flagged"`
+	Unflagged           *coverLevel `json:"unflagged,omitempty"`
+	LoadNote            string      `json:"load_note"`
 }
 
 type coverSummary struct {
@@ -670,6 +698,7 @@ type coverSummary struct {
 	Levels    []coverLevel `json:"levels"`
 	Tests     []coverTest  `json:"tests"`
 	netStatic
+	Load *loadSetup `json:"load"`
 }
 
 // the bounds of the s- and (1 - s)-quantiles of the per-run AUC at the level
@@ -683,9 +712,85 @@ func corridor(auc []float64, s float64, claims int) (low, high float64, verdict 
 
 func defined(p *float64) bool { return p != nil }
 
+// every level twice: over all rows, and with the flagged claim runs left out;
+// the tests and Holm stay those of all rows
+func summariseCover(rows []coverRow, s float64, claims int) coverSummary {
+	sum := summariseCoverRows(rows, s, claims)
+	var kept []coverRow
+	for _, r := range rows {
+		if r.Role == "training" || !r.LoadFlagged {
+			kept = append(kept, r)
+		}
+	}
+	unflagged := summariseCoverRows(kept, s, claims)
+	for i := range sum.Levels {
+		l := &sum.Levels[i]
+		for _, r := range rows {
+			switch {
+			case r.Traffic != l.Traffic:
+			case r.Role == "training":
+				if r.LoadFlagged {
+					l.TrainingRunsFlagged++
+				}
+			case r.clean():
+				if r.LoadFlagged {
+					l.LoadFlaggedRuns++
+				}
+				if !r.LoadChecked {
+					l.LoadUncheckedRuns++
+				}
+				if r.LoadHostStatus == "native" {
+					l.LoadNativeRuns++
+				}
+			}
+		}
+		for _, u := range unflagged.Levels {
+			if u.Traffic == l.Traffic {
+				l.Unflagged = &u
+			}
+		}
+		u := coverLevel{}
+		if l.Unflagged != nil {
+			u = *l.Unflagged
+		}
+		l.LoadNote = metrics.LoadNote(l.LoadFlaggedRuns, l.CleanRuns, u.CleanRuns, deref(l.Corridor), deref(u.Corridor))
+	}
+	return sum
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+// G and H_peak against the AUC of the clean claim runs, pooled over levels
+func coverOutcome(rows []coverRow) []loadOutcome {
+	var order []string
+	byLevel := map[string]*loadPairs{}
+	for _, r := range rows {
+		if r.Role != "claim" || !r.clean() || r.AUC == nil {
+			continue
+		}
+		p, ok := byLevel[r.Traffic]
+		if !ok {
+			p = &loadPairs{}
+			byLevel[r.Traffic] = p
+			order = append(order, r.Traffic)
+		}
+		p.add(r.loadMark, *r.AUC)
+	}
+	var lines []loadPairs
+	for _, t := range order {
+		lines = append(lines, *byLevel[t])
+	}
+	return loadOutcomes("lda_auc", lines)
+}
+
 // only the constant-rate level claims equivalence: the block asks whether a
 // constant rate hides the moment of sending, so an invocation makes one claim
-func summariseCover(rows []coverRow, s float64, claims int) coverSummary {
+func summariseCoverRows(rows []coverRow, s float64, claims int) coverSummary {
 	sum := coverSummary{Set: "cover", CorridorS: s, Claims: claims, Levels: []coverLevel{}, Tests: []coverTest{}}
 	if len(rows) > 0 {
 		sum.Suite, sum.Hops, sum.Flows, sum.ClockStep = rows[0].Suite, rows[0].Hops, rows[0].Flows, rows[0].ClockStep
@@ -916,6 +1021,7 @@ func printCoverRow(w io.Writer, r coverRow) {
 
 func printCoverSummary(w io.Writer, sum coverSummary) {
 	fmt.Fprintf(w, "\nsuite %s, clock step %s, corridor s %v, claims %d\n", sum.Suite, sum.ClockStep, sum.CorridorS, sum.Claims)
+	printLoadHeader(w, sum.Load)
 	fmt.Fprintf(w, "%-5s %-9s %4s %5s %4s %4s %26s %26s %6s %6s %6s %6s %s\n",
 		"", "traffic", "runs", "clean", "lab", "deg", "lda auc median [95% ci]", "corridor", "ks", "ks0", "tv", "tv0", "unused")
 	for _, l := range sum.Levels {
@@ -937,14 +1043,33 @@ func printCoverSummary(w io.Writer, sum coverSummary) {
 		if l.KSRuns == 1 {
 			note += "  ks and tv of one run: its values, not medians"
 		}
-		fmt.Fprintf(w, "level %-9s %4d %5d %4d %4d %8s [%6s, %6s] [%6s, %6s] %s %6s %6s %6s %6s %s%s\n",
+		u := coverLevel{}
+		if l.Unflagged != nil {
+			u = *l.Unflagged
+		}
+		fmt.Fprintf(w, "level %-9s %4d %5d %4d %4d %8s [%6s, %6s] [%6s, %6s] %s %6s %6s %6s %6s %s%s%s\n",
 			l.Traffic, l.Runs, l.CleanRuns, l.LabelMismatchRuns, l.DegenerateRuns,
 			dash(l.AUC.Median), dash(l.AUC.Low), dash(l.AUC.High), dash(l.CorridorLow), dash(l.CorridorHigh), verdict,
-			dash(l.KS.Median), dash(l.KSNull.Median), dash(l.TV.Median), dash(l.TVNull.Median), unused, note)
+			dash(l.KS.Median), dash(l.KSNull.Median), dash(l.TV.Median), dash(l.TVNull.Median), unused, note,
+			loadTail(l.LoadFlaggedRuns, l.LoadUncheckedRuns, u.AUC, verdictOr(u.Corridor), l.LoadNote))
 	}
 	for _, t := range sum.Tests {
 		fmt.Fprintf(w, "test %-5s %-40s pairs %3d dropped %3d W %8s p %8s effect %6s holm %8s\n",
 			t.Family, t.Name, t.Pairs, t.DroppedPairs, dash(t.Statistic), dash(t.P), dash(t.Effect), dash(t.Holm))
 	}
 	fmt.Fprintln(w, "lab: runs whose labels disagree with the frames or the messages; they, broken and limited runs stay out of every value")
+	printLoadFooter(w, sum.Load)
+}
+
+func verdictOr(p *string) string {
+	if p == nil {
+		return "-"
+	}
+	return *p
+}
+
+// the end of a level or line of cover and conversation: the median and its
+// 95% interval without the flagged runs, then their verdict
+func loadTail(flagged, unchecked int, auc interval, verdict, note string) string {
+	return fmt.Sprintf(" flg %d unc %d unflagged %s [%s, %s] %s%s", flagged, unchecked, dash(auc.Median), dash(auc.Low), dash(auc.High), verdict, loadNoteSuffix(note))
 }

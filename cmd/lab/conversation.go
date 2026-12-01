@@ -51,6 +51,7 @@ type conversationFlags struct {
 	seed                         int64
 	suite                        jcrypto.Suite
 	rev, out                     string
+	load                         *loadCtx
 }
 
 type conversationLevel struct {
@@ -337,7 +338,9 @@ type conversationRow struct {
 	MailboxRecordsLeft  int      `json:"mailbox_records_left"`
 	KeysLocked          bool     `json:"keys_locked"`
 	FetchLocked         bool     `json:"fetch_locked"`
+	loadMark
 
+	lrun *loadRun
 	// read in ms by the summary
 	deliveryAB50, deliveryBA50, tickLagA, tickLagB *float64
 	scores                                         []metrics.Score
@@ -643,8 +646,15 @@ type conversationLine struct {
 	CorridorHigh  *float64 `json:"auc_corridor_high"`
 	Verdict       *string  `json:"verdict"`
 	VerdictReason string   `json:"verdict_reason,omitempty"`
-	aucs          []float64
-	byRepeat      map[int]conversationRow
+
+	// over the clean runs; unflagged is the line without the flagged runs
+	LoadFlaggedRuns   int               `json:"load_flagged_runs"`
+	LoadUncheckedRuns int               `json:"load_unchecked_runs"`
+	LoadNativeRuns    int               `json:"load_native_runs"`
+	Unflagged         *conversationLine `json:"unflagged,omitempty"`
+	LoadNote          string            `json:"load_note"`
+	aucs              []float64
+	byRepeat          map[int]conversationRow
 }
 
 type conversationSummary struct {
@@ -657,6 +667,7 @@ type conversationSummary struct {
 	Claims        int                `json:"claims"`
 	Lines         []conversationLine `json:"lines"`
 	Tests         []coverTest        `json:"tests"`
+	Load          *loadSetup         `json:"load"`
 }
 
 func medianOf(rows []conversationRow, of func(conversationRow) *float64) *float64 {
@@ -800,7 +811,74 @@ func judge(claim *conversationLine, control *conversationLine, s float64) {
 	}
 }
 
+// every line twice: over all rows, and with the flagged runs of the claim and
+// of its control left out, judged the same way
 func summariseConversation(rows []conversationRow, s float64, claims int, base float64) conversationSummary {
+	sum := summariseConversationRows(rows, s, claims, base)
+	var kept []conversationRow
+	for _, r := range rows {
+		if !r.LoadFlagged {
+			kept = append(kept, r)
+		}
+	}
+	unflagged := summariseConversationRows(kept, s, claims, base)
+	for i := range sum.Lines {
+		l := &sum.Lines[i]
+		for _, r := range rows {
+			if r.Traffic != l.Traffic || r.Bin != l.Bin || !r.clean() {
+				continue
+			}
+			if r.LoadFlagged {
+				l.LoadFlaggedRuns++
+			}
+			if !r.LoadChecked {
+				l.LoadUncheckedRuns++
+			}
+			if r.LoadHostStatus == "native" {
+				l.LoadNativeRuns++
+			}
+		}
+		u := conversationLine{Topology: l.Topology, Traffic: l.Traffic, Role: l.Role, Bin: l.Bin, Claims: l.Claims, BaseRate: base}
+		if l.Role == roleClaim {
+			u.VerdictReason = "few_runs"
+		}
+		for _, v := range unflagged.Lines {
+			if v.Traffic == l.Traffic && v.Bin == l.Bin {
+				u = v
+			}
+		}
+		l.Unflagged = &u
+		l.LoadNote = metrics.LoadNote(l.LoadFlaggedRuns, l.CleanRuns, u.CleanRuns, deref(l.Verdict), deref(u.Verdict))
+	}
+	return sum
+}
+
+// G and H_peak against the AUC of the clean rows, pooled over the lines
+func conversationOutcome(rows []conversationRow) []loadOutcome {
+	type key struct{ traffic, bin string }
+	var order []key
+	byLine := map[key]*loadPairs{}
+	for _, r := range rows {
+		if !r.clean() || r.AUC == nil {
+			continue
+		}
+		k := key{r.Traffic, r.Bin}
+		p, ok := byLine[k]
+		if !ok {
+			p = &loadPairs{}
+			byLine[k] = p
+			order = append(order, k)
+		}
+		p.add(r.loadMark, *r.AUC)
+	}
+	var lines []loadPairs
+	for _, k := range order {
+		lines = append(lines, *byLine[k])
+	}
+	return loadOutcomes("auc", lines)
+}
+
+func summariseConversationRows(rows []conversationRow, s float64, claims int, base float64) conversationSummary {
 	sum := conversationSummary{Set: conversationTopology, Topology: conversationTopology, CorridorS: s, Claims: claims,
 		Lines: []conversationLine{}, Tests: []coverTest{}}
 	if len(rows) == 0 {
@@ -891,27 +969,37 @@ func printConversationRow(w io.Writer, r conversationRow) {
 		r.FramesA, r.FramesB, r.UndeliveredAB+r.UndeliveredBA, note)
 }
 
+func conversationVerdict(l conversationLine) string {
+	if l.Role != roleControl {
+		return l.VerdictReason
+	}
+	if l.Detects == nil {
+		return "detects -"
+	}
+	return fmt.Sprintf("detects %v", *l.Detects)
+}
+
 func printConversationSummary(w io.Writer, sum conversationSummary) {
 	fmt.Fprintf(w, "\nsuite %s, %d conversations over %d hops, corridor s %v, claims %d\n", sum.Suite, sum.Conversations, sum.Hops, sum.CorridorS, sum.Claims)
+	printLoadHeader(w, sum.Load)
 	fmt.Fprintf(w, "%-22s %6s %4s %4s %4s %4s %4s %5s %26s %26s %s\n",
 		"traffic", "bin", "runs", "brk", "lim", "unr", "deg", "clean", "auc median [95% ci]", "corridor", "verdict")
 	for _, l := range sum.Lines {
-		verdict := l.VerdictReason
-		if l.Role == roleControl {
-			verdict = "detects -"
-			if l.Detects != nil {
-				verdict = fmt.Sprintf("detects %v", *l.Detects)
-			}
+		u := conversationLine{}
+		if l.Unflagged != nil {
+			u = *l.Unflagged
 		}
-		fmt.Fprintf(w, "%-22s %6s %4d %4d %4d %4d %4d %5d %8s [%6s, %6s] [%6s, %6s] %s\n",
+		fmt.Fprintf(w, "%-22s %6s %4d %4d %4d %4d %4d %5d %8s [%6s, %6s] [%6s, %6s] %s%s\n",
 			l.Traffic, l.Bin, l.Runs, l.BrokenRuns, l.LimitedRuns, l.UnreadyRuns, l.DegenerateRuns, l.CleanRuns,
-			dash(l.AUC.Median), dash(l.AUC.Low), dash(l.AUC.High), dash(l.CorridorLow), dash(l.CorridorHigh), verdict)
+			dash(l.AUC.Median), dash(l.AUC.Low), dash(l.AUC.High), dash(l.CorridorLow), dash(l.CorridorHigh), conversationVerdict(l),
+			loadTail(l.LoadFlaggedRuns, l.LoadUncheckedRuns, u.AUC, conversationVerdict(u), l.LoadNote))
 	}
 	for _, t := range sum.Tests {
 		fmt.Fprintf(w, "test %-50s pairs %3d dropped %3d W %8s p %8s effect %6s holm %8s\n",
 			t.Name, t.Pairs, t.DroppedPairs, dash(t.Statistic), dash(t.P), dash(t.Effect), dash(t.Holm))
 	}
 	fmt.Fprintln(w, "brk, lim, unr, deg: broken, limited, unready and degenerate runs; only the clean runs enter a value")
+	printLoadFooter(w, sum.Load)
 }
 
 // every repeat runs the six levels in an order of its own, all on the seed of
@@ -925,6 +1013,10 @@ func runConversation(f conversationFlags, stdout, stderr io.Writer) int {
 	if code := conversationPreflight(f.flows, f.hops, stderr); code != 0 {
 		return code
 	}
+	if err := f.load.start(); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
 	stamp := time.Now().UTC().Format("20060102-150405")
 	var rows []conversationRow
 	details := []conversationDetail{}
@@ -935,16 +1027,18 @@ func runConversation(f conversationFlags, stdout, stderr io.Writer) int {
 			level, cfg := p.levels[i], p.cfgs[i]
 			cfg.Seed = lab.Derive(f.seed, uint64(r))
 			before := loadavg()
+			lr := f.load.before(level.traffic)
 			run, err := lab.Execute(cfg)
 			if err != nil {
 				fmt.Fprintf(stderr, "%s: run failed: %v\n", level.traffic, err)
 				return 1
 			}
+			f.load.after(lr)
 			after := loadavg()
 			for _, bin := range p.bins {
 				row, d := analyseConversation(run, level, bin)
 				row.Repeat, row.Position, row.BaseSeed, row.Claims, row.Rev = r, position, f.seed, f.claims, f.rev
-				row.LoadBefore, row.LoadAfter = before, after
+				row.LoadBefore, row.LoadAfter, row.lrun = before, after, lr
 				rows = append(rows, row)
 				if r == 0 {
 					details = append(details, d)
@@ -952,6 +1046,10 @@ func runConversation(f conversationFlags, stdout, stderr io.Writer) int {
 				printConversationRow(stdout, row)
 			}
 		}
+	}
+	f.load.finish()
+	for i := range rows {
+		rows[i].loadMark = rows[i].lrun.mark
 	}
 	if err := write(stdout, f.out, "detail-conversation-"+stamp, details); err != nil {
 		fmt.Fprintf(stderr, "detail: %v\n", err)
@@ -962,6 +1060,10 @@ func runConversation(f conversationFlags, stdout, stderr io.Writer) int {
 		return 1
 	}
 	sum := summariseConversation(rows, f.corridor, f.claims, f.base)
+	if setup := f.load.setup(); setup != nil {
+		setup.Outcome = conversationOutcome(rows)
+		sum.Load = setup
+	}
 	printConversationSummary(stdout, sum)
 	if err := write(stdout, f.out, "summary-conversation-"+stamp, sum); err != nil {
 		fmt.Fprintf(stderr, "summary: %v\n", err)

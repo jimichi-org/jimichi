@@ -111,7 +111,9 @@ type result struct {
 	AUCZeroOffset *float64 `json:"auc_zero_offset"`
 	netStatic
 	netRun
+	loadMark
 	scores []metrics.Score
+	lrun   *loadRun
 }
 
 const echoTopology = "echo"
@@ -233,6 +235,15 @@ func command(args []string, stdout, stderr io.Writer) int {
 	benchIn := fs.String("bench-in", "", "bench set: directory of call-<k>.txt files, one go test call each")
 	benchGrace := fs.Duration("bench-grace", 22*time.Minute, "bench set: time a node holds two onion keys per rotation")
 	benchRotate := fs.Duration("bench-rotate", time.Hour, "bench set: onion key rotation period")
+	hostLoad := fs.String("host-load", "", "main, rates, paced, cover and conversation sets: the hostload-v1 record of scripts/hostload.ps1, read after the last run")
+	hostClock := fs.String("host-clock", "", "with -host-load: lo,hi, the bounds in seconds of the VM clock minus the host clock, from the probe of scripts/sweep.sh")
+	loadMaxGuest := fs.Float64("load-max-guest", 0.25, "foreign cores in the guest's quiet windows that flag a run")
+	loadMaxHost := fs.Float64("load-max-host", 4.0, "foreign cores of the host in any interval of the record over the run that flag it")
+	loadGap := fs.Duration("load-gap", 3*time.Second, "an interval of the host record longer than this flags the run, above the record's period")
+	loadQuiet := fs.Duration("load-quiet", time.Second, "each of the two quiet windows around a run where foreign work in the guest is measured; 0 leaves the guest unmeasured")
+	loadWarm := fs.Duration("load-warm", 5*time.Second, "with -host-load: a pause before the first run, measured by nothing")
+	loadWindow := fs.String("load-guest-window", "both", "both: the guest measure is the larger of the windows before and after a run, pre: the window before it")
+	loadSubtract := fs.String("load-host-subtract", "vm", "vm: the host measure leaves out the VM process, vm+aux: its worker and compute service as well")
 	netList := fs.String("net", "lan", "network profiles, a comma list of lan, wan30 and wan100 run in turn within each repeat; main, rates and paced take several, cover and perf one; profiles other than lan act only inside scripts/netem.sh lab-up")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -272,6 +283,17 @@ func command(args []string, stdout, stderr io.Writer) int {
 	if explicit["net"] && !slices.Contains(netSets, *set) {
 		fmt.Fprintln(stderr, "-net requires -set main, rates, paced, cover or perf")
 		return 2
+	}
+	lf := loadFlags{hostPath: *hostLoad, clock: *hostClock, maxGuest: *loadMaxGuest, maxHost: *loadMaxHost, gap: *loadGap,
+		quiet: *loadQuiet, warm: *loadWarm, window: *loadWindow, subtract: *loadSubtract}
+	lo, hi, clock, err := lf.check(*set, explicit)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	var ld *loadCtx
+	if slices.Contains(loadSets, *set) {
+		ld = newLoadCtx(lf, lo, hi, clock, stdout)
 	}
 	profiles, err := lab.ParseProfiles(*netList)
 	if err != nil {
@@ -369,7 +391,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return cover(coverFlags{
 			flows: *flows, hops: *hops, duration: *duration, send: *send,
 			train: *train, repeats: *repeats, corridor: *corridorS, claims: *claims,
-			seed: *seed, suite: chosen, rev: *rev, out: *out, net: nc,
+			seed: *seed, suite: chosen, rev: *rev, out: *out, net: nc, load: ld,
 		}, stdout, stderr)
 	}
 	// outside it PrecisionAtBaseRate is NaN, and the field would be null
@@ -383,7 +405,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return runConversation(conversationFlags{
 			explicit: explicit, flows: *flows, hops: *hops, repeats: *repeats, claims: *claims,
 			duration: *duration, send: *send, peerRate: *peerRate, bins: *binList,
-			corridor: *corridorS, base: *base, seed: *seed, suite: chosen, rev: *rev, out: *out,
+			corridor: *corridorS, base: *base, seed: *seed, suite: chosen, rev: *rev, out: *out, load: ld,
 		}, stdout, stderr)
 	}
 	bins, err := parseBins(*binList)
@@ -394,6 +416,10 @@ func command(args []string, stdout, stderr io.Writer) int {
 
 	if code := netPreflight(profiles, nc.explicit, stderr); code != 0 {
 		return code
+	}
+	if err := ld.start(); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
 	}
 
 	stamp := time.Now().UTC().Format("20060102-150405")
@@ -418,11 +444,13 @@ func command(args []string, stdout, stderr io.Writer) int {
 				cfg.Suite = chosen
 
 				before := loadavg()
+				lr := ld.before(v.label)
 				run, nr, err := p.run(cfg)
 				if err != nil {
 					fmt.Fprintf(stderr, "run failed: %v\n", err)
 					return 1
 				}
+				ld.after(lr)
 				after := loadavg()
 				static := staticOf(p.profile, cfg.Hops)
 				if nr.NetSetupFailed {
@@ -432,7 +460,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 						res.Repeat, res.BaseSeed, res.Rev = r, *seed, *rev
 						res.GOOS, res.NumCPU, res.GOMAXPROCS = runtime.GOOS, runtime.NumCPU(), runtime.GOMAXPROCS(0)
 						res.LoadBefore, res.LoadAfter, res.Kernel, res.OrderIndex = before, after, kernel, order
-						res.netStatic, res.netRun = static, nr
+						res.netStatic, res.netRun, res.lrun = static, nr, lr
 						results = append(results, res)
 						fmt.Fprintf(stdout, "%-11s %6s  flow setup failed%s\n", res.Traffic, res.Bin, netNote(nc.explicit, p.profile.Name))
 					}
@@ -461,7 +489,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 					res.Repeat, res.BaseSeed, res.Rev = r, *seed, *rev
 					res.GOOS, res.NumCPU, res.GOMAXPROCS = runtime.GOOS, runtime.NumCPU(), runtime.GOMAXPROCS(0)
 					res.LoadBefore, res.LoadAfter, res.Kernel, res.OrderIndex = before, after, kernel, order
-					res.netStatic, res.netRun = static, nr
+					res.netStatic, res.netRun, res.lrun = static, nr, lr
 					d.netStatic, d.netRun = static, nr
 					results = append(results, res)
 					if r == 0 {
@@ -477,6 +505,10 @@ func command(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	ld.finish()
+	for i := range results {
+		results[i].loadMark = results[i].lrun.mark
+	}
 	if err := write(stdout, *out, "detail-"+*set+"-"+stamp, details); err != nil {
 		fmt.Fprintf(stderr, "detail: %v\n", err)
 		return 1
@@ -486,6 +518,12 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	sum := summarise(results, *base)
+	if setup := ld.setup(); setup != nil {
+		setup.Outcome = mainOutcome(results)
+		for i := range sum {
+			sum[i].Load = setup
+		}
+	}
 	printSummary(stdout, sum, nc.explicit)
 	if err := write(stdout, *out, "summary-"+*set+"-"+stamp, sum); err != nil {
 		fmt.Fprintf(stderr, "summary: %v\n", err)
@@ -552,6 +590,14 @@ type summary struct {
 	PrecisionAtF    *float64     `json:"precision_at_1_over_f"`
 	BaseRate        float64      `json:"base_rate"`
 	PrecisionAtBase *float64     `json:"precision_at_base_rate"`
+
+	// over the clean runs; unflagged is the line without the flagged runs
+	Load              *loadSetup `json:"load"`
+	LoadFlaggedRuns   int        `json:"load_flagged_runs"`
+	LoadUncheckedRuns int        `json:"load_unchecked_runs"`
+	LoadNativeRuns    int        `json:"load_native_runs"`
+	Unflagged         *summary   `json:"unflagged,omitempty"`
+	LoadNote          string     `json:"load_note"`
 }
 
 type anonymityOut struct {
@@ -574,12 +620,90 @@ func limited(r result) bool {
 	return r.RelayTimedOut > 0 || r.RelayExpired > 0 || r.RelayRefused > 0
 }
 
+type summaryKey struct{ netns, profile, traffic, bin string }
+
+func keyOf(r result) summaryKey { return summaryKey{r.NetNetns, r.NetProfile, r.Traffic, r.Bin} }
+
+func clean(r result) bool { return !broken(r) && !limited(r) && !r.NetMismatch }
+
+// every line twice: over all rows, and over the rows without a load flag
 func summarise(rows []result, base float64) []summary {
-	type key struct{ netns, profile, traffic, bin string }
+	out := summariseLines(rows, base)
+	var kept []result
+	for _, r := range rows {
+		if !r.LoadFlagged {
+			kept = append(kept, r)
+		}
+	}
+	unflagged := map[summaryKey]summary{}
+	for _, s := range summariseLines(kept, base) {
+		unflagged[summaryKey{s.NetNetns, s.NetProfile, s.Traffic, s.Bin}] = s
+	}
+	for i := range out {
+		s := &out[i]
+		k := summaryKey{s.NetNetns, s.NetProfile, s.Traffic, s.Bin}
+		for _, r := range rows {
+			if keyOf(r) != k || !clean(r) {
+				continue
+			}
+			if r.LoadFlagged {
+				s.LoadFlaggedRuns++
+			}
+			if !r.LoadChecked {
+				s.LoadUncheckedRuns++
+			}
+			if r.LoadHostStatus == "native" {
+				s.LoadNativeRuns++
+			}
+		}
+		u, ok := unflagged[k]
+		if !ok {
+			u = summary{Topology: s.Topology, Suite: s.Suite, NetNetns: s.NetNetns, NetProfile: s.NetProfile, NetDelay: s.NetDelay,
+				NetJitter: s.NetJitter, NetLoss: s.NetLoss, Traffic: s.Traffic, Bin: s.Bin, BaseRate: base}
+		}
+		s.Unflagged = &u
+		s.LoadNote = metrics.LoadNote(s.LoadFlaggedRuns, s.CleanRuns, u.CleanRuns, "", "")
+	}
+	return out
+}
+
+// G and H_peak against the AUC and the median latency of the clean rows,
+// pooled over the lines
+func mainOutcome(rows []result) []loadOutcome {
+	var order []summaryKey
+	byLine := map[summaryKey]*[2]loadPairs{}
+	for _, r := range rows {
+		if !clean(r) {
+			continue
+		}
+		k := keyOf(r)
+		p, ok := byLine[k]
+		if !ok {
+			p = &[2]loadPairs{}
+			byLine[k] = p
+			order = append(order, k)
+		}
+		p[0].add(r.loadMark, r.AUC)
+		p50 := math.NaN()
+		if d, err := time.ParseDuration(r.P50); err == nil {
+			p50 = float64(d) / float64(time.Millisecond)
+		}
+		p[1].add(r.loadMark, p50)
+	}
+	var auc, p50 []loadPairs
+	for _, k := range order {
+		auc, p50 = append(auc, byLine[k][0]), append(p50, byLine[k][1])
+	}
+	a, l := loadOutcomes("auc", auc), loadOutcomes("latency_p50", p50)
+	return []loadOutcome{a[0], l[0], a[1], l[1]}
+}
+
+func summariseLines(rows []result, base float64) []summary {
+	type key = summaryKey
 	order := []key{}
 	groups := map[key][]result{}
 	for _, r := range rows {
-		k := key{r.NetNetns, r.NetProfile, r.Traffic, r.Bin}
+		k := keyOf(r)
 		if _, seen := groups[k]; !seen {
 			order = append(order, k)
 		}
@@ -693,11 +817,16 @@ func opt(v float64) *float64 {
 }
 
 func printSummary(w io.Writer, sum []summary, explicit bool) {
+	var load *loadSetup
 	if len(sum) > 0 {
 		fmt.Fprintf(w, "\nsuite %s", sum[0].Suite)
+		load = sum[0].Load
+		if load != nil {
+			fmt.Fprintf(w, "\n%s", loadLine(load))
+		}
 	}
-	fmt.Fprintf(w, "\n%-11s %6s %4s %4s %4s %5s %20s %6s %8s %8s %10s %4s\n",
-		"traffic", "bin", "runs", "brk", "lim", "clean", "auc median [min,max]", "top1", "mult", "relay-x", "p50 ms", "deg")
+	fmt.Fprintf(w, "\n%-11s %6s %4s %4s %4s %5s %20s %6s %8s %8s %10s %4s %4s %4s %s\n",
+		"traffic", "bin", "runs", "brk", "lim", "clean", "auc median [min,max]", "top1", "mult", "relay-x", "p50 ms", "deg", "flg", "unc", "auc unflagged [min,max]")
 	for _, s := range sum {
 		if s.CleanRuns == 0 {
 			fmt.Fprintf(w, "%-11s %6s %4d %4d %4d %5d  no clean run, nothing to summarise%s\n", s.Traffic, s.Bin, s.Runs, s.BrokenRuns, s.LimitedRuns, s.CleanRuns, netSummaryNote(explicit, s))
@@ -711,15 +840,24 @@ func printSummary(w io.Writer, sum []summary, explicit bool) {
 		if s.CleanRuns == 1 {
 			note = "  one clean run: its values, not a median"
 		}
-		note += netSummaryNote(explicit, s)
-		fmt.Fprintf(w, "%-11s %6s %4d %4d %4d %5d %6.3f [%.3f, %.3f] %6.3f %8.2f %8.2f %10s %4d%s\n",
-			s.Traffic, s.Bin, s.Runs, s.BrokenRuns, s.LimitedRuns, s.CleanRuns, *s.AUC, *s.AUCMin, *s.AUCMax, *s.TopOne, *s.Multiplier, *s.RelayMult, p50, *s.DegenerateRuns, note)
+		note += netSummaryNote(explicit, s) + loadNoteSuffix(s.LoadNote)
+		fmt.Fprintf(w, "%-11s %6s %4d %4d %4d %5d %6.3f [%.3f, %.3f] %6.3f %8.2f %8.2f %10s %4d %4d %4d %s%s\n",
+			s.Traffic, s.Bin, s.Runs, s.BrokenRuns, s.LimitedRuns, s.CleanRuns, *s.AUC, *s.AUCMin, *s.AUCMax, *s.TopOne, *s.Multiplier, *s.RelayMult, p50, *s.DegenerateRuns,
+			s.LoadFlaggedRuns, s.LoadUncheckedRuns, unflaggedAUC(s.Unflagged), note)
 	}
 	fmt.Fprintln(w, "brk: runs where a circuit closed; lim: runs where a relay deadline, lifetime or admission limit acted")
 	fmt.Fprintln(w, "both are left out of the medians, ranges and deg, which rest on the clean runs")
 	if explicit {
 		fmt.Fprintln(w, "off: runs the profile did not act on, set up: runs whose flows the profile kept from being set up, counted in brk; both are left out as well")
 	}
+	printLoadFooter(w, load)
+}
+
+func unflaggedAUC(u *summary) string {
+	if u == nil || u.CleanRuns == 0 || u.AUC == nil {
+		return "     -  every clean run flagged"
+	}
+	return fmt.Sprintf("%6.3f [%.3f, %.3f]", *u.AUC, *u.AUCMin, *u.AUCMax)
 }
 
 // the report keeps latency to the microsecond, and the median of an even
