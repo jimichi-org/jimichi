@@ -391,7 +391,7 @@ runs stands next to it.
   VmmemWSL processes, at least one, stand at both ends. A step of the host's wall clock,
   |Δwall - Δmonotonic| > 0.25 s, gives clock.
 - The guarantee of H: a load of c cores for d seconds inside the window is marked when
-  c·min(d, 2L)/(2L) > T_host + 0.3 (0.3 cores the counter error over 2 s). An interval entirely
+  c·min(d, 2L)/(2L) > T_host + 0.3 (0.3 cores the counter error over 2 s, an estimate, not a measurement; the calibration settles it). An interval entirely
   inside the burst gives c; when the burst touches two intervals no longer than L, the larger share
   is at least d/(2L). At T_host 4.0 and L = 2 s, 8 cores for 3 s give 8·3/4 = 6.0, marked; at
   L = 3 s, 8·3/6 = 4.0, not guaranteed. So L is written in the row and the gap limit is 1.5P.

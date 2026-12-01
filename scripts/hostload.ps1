@@ -194,7 +194,11 @@ namespace JimichiHostLoad {
 			Process parent;
 			try {
 				parent = Process.GetProcessById(parentPid);
+				// keeps the handle open, so a reused pid cannot stand in for the parent
+				IntPtr unused = parent.Handle;
 			} catch (ArgumentException) {
+				return;
+			} catch (InvalidOperationException) {
 				return;
 			}
 			long self = Process.GetCurrentProcess().Id;
