@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"log"
 	"net"
 	"os"
@@ -92,5 +93,57 @@ func TestFailedStartReleasesTheKeys(t *testing.T) {
 				t.Fatalf("log of a failed start: %q, want the identity line and no listening line", log)
 			}
 		})
+	}
+}
+
+// the flag reaches the relay as it is, the relay refuses a mean above 400 ms,
+// and a node without the flag starts as before and says so
+func TestDelayFlag(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want time.Duration
+	}{
+		{[]string{"-delay", "33.25ms"}, 33250000},
+		{nil, 0},
+	} {
+		fs := flag.NewFlagSet("relay", flag.ContinueOnError)
+		var cfg config
+		registerFlags(fs, &cfg)
+		if err := fs.Parse(c.args); err != nil {
+			t.Fatal(err)
+		}
+		if got := relayConfig(nil, nil, nil, cfg, &node{}, nil).Delay; got != c.want {
+			t.Fatalf("%v: relay delay %d ns, want %d", c.args, got, c.want)
+		}
+	}
+
+	p, err := suite.New(jcrypto.SuiteC25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := config{listen: "127.0.0.1:0", info: "127.0.0.1:0", stats: "127.0.0.1:0", exit: exitEcho, descriptorTTL: time.Hour}
+	over := base
+	over.delay = 401 * time.Millisecond
+	if err := serveNode(p, over, log.New(&logBuffer{}, "", 0), make(chan os.Signal)); err == nil || !strings.Contains(err.Error(), "delay 401ms outside") {
+		t.Fatalf("serveNode with -delay 401ms = %v, want the relay to refuse it", err)
+	}
+
+	var out logBuffer
+	stop := make(chan os.Signal, 1)
+	done := make(chan error, 1)
+	go func() { done <- serveNode(p, base, log.New(&out, "", 0), stop) }()
+	limit := time.Now().Add(5 * time.Second)
+	for !strings.Contains(out.String(), "relay listening") {
+		if time.Now().After(limit) {
+			t.Fatalf("the node did not start: %q", out.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	stop <- os.Interrupt
+	if err := <-done; err != nil {
+		t.Fatalf("serveNode = %v", err)
+	}
+	if !strings.Contains(out.String(), "period=0s, delay=0s,") {
+		t.Fatalf("the startup line does not name the delay: %q", out.String())
 	}
 }

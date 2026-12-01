@@ -284,6 +284,8 @@ func (n *node) adminMux(counters func() relay.Counters, mailboxStats func() mail
 			"delivered":            s.Delivered,
 			"dropped":              s.Dropped,
 			"padding":              s.Padding,
+			"delayed":              s.Delayed,
+			"delay_held":           s.DelayHeld,
 			"broken":               s.Broken,
 			"accept_retries":       s.AcceptRetries,
 			"refused_links":        s.RefusedLinks,

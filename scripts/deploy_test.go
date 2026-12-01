@@ -529,3 +529,25 @@ func TestNoManifestGrantsNetAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// the node delay is a measure of block 1 only: the stand's client window for
+// -peer has no term for it, so no manifest turns it on
+func TestNoManifestTurnsOnTheNodeDelay(t *testing.T) {
+	flag := regexp.MustCompile(`(^|[\s"'\[,])-delay\b`)
+	err := filepath.WalkDir(filepath.Join("..", "deploy"), func(file string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		text, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		if flag.Match(text) {
+			t.Errorf("%s passes -delay", file)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
