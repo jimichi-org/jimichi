@@ -156,7 +156,8 @@ data, not that one volume cannot be told from two.
 
 ## Network profiles
 
-Status: implemented, the series over profiles is planned. A network profile is a condition of the
+Status: the series over the profiles is recorded at revision 8b7b963, results at the end of the
+section. A network profile is a condition of the
 testbed, not a protection measure: the system has no switch for it, nodes and clients stay the
 same. Delay and loss come from netem of the Linux kernel, not from testbed code.
 
@@ -280,6 +281,37 @@ Sets: main, rates and paced take several profiles, cover and perf one (perf othe
 with the latency part); mark, keymem, vault, paths, deny, bench, conversation and the nodeview sets
 refuse an explicit `-net`.
 
+### Recorded series over the profiles
+
+Revision 8b7b963 ([#46](https://github.com/jimichi-org/jimichi/issues/46)), `make sweep-profiles`:
+`main`, `rates` and `paced` under lan, wan30 and wan100, 10 flows, 5 x 30 s per point, seed 1,
+c25519, in a Linux container under Docker Desktop (WSL2 VM on kernel 5.15.167.4 with sch_netem, 32
+vCPU), kind stopped, Windows host load 3.7% on average, 35% at most in samples every 10 s. 330
+runs: 328 clean, 2 with net_mismatch (wan100, one in main add-2x and one in paced both-35ms), 0
+broken, 0 net_setup_failed. The three holder verdicts were ok: wan30 dropped 0, wan100 dropped
+0.500%, 0.503% and 0.504% of its packets. Every line has at least 4 clean runs of 5, so the O8 rule
+leaves every median claim in place. Medians of the clean runs:
+
+| Protection | AUC 10 ms, lan / wan30 / wan100 | AUC 100 ms, lan / wan30 / wan100 | Median round trip, lan / wan30 / wan100 |
+|---|---|---|---|
+| none | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 | 0.138 / 181 / 607 ms |
+| cover on top, +2x | 1.000 / 1.000 / 0.998 | 1.000 / 1.000 / 1.000 | 0.122 / 181 / 618 ms |
+| constant rate at the client, 70 ms | 0.939 / 0.951 / 0.920 | 0.939 / 0.956 / 0.856 | 48 / 228 / 661 ms |
+| constant rate at the client, 35 ms | 0.942 / 0.932 / 0.664 | 0.947 / 0.906 / 0.453 | 20 / 200 / 645 ms |
+| relays on their own clocks, 66.5 ms | 0.441 / 0.501 / 0.460 | 0.506 / 0.552 / 0.573 | 185 / 365 / 811 ms |
+| relays on their own clocks, 33.25 ms | 0.426 / 0.461 / 0.451 | 0.462 / 0.463 / 0.488 | 84 / 265 / 713 ms |
+| both, client 70 ms, relays 66.5 ms | 0.523 / 0.586 / 0.508 | 0.508 / 0.608 / 0.464 | 212 / 424 / 1217 ms |
+| both, client 35 ms, relays 33.25 ms | 0.538 / 0.541 / 0.453 | 0.493 / 0.556 / 0.513 | 103 / 304 / 1339 ms |
+
+- The rows of a constant client rate come from `rates`, the rows of relay clocks and both from
+  `paced`; the windows are shifted by the nominal delay, so the attack knows the mean delay.
+- Under wan100 the jitter of the path blurs a constant client rate at 35 ms: the 10 ms AUC fell
+  from 0.942 under lan to 0.664, the 100 ms AUC from 0.947 to 0.453. At 70 ms the 10 ms AUC stayed
+  at 0.920. This is the network model, not a protection of the system.
+- Relay clocks and both kept AUC at 0.426-0.608 under every profile.
+- lan in the holder differs from the bare loopback of the published tables (MTU 1500, prio, GSO
+  off); the link between them is only descriptive. Five runs per point give no significance claim.
+
 ## Experiment blocks
 
 ### Block 1. Flow linking, adversary A1
@@ -307,7 +339,7 @@ deep-learning correlator as the strongest adversary is planned as well
 | Fetch schedule of the recipient | BRate = ARate, BRate = 2 ARate | conversation |
 | Leak, positive control | no, yes | conversation |
 | Primitive suite | GOST, X25519 | both |
-| Network profile | lan, wan30, wan100 (section "Network profiles"); series planned | echo |
+| Network profile | lan, wan30, wan100 (section "Network profiles"); series recorded at 8b7b963 | echo |
 
 Plan: one factor at a time against the baseline, then a full factorial over the subset where cover
 traffic and delay are expected to interact. The headline result is the curve of bandwidth

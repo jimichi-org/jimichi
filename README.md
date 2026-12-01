@@ -91,7 +91,7 @@ Topology: echo, 8a7b140.
 
 ### Bounds of these numbers
 
-- One process on loopback, not the kind testbed below: no network delay, no certificates, onion key rotation or per-address limits, and anonymous links between relays; the network profiles lan, wan30 and wan100 now exist (netem in a netns holder, `NET_PROFILES=... bash scripts/sweep.sh`, [EXPERIMENT](docs/en/EXPERIMENT.md), "Network profiles"), these tables stay series on the bare loopback, and the series over the profiles is planned.
+- One process on loopback, not the kind testbed below: no network delay, no certificates, onion key rotation or per-address limits, and anonymous links between relays; the network profiles lan, wan30 and wan100 now exist (netem in a netns holder, `NET_PROFILES=... bash scripts/sweep.sh`, [EXPERIMENT](docs/en/EXPERIMENT.md), "Network profiles"), these tables stay series on the bare loopback; the series over the profiles is a table of its own ([network profile results](#network-profile-results)).
 - Echo topology: the last relay echoes every message, so the conversation of two clients through a mailbox is not in these numbers; the conversation topology is implemented in `cmd/lab -set conversation` ([EXPERIMENT](docs/en/EXPERIMENT.md), block 1), and its series is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
 - 5 runs per point: no difference is claimed as significant; the full series of thirty runs per point is still to come ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
 - The attack is the baseline one: it counts cells only and ranks pairs of flows by Pearson correlation of the counts per window, on the forward direction only and with no time shift; the moments the connections of a circuit open and close match along the chain and are not part of it yet ([#43](https://github.com/jimichi-org/jimichi/issues/43)); a learned correlator remains planned ([#67](https://github.com/jimichi-org/jimichi/issues/67)); a separate timing-mark series is measured ([#116](https://github.com/jimichi-org/jimichi/issues/116), [results](#timing-mark-results)).
@@ -103,6 +103,40 @@ Topology: echo, 8a7b140.
   The kind cluster was stopped. Reports record VM load, seeds and revision. Earlier runs
   on the same configuration showed run-to-run variation. [LIMITATIONS](docs/en/LIMITATIONS.md).
 
+## Network profile results
+
+Topology: echo, one process in a netns holder, `8b7b963`.
+
+The same sets under three network profiles: `lan` (no delay, inside the holder), `wan30` (30 ms ±
+5 per traversal, a link round trip of 60 ms) and `wan100` (100 ms ± 20 and 0.5% loss per
+traversal, a link round trip of 200 ms). Measured at
+[`8b7b963`](https://github.com/jimichi-org/jimichi/commit/8b7b96330a28f90737c231c0a12a3a05dbc56f92):
+`main`, `rates` and `paced`, 10 flows, 5 x 30 s per point, seed 1, c25519, 330 runs; 328 clean, 2
+left out because the profile was not confirmed (wan100), no circuit closed and no setup failed.
+All three holder verdicts were ok (wan30 dropped 0; wan100 dropped 0.500-0.504% of its packets in each). Medians of
+the clean runs:
+
+| Protection | AUC 10 ms, lan / wan30 / wan100 | AUC 100 ms, lan / wan30 / wan100 | Median round trip, lan / wan30 / wan100 |
+|---|---|---|---|
+| none | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 | 0.138 / 181 / 607 ms |
+| cover on top, +2x | 1.000 / 1.000 / 0.998 | 1.000 / 1.000 / 1.000 | 0.122 / 181 / 618 ms |
+| constant rate at the client, 70 ms | 0.939 / 0.951 / 0.920 | 0.939 / 0.956 / 0.856 | 48 / 228 / 661 ms |
+| constant rate at the client, 35 ms | 0.942 / 0.932 / 0.664 | 0.947 / 0.906 / 0.453 | 20 / 200 / 645 ms |
+| relays on their own clocks, 66.5 ms | 0.441 / 0.501 / 0.460 | 0.506 / 0.552 / 0.573 | 185 / 365 / 811 ms |
+| relays on their own clocks, 33.25 ms | 0.426 / 0.461 / 0.451 | 0.462 / 0.463 / 0.488 | 84 / 265 / 713 ms |
+| both, client 70 ms, relays 66.5 ms | 0.523 / 0.586 / 0.508 | 0.508 / 0.608 / 0.464 | 212 / 424 / 1217 ms |
+| both, client 35 ms, relays 33.25 ms | 0.538 / 0.541 / 0.453 | 0.493 / 0.556 / 0.513 | 103 / 304 / 1339 ms |
+
+- The observer's windows are shifted by the nominal delay of the path, so the attack knows the
+  mean delay; a drop of AUC under a profile is the network, not a protection of the system.
+- Under wan100 the jitter of the path blurs a constant client rate at 35 ms: the 10 ms AUC fell
+  from 0.942 to 0.664. At 70 ms it stayed at 0.920.
+- Relay clocks kept AUC at 0.426-0.608 under every profile.
+- Every line has at least 4 clean runs of 5. Five runs per point stay descriptive, and `lan` in the
+  holder (MTU 1500, GSO off) is not the bare loopback of the tables above; the two are compared
+  only in words. [EXPERIMENT](docs/en/EXPERIMENT.md#network-profiles),
+  [LIMITATIONS](docs/en/LIMITATIONS.md).
+
 ## Reproduce
 
 The numbers above come from these runs:
@@ -113,6 +147,7 @@ bash scripts/sweep.sh -set rates -flows 10 -duration 30s -repeats 5 -bins 10ms,1
 bash scripts/sweep.sh -set paced -flows 10 -duration 30s -repeats 5 -bins 10ms,100ms
 bash scripts/sweep.sh -set paths -rogue 1
 bash scripts/sweep.sh -set paths -rogue 2
+make sweep-profiles
 ```
 
 - `scripts/sweep.sh` builds the lab image, runs `cmd/lab` in it and records the revision in every row, marked `-dirty` when the tree differs from the commit.

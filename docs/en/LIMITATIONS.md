@@ -9,8 +9,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   its own participants in separate processes on the same host. These are not independent operators.
 - Network emulation exists (EXPERIMENT, "Network profiles"): the profiles lan, wan30 and wan100
   through netem of the Linux kernel in the netns of a holder (`scripts/netem.sh lab-up`) and on the
-  veth of pods in kind (`netem.sh kind`); the series over the profiles is planned. The published
-  series ran on the bare loopback. Bounds of the model:
+  veth of pods in kind (`netem.sh kind`); the series over the profiles is recorded as a table of
+  its own. The other published series ran on the bare loopback. Bounds of the model:
   - modelled are the delay of one traversal, uniform jitter and independent Bernoulli loss, the
     same on every link;
   - not modelled are a rate, queues and competing traffic, bursty loss, heavy tails, asymmetric
