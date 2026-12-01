@@ -225,7 +225,7 @@ func perfEnvironment(p perfPlan) perfEnv {
 	e := perfEnv{CPUModel: cpuModel(), Kernel: kernelRelease(), NumCPU: runtime.NumCPU(), AllowedCPUs: perf.Allowed(),
 		NodeCPUs: p.topo.Node, NodeSiblings: p.topo.Siblings, LoadCPUs: p.topo.Load, SpareCPUs: p.spare, TopologyKnown: p.topo.Known,
 		Governors: governors(), GoVersion: runtime.Version(), GOOS: runtime.GOOS, SeriesEligible: seriesEligible(runtime.GOOS),
-		netStatic: staticOf(p.net.profile, 3)}
+		netStatic: staticOf(p.net.profile, 0)}
 	if v, ok := perf.Virtualized(); ok {
 		e.Virtualized = &v
 		scope := "host"

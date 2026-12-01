@@ -63,7 +63,7 @@ if [ -n "${NET_PROFILES:-}" ]; then
 	# only a fallback: the holder goes down below, where its verdict counts
 	trap 'code=$?; [ -n "$down" ] || bash "$netem" lab-down "$stamp" >/dev/null 2>&1 || true; exit "$code"' EXIT
 	lab_code=0
-	MSYS_NO_PATHCONV=1 docker run --rm --ulimit memlock=-1 --network container:jimichi-netns -v "$(pwd)/artifacts:/out" jimichi/lab:dev -out /out -rev "$rev" -net "$NET_PROFILES" "$@" || lab_code=$?
+	MSYS_NO_PATHCONV=1 docker run --rm --ulimit memlock=-1 --cap-drop ALL --network container:jimichi-netns -v "$(pwd)/artifacts:/out" jimichi/lab:dev -out /out -rev "$rev" -net "$NET_PROFILES" "$@" || lab_code=$?
 	down_code=0
 	down=yes
 	bash "$netem" lab-down "$stamp" || down_code=$?

@@ -24,14 +24,14 @@ var netSets = []string{"main", "rates", "paced", "cover", "perf"}
 // the profile of a run and the environment it ran in, the same for every run of
 // an invocation
 type netStatic struct {
-	NetProfile string     `json:"net_profile"`
-	NetDelay   string     `json:"net_delay"`
-	NetJitter  string     `json:"net_jitter"`
-	NetLoss    float64    `json:"net_loss"`
-	NetHost    string     `json:"net_host"`
-	NetLoMTU   *int       `json:"net_lo_mtu"`
-	NetNetns   string     `json:"net_netns"`
-	NetOffsets netOffsets `json:"net_offsets"`
+	NetProfile string      `json:"net_profile"`
+	NetDelay   string      `json:"net_delay"`
+	NetJitter  string      `json:"net_jitter"`
+	NetLoss    float64     `json:"net_loss"`
+	NetHost    string      `json:"net_host"`
+	NetLoMTU   *int        `json:"net_lo_mtu"`
+	NetNetns   string      `json:"net_netns"`
+	NetOffsets *netOffsets `json:"net_offsets"`
 }
 
 type netOffsets struct {
@@ -100,12 +100,16 @@ func netnsOf(mtu *int) string {
 	return "unknown"
 }
 
+// hops 0 leaves the offsets null, for a record over several hop counts
 func staticOf(p lab.Profile, hops int) netStatic {
-	exit, exitBack, entryBack := p.Offsets(hops)
 	mtu := loMTU()
-	return netStatic{NetProfile: p.Name, NetDelay: p.Delay.String(), NetJitter: p.Jitter.String(), NetLoss: p.Loss,
-		NetHost: p.ListenHost(), NetLoMTU: mtu, NetNetns: netnsOf(mtu),
-		NetOffsets: netOffsets{Exit: exit.String(), ExitBack: exitBack.String(), EntryBack: entryBack.String()}}
+	s := netStatic{NetProfile: p.Name, NetDelay: p.Delay.String(), NetJitter: p.Jitter.String(), NetLoss: p.Loss,
+		NetHost: p.ListenHost(), NetLoMTU: mtu, NetNetns: netnsOf(mtu)}
+	if hops > 0 {
+		exit, exitBack, entryBack := p.Offsets(hops)
+		s.NetOffsets = &netOffsets{Exit: exit.String(), ExitBack: exitBack.String(), EntryBack: entryBack.String()}
+	}
+	return s
 }
 
 // the profile of an invocation and whether -net named it

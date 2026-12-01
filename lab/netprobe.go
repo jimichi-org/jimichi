@@ -65,6 +65,22 @@ func probeConns(n Network) ([][]time.Duration, error) {
 			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
 		}
 	}()
+	cs := make([]net.Conn, 0, conns)
+	defer func() {
+		for _, c := range cs {
+			c.Close()
+		}
+	}()
+	for range conns {
+		c, err := net.DialTimeout("tcp", ln.Addr().String(), 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		cs = append(cs, c)
+	}
+	// the schedule starts once every connection stands: requests due during a
+	// handshake would leave in a burst, closer than the spacing that keeps
+	// their replies in order
 	deadline := time.Now().Add(time.Duration(per)*spacing + 5*time.Second)
 	start := time.Now().Add(10 * time.Millisecond)
 	var (
@@ -73,12 +89,7 @@ func probeConns(n Network) ([][]time.Duration, error) {
 		first error
 		wg    sync.WaitGroup
 	)
-	for k := range conns {
-		c, err := net.DialTimeout("tcp", ln.Addr().String(), 5*time.Second)
-		if err != nil {
-			return nil, err
-		}
-		defer c.Close()
+	for k, c := range cs {
 		_ = c.SetDeadline(deadline)
 		out[k] = make([]time.Duration, per)
 		for i := range out[k] {
@@ -126,8 +137,8 @@ func probeConns(n Network) ([][]time.Duration, error) {
 }
 
 // the round trip of a link crosses two traversals, a triangle on 2d ± 2j: its
-// median has a standard error of j/√n, four of them give a false alarm about
-// once in 1e4 probes, and its quartiles lie (2-√2)j from the middle
+// median has a standard error of j/√n, four of them give a false alarm of
+// about 6e-5 per probe, and its quartiles lie (2-√2)j from the middle
 func CheckProbe(n Network, planned int, rtts []time.Duration) Probe {
 	p := Probe{Planned: planned, Samples: len(rtts), Want: 2 * n.Delay, Tol: time.Millisecond}
 	if p.Samples > 0 {

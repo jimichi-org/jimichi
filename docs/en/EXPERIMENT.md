@@ -184,11 +184,12 @@ Traversals and round trips:
 | Where the delay acts, kind | packets with port 9000 (the cell port) on the veth of relay and client pods; kubelet probes, DNS and port-forward are not delayed |
 
 The netns holder (`scripts/netem.sh lab-up`): container `jimichi-netns` from the netem stage of the
-Dockerfile, `--network none`, NET_ADMIN as its only capability. Inside, `lo` with MTU 1500, without
-tso and gso, a root prio with three classes: 1:1 without netem (127.0.0.1), 1:2 wan30, 1:3 wan100.
-lab runs in its netns through `--network container:jimichi-netns` without capabilities. A snapshot
-of the configuration, `tc -V` and `uname -r` goes to `artifacts/netns-<stamp>.txt`, and `lab-down`
-adds the netem counters and the loss verdict.
+Dockerfile (package versions fixed exactly), `--network none`, NET_ADMIN as its only capability,
+no-new-privileges, a read-only root. Inside, `lo` with MTU 1500, without tso and gso, a root prio
+with three classes: 1:1 without netem (127.0.0.1), 1:2 wan30, 1:3 wan100. lab runs in its netns
+through `--network container:jimichi-netns` without capabilities. A snapshot of the configuration,
+`tc -V`, the installed packages and `uname -r` goes to `artifacts/netns-<stamp>.txt`, and `lab-down`
+adds the netem counters and the loss verdict. A lab-up that fails takes the holder down.
 
 Where the observer sits: the taps are unchanged. Forward, a frame is marked when Write of the
 dialling side returns, before the delay of its link; backward, when Read returns, after the delay.
@@ -219,7 +220,9 @@ An explicit profile:
   report.
 
 The round-trip probe (`lab.ProbeRTT`): an echo server on the profile's address, 4 connections of 25
-one-byte requests spaced max(20 ms, 4j + 2 ms) without waiting for the reply. The rule, in order:
+one-byte requests spaced max(20 ms, 4j + 2 ms) without waiting for the reply; the schedule starts
+once all 4 connections stand, or the requests due during a handshake would leave in a burst. The
+rule, in order:
 
 1. short, with fewer samples than 0.9 of the plan;
 2. lan: median at most 1 ms, else lan_shaped;
@@ -262,7 +265,7 @@ Fields:
 | net_profile, net_delay, net_jitter, net_loss | the profile: name, traversal, half width, loss |
 | net_host | the listener address of the run's relays |
 | net_lo_mtu, net_netns | MTU of lo; bare (65536, bare loopback), shaped (1500, the holder), unknown |
-| net_offsets | offsets exit, exit_back, entry_back |
+| net_offsets | offsets exit, exit_back, entry_back; null in the perf environment, the rows carry those of their hop count |
 | net_explicit | `-net` given explicitly |
 | net_probe_before, net_probe_after | the probe: planned, samples, rtt_p50, rtt_iqr, rtt_min, rtt_max, want, tolerance, ok, reason; null without `-net` |
 | net_mismatch, net_mismatch_reason | the profile not confirmed on the run |

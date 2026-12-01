@@ -2285,9 +2285,9 @@ is indistinguishable from it.
   running relay and client pod (the route to the pod's address in the node's netns, the address
   inside the node's podCIDR, a node labelled with its own kind cluster) and puts prio and netem on
   it with a filter on port 9000 in both directions; kubelet probes, DNS and port-forward are not
-  delayed. tc runs in a one-off `jimichi/netem:dev` container with NET_ADMIN in the netns of the
-  kind node; nothing changes on the host or in the pods, the manifests of deploy/ stay the same and
-  get no NET_ADMIN. A new pod gets a new veth without netem, so e2e.sh applies the profile after
+  delayed. tc runs in a one-off `jimichi/netem:dev` container with NET_ADMIN alone,
+  no-new-privileges and a read-only root, in the netns of the kind node; nothing changes on the host
+  or in the pods, the manifests of deploy/ stay the same and get no NET_ADMIN. A new pod gets a new veth without netem, so e2e.sh applies the profile after
   every rollout and counts a round trip only if it began after that by the node's clock. The window
   of a conversation under a network: W·rate > (2h-1)·period + 2h(d+j) + Ld, with Ld = 3(2(d+j) +
   200 ms) under loss; at W = 16, rate 200 ms, h = 3 and period 190 ms under wan100 3.2 s against

@@ -2245,8 +2245,8 @@ F           = DeriveKey(k_s, "vault/fetch", ctx_id, 16)                      п�
   relay и client host-side veth (маршрут к адресу pod в netns узла, адрес внутри podCIDR узла, узел
   с меткой своего кластера kind) и ставит на него prio и netem с фильтром по порту 9000 в обе
   стороны; пробы kubelet, DNS и port-forward не задерживаются. tc запускает одноразовый контейнер
-  `jimichi/netem:dev` с NET_ADMIN в netns узла kind; на хосте и в pod ничего не меняется, манифесты
-  deploy/ те же и NET_ADMIN не получают. Новый pod получает новый veth без netem, поэтому e2e.sh
+  `jimichi/netem:dev` только с NET_ADMIN, no-new-privileges и корнем только для чтения, в netns
+  узла kind; на хосте и в pod ничего не меняется, манифесты deploy/ те же и NET_ADMIN не получают. Новый pod получает новый veth без netem, поэтому e2e.sh
   ставит профиль после каждой перекатки и засчитывает круг, только если он начался после этого по
   часам узла. Окно разговора под сетью: W·rate > (2h-1)·period + 2h(d+j) + Ld, где Ld = 3(2(d+j) +
   200 мс) при потере; при W = 16, rate 200 мс, h = 3 и period 190 мс под wan100 3.2 с против 2.99 с,

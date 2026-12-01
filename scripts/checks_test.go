@@ -397,12 +397,10 @@ func TestRoundTripCountsOnlyAfterTheApply(t *testing.T) {
 		{"2026-12-01T12:00:12.000000000Z e2e round trip in abc", false},
 		{"2026-12-01T12:00:12.000000000Z another line", false},
 	} {
-		status, _, stderr, _, _ := runChecks(t, nil, `printf '%s\n' "$LINE" | round_trip_since "$APPLIED"`)
-		_ = status
-		cmdStatus, _, stderr, _, _ := runChecks(t, []string{"LINE=" + c.line, "APPLIED=" + strconv.FormatInt(applied, 10)},
+		status, _, stderr, _, _ := runChecks(t, []string{"LINE=" + c.line, "APPLIED=" + strconv.FormatInt(applied, 10)},
 			`printf '%s\n' "$LINE" | round_trip_since "$APPLIED"`)
-		if (cmdStatus == 0) != c.count {
-			t.Errorf("%q: status %d, stderr %q; counted want %v", c.line, cmdStatus, stderr, c.count)
+		if (status == 0) != c.count {
+			t.Errorf("%q: status %d, stderr %q; counted want %v", c.line, status, stderr, c.count)
 		}
 	}
 }

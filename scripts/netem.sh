@@ -15,6 +15,7 @@ NETEM_IMAGE="${NETEM_IMAGE:-jimichi/netem:dev}"
 ARTIFACTS="${ARTIFACTS:-artifacts}"
 NET_PROFILE="${NET_PROFILE:-lan}"
 CELL_PORT=9000
+CONFINED=(--cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only)
 
 # the copy of lab.Profiles: name, class of the holder's prio, netem handle,
 # host, one-way delay and half width of the jitter in ms, loss per packet in
@@ -65,10 +66,12 @@ lab_up() {
     echo "$HOLDER is already up: bring it down with lab-down first" >&2
     exit 1
   fi
-  docker run -d --name "$HOLDER" --network none --cap-drop ALL --cap-add NET_ADMIN "$NETEM_IMAGE" sleep infinity >/dev/null
+  docker run -d --name "$HOLDER" --network none "${CONFINED[@]}" "$NETEM_IMAGE" sleep infinity >/dev/null
+  # any exit before the stamp is out, set -e included, takes the holder down:
+  # sweep.sh has no stamp to call lab-down with
+  trap 'docker rm -f "$HOLDER" >/dev/null 2>&1 || true' EXIT
   fail() {
     echo "$1" >&2
-    docker rm -f "$HOLDER" >/dev/null 2>&1 || true
     exit 1
   }
   holder ip link set dev lo up || fail "lab-up: lo of the holder did not come up"
@@ -102,11 +105,13 @@ lab_up() {
     echo "== uname -r"; holder uname -r
     echo "== tc -V"; holder tc -V
     echo "== ethtool --version"; holder ethtool --version
+    echo "== apk list --installed"; holder apk list --installed
     echo "== tc -j qdisc show dev lo"; holder tc -j qdisc show dev lo
     echo "== tc -j filter show dev lo"; holder tc -j filter show dev lo
     echo "== ip -j link show lo"; holder ip -j link show lo
     echo "== ethtool -k lo"; holder ethtool -k lo
   } >"$snap" || fail "lab-up: no snapshot $snap"
+  trap - EXIT
   echo "$stamp"
 }
 
@@ -179,7 +184,7 @@ lab_down() {
 on_node() {
   local node="$1"
   shift
-  docker run --rm --network "container:$node" --cap-drop ALL --cap-add NET_ADMIN "$NETEM_IMAGE" "$@" </dev/null
+  docker run --rm --network "container:$node" "${CONFINED[@]}" "$NETEM_IMAGE" "$@" </dev/null
 }
 
 ip_int() {
@@ -288,7 +293,8 @@ kind_check() {
   want="qdisc netem 30: parent 1:3 ${args/loss random/loss}"
   for t in "${TARGETS[@]}"; do
     read -r name uid node dev <<<"$t"
-    out=$(on_node "$node" sh -c "tc qdisc show dev $dev; tc filter show dev $dev" | tr -s ' ')
+    # kernels from 6.7 report the seed of netem and iproute2 from 6.7 prints it
+    out=$(on_node "$node" sh -c "tc qdisc show dev $dev; tc filter show dev $dev" | tr -s ' ' | sed -E 's/ seed [0-9]+//')
     if [ -z "$args" ]; then
       if grep -q netem <<<"$out"; then
         echo "$name: netem on $dev under lan" >&2

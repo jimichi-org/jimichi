@@ -390,7 +390,7 @@ func TestSweepRunsProfilesInTheHolder(t *testing.T) {
 		t.Fatalf("status %d, stderr %q\n%s", status, stderr, strings.Join(calls, "\n"))
 	}
 	i := slices.IndexFunc(calls, func(c string) bool { return strings.Contains(c, " jimichi/lab:dev -out ") })
-	if i < 0 || !strings.HasPrefix(calls[i], "run --rm --ulimit memlock=-1 --network container:jimichi-netns -v ") ||
+	if i < 0 || !strings.HasPrefix(calls[i], "run --rm --ulimit memlock=-1 --cap-drop ALL --network container:jimichi-netns -v ") ||
 		!strings.HasSuffix(calls[i], " -net lan,wan30 -set paced -flows 3") {
 		t.Fatalf("calls\n%s", strings.Join(calls, "\n"))
 	}

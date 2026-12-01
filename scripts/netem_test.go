@@ -110,21 +110,27 @@ func (s *netemStand) run(t *testing.T, env []string, args ...string) (status int
 
 var networkTool = regexp.MustCompile(`(^|\s)(tc|ip|ethtool)\s`)
 
+const netemConfined = " --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only jimichi/netem:dev "
+
 // no tc, ip or ethtool reaches the host: each runs in the holder or in the
-// netns of a node of the stand
+// netns of a node of the stand, and every container with NET_ADMIN holds it
+// alone, without new privileges, on a read-only root
 func confinedCalls(t *testing.T, docker []string) {
 	t.Helper()
 	for _, c := range docker {
+		if strings.Contains(c, "--privileged") || strings.Contains(c, "--network host") {
+			t.Errorf("a privileged call: %s", c)
+		}
+		if strings.Contains(c, "NET_ADMIN") && !strings.Contains(c, netemConfined) {
+			t.Errorf("NET_ADMIN without the confinement: %s", c)
+		}
 		if !networkTool.MatchString(c) {
 			continue
 		}
 		inHolder := strings.HasPrefix(c, "exec jimichi-netns ")
-		inNode := strings.HasPrefix(c, "run --rm --network container:") && strings.Contains(c, " --cap-drop ALL --cap-add NET_ADMIN ")
+		inNode := strings.HasPrefix(c, "run --rm --network container:") && strings.Contains(c, netemConfined)
 		if !inHolder && !inNode {
 			t.Errorf("a network command outside a netns of the stand: %s", c)
-		}
-		if strings.Contains(c, "--privileged") || strings.Contains(c, "--network host") {
-			t.Errorf("a privileged call: %s", c)
 		}
 	}
 }
@@ -165,7 +171,7 @@ func TestLabUpConfiguresTheHolder(t *testing.T) {
 	}
 	want := []string{
 		"inspect jimichi-netns",
-		"run -d --name jimichi-netns --network none --cap-drop ALL --cap-add NET_ADMIN jimichi/netem:dev sleep infinity",
+		"run -d --name jimichi-netns --network none --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only jimichi/netem:dev sleep infinity",
 		"exec jimichi-netns ip link set dev lo up",
 		"exec jimichi-netns ip link set dev lo mtu 1500",
 		"exec jimichi-netns ethtool -K lo tso off gso off",
@@ -204,6 +210,26 @@ func TestLabUpWithoutNetemStops(t *testing.T) {
 	}
 	if docker[len(docker)-1] != "rm -f jimichi-netns" {
 		t.Fatalf("the holder stayed: %v", docker)
+	}
+}
+
+// a step after the holder started that fails outside fail(), here the
+// artifacts directory under a file, still takes the holder down
+func TestLabUpFailureRemovesTheHolder(t *testing.T) {
+	s := newNetemStand(t)
+	file := filepath.Join(s.work, "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status, out, _, docker, _ := s.run(t, []string{"ARTIFACTS=" + filepath.ToSlash(filepath.Join(file, "artifacts"))}, "lab-up")
+	if status == 0 || out != "" {
+		t.Fatalf("status %d, stdout %q", status, out)
+	}
+	if docker[len(docker)-1] != "rm -f jimichi-netns" {
+		t.Fatalf("the holder stayed: %v", docker)
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "holder")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("holder: %v", err)
 	}
 }
 
@@ -277,9 +303,17 @@ func TestKindApplyOnTheVethOfEachPod(t *testing.T) {
 			tc = append(tc, c)
 		}
 	}
-	want := "run --rm --network container:jimichi-worker --cap-drop ALL --cap-add NET_ADMIN jimichi/netem:dev sh -c set -e\n"
-	if len(tc) != 1 || !strings.HasPrefix(tc[0], strings.TrimSuffix(want, "\n")) {
-		t.Fatalf("tc calls %q", tc)
+	want := strings.Join([]string{
+		"run --rm --network container:jimichi-worker" + netemConfined + "sh -c set -e",
+		"tc qdisc del dev veth1a2b3c4d root 2>/dev/null || true",
+		"tc qdisc add dev veth1a2b3c4d root handle 1: prio bands 3 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0",
+		"tc qdisc add dev veth1a2b3c4d parent 1:3 handle 30: netem limit 100000 delay 100ms 20ms loss random 0.5%",
+		"tc filter add dev veth1a2b3c4d parent 1: protocol ip prio 1 u32 match ip dport 9000 0xffff flowid 1:3",
+		"tc filter add dev veth1a2b3c4d parent 1: protocol ip prio 2 u32 match ip sport 9000 0xffff flowid 1:3",
+		"date +%s.%N",
+	}, "; ")
+	if len(tc) != 1 || tc[0] != want {
+		t.Fatalf("tc calls\n%q\nwant\n%q", tc, want)
 	}
 	if !strings.Contains(out, "netem relay-1-abc node=jimichi-worker dev=veth1a2b3c4d limit 100000 delay 100ms 20ms loss random 0.5%") ||
 		!strings.Contains(out, "applied_at=1764590410.500000000") {
@@ -337,6 +371,11 @@ func TestKindCheckNeedsNetemOnTheSamePods(t *testing.T) {
 	if status, _, stderr, _, _ := s.run(t, []string{"NET_PROFILE=wan30", route}, "kind", "check"); status != 0 {
 		t.Fatalf("check of the applied profile: %d %q", status, stderr)
 	}
+	s.file(t, "node-tc", strings.Replace(nodeTC, "delay 30ms  5ms", "delay 30ms  5ms seed 1234567", 1))
+	if status, _, stderr, _, _ := s.run(t, []string{"NET_PROFILE=wan30", route}, "kind", "check"); status != 0 {
+		t.Fatalf("check with the seed newer kernels report: %d %q", status, stderr)
+	}
+	s.file(t, "node-tc", nodeTC)
 	if status, _, _, _, _ := s.run(t, []string{"NET_PROFILE=wan100", route}, "kind", "check"); status != 1 {
 		t.Error("check took wan30 for wan100")
 	}

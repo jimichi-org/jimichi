@@ -183,10 +183,12 @@ payload объектов. Это не срок жизни ключа и не с�
 | Где задержка, kind | пакеты с портом 9000 (порт ячеек) на veth pod узлов и клиентов; пробы kubelet, DNS и port-forward не задерживаются |
 
 Держатель netns (`scripts/netem.sh lab-up`): контейнер `jimichi-netns` из стадии netem Dockerfile,
-`--network none`, из прав только NET_ADMIN. В нём `lo` с MTU 1500, без tso и gso, корневой prio с
-тремя классами: 1:1 без netem (127.0.0.1), 1:2 wan30, 1:3 wan100. lab запускается в его netns через
-`--network container:jimichi-netns` без прав. Снимок конфигурации, `tc -V` и `uname -r` пишутся в
-`artifacts/netns-<stamp>.txt`, `lab-down` дописывает счётчики netem и вердикт потерь.
+версии пакетов закреплены точно, `--network none`, из прав только NET_ADMIN, no-new-privileges,
+корень только для чтения. В нём `lo` с MTU 1500, без tso и gso, корневой prio с тремя классами: 1:1
+без netem (127.0.0.1), 1:2 wan30, 1:3 wan100. lab запускается в его netns через
+`--network container:jimichi-netns` без прав. Снимок конфигурации, `tc -V`, установленные пакеты и
+`uname -r` пишутся в `artifacts/netns-<stamp>.txt`, `lab-down` дописывает счётчики netem и вердикт
+потерь. Неудачный lab-up снимает держатель.
 
 Место наблюдателя: отводы прежние. Вперёд кадр отмечается на возврате Write набирающей стороны,
 до задержки своего канала, назад на возврате Read, после задержки. Между отводами Entry и Exit
@@ -216,7 +218,8 @@ payload объектов. Это не срок жизни ключа и не с�
   профиль, который здесь не действует, останавливает запуск с кодом 2 до отчёта.
 
 Проба круга (`lab.ProbeRTT`): эхо-сервер на адресе профиля, 4 соединения по 25 запросов в 1 байт с
-шагом max(20 мс, 4j + 2 мс) без ожидания ответа. Правило, по порядку:
+шагом max(20 мс, 4j + 2 мс) без ожидания ответа; расписание начинается, когда установлены все 4
+соединения, иначе запросы, назначенные на время рукопожатия, ушли бы пачкой. Правило, по порядку:
 
 1. short, если отсчётов меньше 0.9 от плана;
 2. lan: медиана не больше 1 мс, иначе lan_shaped;
@@ -259,7 +262,7 @@ sent + dropped ≥ 200000 доля dropped в [0.4%, 0.6%]. Без него `swe
 | net_profile, net_delay, net_jitter, net_loss | профиль: имя, проход, полуширина, потеря |
 | net_host | адрес слушателя узлов прогона |
 | net_lo_mtu, net_netns | MTU lo; bare (65536, голый loopback), shaped (1500, держатель), unknown |
-| net_offsets | смещения exit, exit_back, entry_back |
+| net_offsets | смещения exit, exit_back, entry_back; null в окружении perf, строки несут смещения своего числа хопов |
 | net_explicit | `-net` задан явно |
 | net_probe_before, net_probe_after | проба: planned, samples, rtt_p50, rtt_iqr, rtt_min, rtt_max, want, tolerance, ok, reason; null без `-net` |
 | net_mismatch, net_mismatch_reason | профиль не подтверждён на прогоне |

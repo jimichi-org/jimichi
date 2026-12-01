@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -370,12 +371,17 @@ func TestNetFlagRefusals(t *testing.T) {
 			t.Errorf("%s: status %d, stderr %q", set, status, stderr)
 		}
 	}
+	// off linux the node part stops before the rule of -net
+	node := "runs only with -perf-parts latency"
+	if runtime.GOOS != "linux" {
+		node = "node part needs linux"
+	}
 	for _, c := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"-set", "perf", "-net", "wan30", "-perf-parts", "latency,chain"}, "runs only with -perf-parts latency"},
-		{[]string{"-set", "perf", "-net", "wan30", "-perf-parts", "node"}, "perf:"},
+		{[]string{"-set", "perf", "-net", "wan30", "-perf-parts", "node"}, node},
 		{[]string{"-set", "cover", "-net", "lan,wan30"}, "runs under one profile"},
 		{[]string{"-set", "main", "-net", "wan50"}, "unknown profile"},
 		{[]string{"-set", "main", "-net", "lan,lan"}, "given twice"},

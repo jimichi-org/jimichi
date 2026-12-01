@@ -35,7 +35,9 @@ func TestNetemLive(t *testing.T) {
 	// netem takes the socket's charge off a packet it holds, so requests 22 ms
 	// apart, closer than d - j = 25 ms, do not queue behind each other: the
 	// median of requests 1-12 and of 13-25 over the four connections differ by
-	// at most 4j/√n + 1 ms = 4·5/√48 + 1 = 3.89 ms
+	// at most 4j/√n + 1 ms = 4·5/√48 + 1 = 3.89 ms, the rule of one median; the
+	// difference of two medians has a standard error of j·√(1/48 + 1/52) = 1.0
+	// ms, so the margin is about 3.9 of them, a false alarm of about 1e-4
 	t.Run("independent of the request number", func(t *testing.T) {
 		byConn, err := probeConns(wan30)
 		if err != nil {

@@ -289,7 +289,8 @@ jobs:
         run: bash scripts/e2e.sh
 
   # optional until a runner passes the probe: without sch_netem in the
-  # kernel both jobs end with a notice and succeed
+  # kernel both jobs end with a notice and a summary line and succeed, so a
+  # green job ran the netem path only where its summary says so
   netem-lab:
     runs-on: ubuntu-latest
     needs: [lint, test]
@@ -308,10 +309,11 @@ jobs:
       - name: probe sch_netem
         id: probe
         run: |
-          if docker run --rm --network none --cap-add NET_ADMIN jimichi/netem:dev tc qdisc add dev lo root netem delay 1ms; then
+          if docker run --rm --network none --cap-drop ALL --cap-add NET_ADMIN jimichi/netem:dev tc qdisc add dev lo root netem delay 1ms; then
             echo "netem=yes" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::sch_netem unavailable on $(uname -r), netem-lab skipped"
+            echo "netem-lab: skipped, sch_netem unavailable on $(uname -r); the netem path did not run" >> "$GITHUB_STEP_SUMMARY"
             echo "netem=no" >> "$GITHUB_OUTPUT"
           fi
       # the test binary is static and built here, where the modules are: the
@@ -320,17 +322,18 @@ jobs:
         if: steps.probe.outputs.netem == 'yes'
         run: |
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/lab.test" ./lab
-          mkdir -p "$RUNNER_TEMP/out" && chmod 777 "$RUNNER_TEMP/out"
+          mkdir -p "$RUNNER_TEMP/out"
           stamp=$(bash scripts/netem.sh lab-up)
           code=0
-          docker run --rm --ulimit memlock=-1 --network container:jimichi-netns -v "$RUNNER_TEMP/out:/out" jimichi/lab:dev \
+          docker run --rm --ulimit memlock=-1 --cap-drop ALL --user "$(id -u):$(id -g)" --network container:jimichi-netns -v "$RUNNER_TEMP/out:/out" jimichi/lab:dev \
             -out /out -rev "$(git rev-parse --short HEAD)" -set main -flows 2 -duration 3s -repeats 1 -bins 100ms -net lan,wan30,wan100 || code=$?
           if [ "$code" -eq 0 ]; then
-            docker run --rm --ulimit memlock=-1 --network container:jimichi-netns -v "$RUNNER_TEMP:/t:ro" -e JIMICHI_NETEM=1 jimichi/netem:dev \
+            docker run --rm --ulimit memlock=-1 --cap-drop ALL --user 65532:65532 --network container:jimichi-netns -v "$RUNNER_TEMP:/t:ro" -e JIMICHI_NETEM=1 jimichi/netem:dev \
               /t/lab.test -test.run '^TestNetemLive$' -test.count=1 -test.v || code=$?
           fi
           bash scripts/netem.sh lab-down "$stamp" || code=1
           cat artifacts/netns-"$stamp".txt
+          echo "netem-lab: ran on $(uname -r), exit $code" >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
 
   cluster-netem:
@@ -354,10 +357,11 @@ jobs:
       - name: probe sch_netem
         id: probe
         run: |
-          if docker run --rm --network none --cap-add NET_ADMIN jimichi/netem:dev tc qdisc add dev lo root netem delay 1ms; then
+          if docker run --rm --network none --cap-drop ALL --cap-add NET_ADMIN jimichi/netem:dev tc qdisc add dev lo root netem delay 1ms; then
             echo "netem=yes" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::sch_netem unavailable on $(uname -r), cluster-netem skipped"
+            echo "cluster-netem: skipped, sch_netem unavailable on $(uname -r); the netem path did not run" >> "$GITHUB_STEP_SUMMARY"
             echo "netem=no" >> "$GITHUB_OUTPUT"
           fi
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
@@ -370,4 +374,6 @@ jobs:
         env:
           CERT_TTL: 1h
           NET_PROFILE: wan100
-        run: bash scripts/e2e.sh
+        run: |
+          bash scripts/e2e.sh
+          echo "cluster-netem: ran wan100 on $(uname -r)" >> "$GITHUB_STEP_SUMMARY"

@@ -12,8 +12,37 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jimichi-org/jimichi/client"
+	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/perf"
 )
+
+// without -net the node part plans, and its configuration, an external exit
+// on the network of the plan, passes the check of lab
+func TestPerfNodeWithoutNetPassesTheCheck(t *testing.T) {
+	if _, err := perf.Topology(1); errors.Is(err, perf.ErrCoresUnavailable) {
+		t.Skipf("cores_unavailable: %v", err)
+	}
+	lan, err := lab.ParseProfiles("lan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := perfFlags{explicit: map[string]bool{"perf-parts": true, "perf-keymem": true},
+		parts: "node", keymem: "nolock", cores: "1", circuits: "1,2", ladder: "4,8", inflight: 2,
+		warmup: 100 * time.Millisecond, duration: time.Second, flows: 4, send: 20 * time.Millisecond,
+		plateau: 0.05, margin: 0.05, maxForeign: 0.25, maxStall: 100 * time.Millisecond,
+		maxStallLatency: 25 * time.Millisecond, quiet: 100 * time.Millisecond,
+		repeats: 1, seed: 1, rev: testRev, out: t.TempDir(), net: netCtx{profile: lan[0]}}
+	var errOut bytes.Buffer
+	plan, code := planPerf(f, &errOut)
+	if code != 0 {
+		t.Fatalf("planPerf exit %d: %s", code, errOut.String())
+	}
+	cfg := lab.Config{Hops: 3, Flows: 2, Window: plan.inflight, FullPayload: true, Exit: &client.Node{}, Net: plan.net.profile.Network}
+	if err := lab.Validate(cfg); err != nil {
+		t.Fatalf("the node part under lan: %v", err)
+	}
+}
 
 // a runner with few CPUs and SMT has nothing left for the load once the
 // controller's core and the siblings are reserved; that is a skip, not a fault
