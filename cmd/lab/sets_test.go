@@ -17,7 +17,7 @@ import (
 // the configuration a row of a correlation set must carry, as the report
 // writes it
 type setRow struct {
-	traffic, mode, rate, cover, relay string
+	traffic, mode, rate, cover, relay, delay string
 }
 
 // runs one correlation set through the command on three flows over the given
@@ -76,7 +76,7 @@ func runSet(t *testing.T, set string, hops int, suiteName string, want []setRow)
 	}
 	for i, r := range rows {
 		w, bin := want[i/len(bins)], bins[i%len(bins)]
-		got := setRow{r.Traffic, r.Mode, r.Rate, r.CoverEvery, r.RelayPeriod}
+		got := setRow{r.Traffic, r.Mode, r.Rate, r.CoverEvery, r.RelayPeriod, r.RelayDelay}
 		if got != w || r.Bin != bin {
 			t.Errorf("row %d: %+v at %s, want %+v at %s", i, got, r.Bin, w, bin)
 		}
@@ -94,6 +94,14 @@ func runSet(t *testing.T, set string, hops int, suiteName string, want []setRow)
 		if first := rows[i-i%len(bins)]; r.Messages != first.Messages || r.Cells != first.Cells || r.RelayMultiplier != first.RelayMultiplier {
 			t.Errorf("row %d: the windows of one run count %d and %d messages, %d and %d cells, x%v and x%v between relays",
 				i, first.Messages, r.Messages, first.Cells, r.Cells, first.RelayMultiplier, r.RelayMultiplier)
+		}
+		// only rows with a node measure have the shifted observer, and only the
+		// delay level passes cells through a delay stage
+		if measured := r.RelayPeriod != "0s" || r.RelayDelay != "0s"; measured != (r.AUCNodeOffset != nil) {
+			t.Errorf("row %d: auc_node_offset %v with relay period %s and delay %s", i, r.AUCNodeOffset, r.RelayPeriod, r.RelayDelay)
+		}
+		if delayed := r.RelayDelay != "0s"; delayed != (r.RelayDelayedCells > 0) || r.RelayDelayHeldCells > r.RelayDelayedCells {
+			t.Errorf("row %d: %d cells delayed, %d held, with relay delay %s", i, r.RelayDelayedCells, r.RelayDelayHeldCells, r.RelayDelay)
 		}
 		if r.Traffic == "none" && (r.Multiplier > 1 || r.RelayMultiplier > 1) {
 			t.Errorf("row %d: x%v at the entry and x%v between relays without protection, want no frame beyond the messages",
@@ -142,40 +150,42 @@ func runSet(t *testing.T, set string, hops int, suiteName string, want []setRow)
 
 func TestMainSetFromTheCommandLine(t *testing.T) {
 	runSet(t, "main", 2, "gost", []setRow{
-		{"none", "immediate", "0s", "0s", "0s"},
-		{"add-0.5x", "immediate", "0s", "400ms", "0s"},
-		{"add-1x", "immediate", "0s", "200ms", "0s"},
-		{"add-2x", "immediate", "0s", "100ms", "0s"},
-		{"fixed-1x", "constant-rate", "200ms", "0s", "0s"},
-		{"fixed-2x", "constant-rate", "100ms", "0s", "0s"},
-		{"fixed-4x", "constant-rate", "50ms", "0s", "0s"},
+		{"none", "immediate", "0s", "0s", "0s", "0s"},
+		{"add-0.5x", "immediate", "0s", "400ms", "0s", "0s"},
+		{"add-1x", "immediate", "0s", "200ms", "0s", "0s"},
+		{"add-2x", "immediate", "0s", "100ms", "0s", "0s"},
+		{"fixed-1x", "constant-rate", "200ms", "0s", "0s", "0s"},
+		{"fixed-2x", "constant-rate", "100ms", "0s", "0s", "0s"},
+		{"fixed-4x", "constant-rate", "50ms", "0s", "0s", "0s"},
 	})
 }
 
 func TestRatesSetFromTheCommandLine(t *testing.T) {
 	runSet(t, "rates", 4, "c25519", []setRow{
-		{"none", "immediate", "0s", "0s", "0s"},
-		{"fixed-200ms", "constant-rate", "200ms", "0s", "0s"},
-		{"fixed-140ms", "constant-rate", "140ms", "0s", "0s"},
-		{"fixed-100ms", "constant-rate", "100ms", "0s", "0s"},
-		{"fixed-70ms", "constant-rate", "70ms", "0s", "0s"},
-		{"fixed-50ms", "constant-rate", "50ms", "0s", "0s"},
-		{"fixed-35ms", "constant-rate", "35ms", "0s", "0s"},
-		{"fixed-25ms", "constant-rate", "25ms", "0s", "0s"},
+		{"none", "immediate", "0s", "0s", "0s", "0s"},
+		{"fixed-200ms", "constant-rate", "200ms", "0s", "0s", "0s"},
+		{"fixed-140ms", "constant-rate", "140ms", "0s", "0s", "0s"},
+		{"fixed-100ms", "constant-rate", "100ms", "0s", "0s", "0s"},
+		{"fixed-70ms", "constant-rate", "70ms", "0s", "0s", "0s"},
+		{"fixed-50ms", "constant-rate", "50ms", "0s", "0s", "0s"},
+		{"fixed-35ms", "constant-rate", "35ms", "0s", "0s", "0s"},
+		{"fixed-25ms", "constant-rate", "25ms", "0s", "0s", "0s"},
 	})
 }
 
 // relays tick 5% faster than the client: 70 ms * 0.95 = 66.5 ms and
-// 35 ms * 0.95 = 33.25 ms
+// 35 ms * 0.95 = 33.25 ms; the delay level waits half the period of
+// relay-70ms on average, 70 ms * 0.95 / 2 = 33.25 ms, and comes last
 func TestPacedSetFromTheCommandLine(t *testing.T) {
 	runSet(t, "paced", 3, "c25519", []setRow{
-		{"none", "immediate", "0s", "0s", "0s"},
-		{"fixed-70ms", "constant-rate", "70ms", "0s", "0s"},
-		{"relay-70ms", "immediate", "0s", "0s", "66.5ms"},
-		{"both-70ms", "constant-rate", "70ms", "0s", "66.5ms"},
-		{"fixed-35ms", "constant-rate", "35ms", "0s", "0s"},
-		{"relay-35ms", "immediate", "0s", "0s", "33.25ms"},
-		{"both-35ms", "constant-rate", "35ms", "0s", "33.25ms"},
+		{"none", "immediate", "0s", "0s", "0s", "0s"},
+		{"fixed-70ms", "constant-rate", "70ms", "0s", "0s", "0s"},
+		{"relay-70ms", "immediate", "0s", "0s", "66.5ms", "0s"},
+		{"both-70ms", "constant-rate", "70ms", "0s", "66.5ms", "0s"},
+		{"fixed-35ms", "constant-rate", "35ms", "0s", "0s", "0s"},
+		{"relay-35ms", "immediate", "0s", "0s", "33.25ms", "0s"},
+		{"both-35ms", "constant-rate", "35ms", "0s", "33.25ms", "0s"},
+		{"delay-70ms", "immediate", "0s", "0s", "0s", "33.25ms"},
 	})
 }
 

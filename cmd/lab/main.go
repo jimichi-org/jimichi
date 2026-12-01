@@ -40,6 +40,7 @@ type result struct {
 	Rate        string `json:"rate"`
 	CoverEvery  string `json:"cover_every"`
 	RelayPeriod string `json:"relay_period"`
+	RelayDelay  string `json:"relay_delay"`
 	Jitter      string `json:"jitter"`
 	Send        string `json:"send_mean_gap"`
 	Payload     int    `json:"payload_bytes"`
@@ -78,11 +79,15 @@ type result struct {
 
 	DropRate          float64 `json:"drop_rate"`
 	RelayDroppedCells uint64  `json:"relay_dropped_cells"`
-	LatencySamples    int     `json:"latency_samples"`
-	Unanswered        int     `json:"unanswered"`
-	P50               string  `json:"latency_p50,omitempty"`
-	P95               string  `json:"latency_p95,omitempty"`
-	P99               string  `json:"latency_p99,omitempty"`
+	// cells the delay stages passed on and those of them held by the cell
+	// ahead; each echo makes 2h - 1 of them, read with the cells under way
+	RelayDelayedCells   uint64 `json:"relay_delayed_cells"`
+	RelayDelayHeldCells uint64 `json:"relay_delay_held_cells"`
+	LatencySamples      int    `json:"latency_samples"`
+	Unanswered          int    `json:"unanswered"`
+	P50                 string `json:"latency_p50,omitempty"`
+	P95                 string `json:"latency_p95,omitempty"`
+	P99                 string `json:"latency_p99,omitempty"`
 
 	// a closed circuit stops its flow early, so its traces are shorter; the
 	// relay count sums what each relay noticed and can count one circuit twice
@@ -109,6 +114,8 @@ type result struct {
 	Kernel     string `json:"kernel"`
 	// the AUC with the exit trace not shifted by the network, null without a delay
 	AUCZeroOffset *float64 `json:"auc_zero_offset"`
+	// the AUC with the exit trace shifted further by the mean wait of the node measures, null without them; claims on those measures rest on it
+	AUCNodeOffset *float64 `json:"auc_node_offset"`
 	netStatic
 	netRun
 	loadMark
@@ -151,6 +158,9 @@ func variantSet(name string) []variant {
 				variant{fmt.Sprintf("both-%dms", ms), lab.Config{Mode: client.ConstantRate, Rate: d, RelayPeriod: node}},
 			)
 		}
+		// half the period of relay-70ms is the nominal mean wait of a paced hop, so both
+		// levels shift the exit windows alike
+		out = append(out, variant{"delay-70ms", lab.Config{RelayDelay: 70 * time.Millisecond * 95 / 100 / 2}})
 		return out
 	}
 	if name == "rates" {
@@ -198,7 +208,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	binList := fs.String("bins", "100ms", "comma-separated observation windows, each scored on the same runs")
 	repeats := fs.Int("repeats", 1, "runs per configuration")
 	out := fs.String("out", "artifacts", "directory for the json report")
-	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of relay and wire, conversation: block 1, two entry links of one conversation through a mailbox")
+	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, and one level of exponential delay at the relays, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of relay and wire, conversation: block 1, two entry links of one conversation through a mailbox")
 	peerRate := fs.Duration("peer-rate", 200*time.Millisecond, "conversation set: request period of side A; side B fetches at this or twice it")
 	markReplay := fs.String("mark-replay", "", "mark set: replay a mark-v1 observation JSONL without truth")
 	rev := fs.String("rev", "unknown", "code revision recorded in every row")
@@ -581,6 +591,7 @@ type summary struct {
 	// retransmitted over sent segments, over the clean runs that sent any
 	TCPRetransRatio *float64 `json:"tcp_retrans_ratio_median"`
 	AUCZeroOffset   *float64 `json:"auc_zero_offset_median"`
+	AUCNodeOffset   *float64 `json:"auc_node_offset_median"`
 
 	TrueRank        *float64     `json:"true_rank_median"`
 	RankAnonymity   anonymityOut `json:"rank_anonymity"`
@@ -714,7 +725,7 @@ func summariseLines(rows []result, base float64) []summary {
 		g := groups[k]
 		s := summary{Topology: g[0].Topology, Suite: g[0].Suite, NetNetns: k.netns, NetProfile: k.profile, NetDelay: g[0].NetDelay,
 			NetJitter: g[0].NetJitter, NetLoss: g[0].NetLoss, Traffic: k.traffic, Bin: k.bin, Runs: len(g)}
-		var auc, top, mult, relay, p50, ranks, retrans, zero []float64
+		var auc, top, mult, relay, p50, ranks, retrans, zero, node []float64
 		var counts []float64
 		countsDefined := true
 		var pooled []metrics.Score
@@ -753,6 +764,9 @@ func summariseLines(rows []result, base float64) []summary {
 			if r.AUCZeroOffset != nil {
 				zero = append(zero, *r.AUCZeroOffset)
 			}
+			if r.AUCNodeOffset != nil {
+				node = append(node, *r.AUCNodeOffset)
+			}
 			if r.TrueRank != nil {
 				ranks = append(ranks, *r.TrueRank)
 			}
@@ -781,6 +795,9 @@ func summariseLines(rows []result, base float64) []summary {
 		}
 		if len(zero) > 0 {
 			s.AUCZeroOffset = opt(metrics.Median(zero))
+		}
+		if len(node) > 0 {
+			s.AUCNodeOffset = opt(metrics.Median(node))
 		}
 		s.TrueRank = opt(metrics.Median(ranks))
 		// H is pooled over runs and not taken over one run (EXPERIMENT)
@@ -839,6 +856,9 @@ func printSummary(w io.Writer, sum []summary, explicit bool) {
 		note := ""
 		if s.CleanRuns == 1 {
 			note = "  one clean run: its values, not a median"
+		}
+		if s.AUCNodeOffset != nil {
+			note += fmt.Sprintf("  node-offset auc %.3f", *s.AUCNodeOffset)
 		}
 		note += netSummaryNote(explicit, s) + loadNoteSuffix(s.LoadNote)
 		fmt.Fprintf(w, "%-11s %6s %4d %4d %4d %5d %6.3f [%.3f, %.3f] %6.3f %8.2f %8.2f %10s %4d %4d %4d %s%s\n",
@@ -949,6 +969,7 @@ func analyse(run *lab.Run, traffic string, bin time.Duration) (result, detail) {
 		Rate:        cfg.Rate.String(),
 		CoverEvery:  cfg.CoverEvery.String(),
 		RelayPeriod: cfg.RelayPeriod.String(),
+		RelayDelay:  cfg.RelayDelay.String(),
 		Jitter:      cfg.Jitter.String(),
 		Send:        cfg.SendEvery.String(),
 		Payload:     cfg.Payload,
@@ -973,16 +994,18 @@ func analyse(run *lab.Run, traffic string, bin time.Duration) (result, detail) {
 		UndefinedPairs: metrics.UndefinedPairs(scores),
 		CIDegenerate:   ci.Low == ci.High,
 
-		DropRate:          float64(run.Dropped) / float64(run.Sent),
-		RelayDroppedCells: run.RelayDropped,
-		RelayTimedOut:     run.RelayTimedOut,
-		RelayExpired:      run.RelayExpired,
-		RelayRefused:      run.RelayRefused,
-		LatencySamples:    len(run.Latency),
-		Unanswered:        run.Unanswered,
-		P50:               percentile(run.Latency, 0.5),
-		P95:               percentile(run.Latency, 0.95),
-		P99:               percentile(run.Latency, 0.99),
+		DropRate:            float64(run.Dropped) / float64(run.Sent),
+		RelayDroppedCells:   run.RelayDropped,
+		RelayDelayedCells:   run.RelayDelayed,
+		RelayDelayHeldCells: run.RelayDelayHeld,
+		RelayTimedOut:       run.RelayTimedOut,
+		RelayExpired:        run.RelayExpired,
+		RelayRefused:        run.RelayRefused,
+		LatencySamples:      len(run.Latency),
+		Unanswered:          run.Unanswered,
+		P50:                 percentile(run.Latency, 0.5),
+		P95:                 percentile(run.Latency, 0.95),
+		P99:                 percentile(run.Latency, 0.99),
 
 		RelayBrokenCircuits: run.RelayBroken,
 		BrokenFlows:         run.BrokenFlows,
@@ -1003,6 +1026,12 @@ func analyse(run *lab.Run, traffic string, bin time.Duration) (result, detail) {
 	}
 	if exitAt > 0 {
 		res.AUCZeroOffset = opt(zeroOffsetAUC(run, entry, bin))
+	}
+	// without padding a delayed exit trace is shifted by several windows, which
+	// the main AUC would count as protection; this one is what claims on the
+	// node measures rest on
+	if node := lab.NodeOffset(cfg); node > 0 {
+		res.AUCNodeOffset = opt(shiftedAUC(run, entry, bin, exitAt+node))
 	}
 	return res, detail{Topology: echoTopology, Traffic: traffic, Bin: bin.String(), Entry: entry, Exit: exit, Scores: matrix}
 }
@@ -1058,7 +1087,13 @@ func write(stdout io.Writer, dir, base string, v any) error {
 // the point AUC of the same windows with the exit trace left where the
 // observer saw it, the artefact the offsets remove
 func zeroOffsetAUC(run *lab.Run, entry [][]float64, bin time.Duration) float64 {
-	events := sinceOrigin(run.Exit, run.Origin)
+	return shiftedAUC(run, entry, bin, 0)
+}
+
+// the point AUC of the same entry windows against exit windows opening offset
+// after them
+func shiftedAUC(run *lab.Run, entry [][]float64, bin time.Duration, offset time.Duration) float64 {
+	events := sinceOrigin(run.Exit, run.Origin+offset)
 	exit := make([][]float64, len(events))
 	for i, e := range events {
 		exit[i] = metrics.Bin(e, run.Config.Duration, bin)
@@ -1076,7 +1111,7 @@ func setupFailedResult(cfg lab.Config, traffic string, bin time.Duration) result
 	return result{
 		Topology: echoTopology, Traffic: traffic, Bin: bin.String(), Seed: cfg.Seed, Suite: cfg.Suite.String(),
 		Mode: modeName(cfg.Mode), Rate: cfg.Rate.String(), CoverEvery: cfg.CoverEvery.String(), RelayPeriod: cfg.RelayPeriod.String(),
-		Jitter: cfg.Jitter.String(), Send: cfg.SendEvery.String(), Payload: cfg.Payload, Duration: cfg.Duration.String(),
+		RelayDelay: cfg.RelayDelay.String(), Jitter: cfg.Jitter.String(), Send: cfg.SendEvery.String(), Payload: cfg.Payload, Duration: cfg.Duration.String(),
 		Flows: cfg.Flows, Hops: cfg.Hops, FlowClosed: []bool{}, FlowClosedAfter: []string{},
 	}
 }

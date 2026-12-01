@@ -448,7 +448,7 @@ func TestFailedSetupIsCountedUnderAProfileOnly(t *testing.T) {
 		t.Fatalf("status %d, stderr %q", status, stderr)
 	}
 	rows := readNetReport[[]result](t, dir, "correlation-")
-	if len(rows) != 7 || !rows[1].NetSetupFailed || rows[0].NetSetupFailed || rows[1].Traffic != "fixed-70ms" {
+	if len(rows) != 8 || !rows[1].NetSetupFailed || rows[0].NetSetupFailed || rows[1].Traffic != "fixed-70ms" {
 		t.Fatalf("rows %s", encode(t, rows))
 	}
 	sum := readNetReport[[]summary](t, dir, "summary-")
@@ -499,14 +499,14 @@ func TestProfilesRunInBlocks(t *testing.T) {
 			t.Fatalf("status %d, stderr %q", status, stderr)
 		}
 		if net == "lan,wan30,wan100" {
-			if got := readNetReport[[]comparison](t, dir, "compare-"); len(got) != 2*7*1 {
-				t.Errorf("%d comparisons, want two profiles against lan on 7 variants", len(got))
+			if got := readNetReport[[]comparison](t, dir, "compare-"); len(got) != 2*8*1 {
+				t.Errorf("%d comparisons, want two profiles against lan on 8 variants", len(got))
 			}
 		}
 		return s.calls
 	}
 	one := sequence("")
-	if len(one) != 14 {
+	if len(one) != 16 {
 		t.Fatalf("%d runs", len(one))
 	}
 	for i, cfg := range one {
@@ -515,7 +515,7 @@ func TestProfilesRunInBlocks(t *testing.T) {
 		}
 	}
 	three := sequence("lan,wan30,wan100")
-	if len(three) != 42 || !slices.EqualFunc(three, sequence("lan,wan30,wan100"), func(a, b lab.Config) bool { return a.Net == b.Net && a.Seed == b.Seed }) {
+	if len(three) != 48 || !slices.EqualFunc(three, sequence("lan,wan30,wan100"), func(a, b lab.Config) bool { return a.Net == b.Net && a.Seed == b.Seed }) {
 		t.Fatalf("%d runs, or two invocations differ", len(three))
 	}
 	for b := 0; b < 14; b++ {
