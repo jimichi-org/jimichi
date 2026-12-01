@@ -1,16 +1,18 @@
 # the host side of the load record of a series, hostload-v1: every Period
 # seconds the cumulative processor time of the host, of the WSL VM process, of
 # its worker and compute service, of other VM processes and of itself, in 100 ns
-# units, with the monotonic clock in QPC ticks. It only reads counters: one
-# GetSystemTimes and one NtQuerySystemInformation per sample, no WMI. It stops
-# on the stop file, when its parent is gone or after MaxHours, with a last
-# line "# stop"
+# units, with the monotonic clock in QPC ticks. Add-Type of Windows PowerShell
+# compiles the sampler once, through csc.exe with its files in %TEMP%; after
+# that it only reads counters, one GetSystemTimes and one
+# NtQuerySystemInformation per sample, no WMI, and writes only its record. No
+# process name but those of the VM goes into the record. It stops on the stop
+# file, when its parent is gone or after MaxHours, with a last line "# stop"
 #
-#   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File hostload.ps1 -Out f.log -Stop f.stop [-ParentPid n] [-Period 2] [-MaxHours 24]
+#   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File hostload.ps1 -Out f.log -Stop f.stop -ParentPid n [-Period 2] [-MaxHours 24]
 param(
 	[Parameter(Mandatory = $true)][string]$Out,
 	[Parameter(Mandatory = $true)][string]$Stop,
-	[int]$ParentPid = 0,
+	[Parameter(Mandatory = $true)][int]$ParentPid,
 	[double]$Period = 2,
 	[double]$MaxHours = 24
 )
@@ -51,7 +53,6 @@ namespace JimichiHostLoad {
 			public string Wall;
 			public long Busy, Total, VM, VMAux, VMOther, Self;
 			public string VMPids;
-			public List<Proc> Procs;
 			public List<string> Found;
 		}
 
@@ -132,10 +133,9 @@ namespace JimichiHostLoad {
 			}
 			s.Busy = kernel + user - idle;
 			s.Total = kernel + user;
-			s.Procs = Processes();
 			s.Found = new List<string>();
 			List<long> vmPids = new List<long>();
-			foreach (Proc p in s.Procs) {
+			foreach (Proc p in Processes()) {
 				if (p.Pid == self) {
 					s.Self += p.Time;
 					continue;
@@ -163,57 +163,16 @@ namespace JimichiHostLoad {
 			return s;
 		}
 
-		// the process name with the largest growth since the previous top,
-		// summed over its processes, without Idle, the VM processes and itself
-		static string Top(Snap before, Snap now, long self, double qpf) {
-			Dictionary<long, Proc> old = new Dictionary<long, Proc>();
-			foreach (Proc p in before.Procs) {
-				old[p.Pid] = p;
-			}
-			Dictionary<string, long> grown = new Dictionary<string, long>();
-			foreach (Proc p in now.Procs) {
-				if (p.Pid == 0 || p.Pid == self || Kind(p.Name) != "") {
-					continue;
-				}
-				long d = p.Time;
-				Proc o;
-				if (old.TryGetValue(p.Pid, out o) && o.Name == p.Name) {
-					d -= o.Time;
-				}
-				string name = Bare(p.Name);
-				long sum;
-				grown.TryGetValue(name, out sum);
-				grown[name] = sum + d;
-			}
-			string top = "";
-			long most = -1;
-			foreach (KeyValuePair<string, long> kv in grown) {
-				if (kv.Value > most) {
-					top = kv.Key;
-					most = kv.Value;
-				}
-			}
-			double seconds = (now.Mono - before.Mono) / qpf;
-			if (top == "" || seconds <= 0) {
-				return "";
-			}
-			double cores = most / 1e7 / seconds;
-			return " top=" + top.Replace(' ', '_').Replace('=', '_') + ":" + cores.ToString("F2", CultureInfo.InvariantCulture);
-		}
-
-		static string Line(Snap s, string top) {
+		static string Line(Snap s) {
 			CultureInfo c = CultureInfo.InvariantCulture;
 			return s.Wall + " mono=" + s.Mono.ToString(c) + " busy=" + s.Busy.ToString(c) + " total=" + s.Total.ToString(c) +
 				" vm=" + s.VM.ToString(c) + " vmaux=" + s.VMAux.ToString(c) + " vmother=" + s.VMOther.ToString(c) +
-				" self=" + s.Self.ToString(c) + " vmpids=" + s.VMPids + top;
+				" self=" + s.Self.ToString(c) + " vmpids=" + s.VMPids;
 		}
 
 		static bool Done(string stop, Process parent, long end) {
 			if (File.Exists(stop) || Stopwatch.GetTimestamp() >= end) {
 				return true;
-			}
-			if (parent == null) {
-				return false;
 			}
 			try {
 				return parent.HasExited;
@@ -229,13 +188,14 @@ namespace JimichiHostLoad {
 			if (!(period > 0)) {
 				throw new ArgumentException("Period must be above 0");
 			}
-			Process parent = null;
-			if (parentPid > 0) {
-				try {
-					parent = Process.GetProcessById(parentPid);
-				} catch (ArgumentException) {
-					return;
-				}
+			if (parentPid <= 0) {
+				throw new ArgumentException("ParentPid must be above 0");
+			}
+			Process parent;
+			try {
+				parent = Process.GetProcessById(parentPid);
+			} catch (ArgumentException) {
+				return;
 			}
 			long self = Process.GetCurrentProcess().Id;
 			double qpf = Stopwatch.Frequency;
@@ -246,24 +206,16 @@ namespace JimichiHostLoad {
 			using (StreamWriter w = new StreamWriter(new FileStream(output, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete), new UTF8Encoding(false))) {
 				w.NewLine = "\n";
 				w.AutoFlush = true;
-				Snap last = null, topped = null;
+				Snap last = null;
 				long k = 0;
-				int count = 0;
 				while (true) {
 					Snap s = Take(self);
 					if (last == null) {
 						w.WriteLine("# hostload-v1 os=windows cpus=" + Environment.ProcessorCount.ToString(c) + " hz=10000000 qpf=" +
 							Stopwatch.Frequency.ToString(c) + " period=" + period.ToString("R", c) + " vmproc=" + string.Join(",", s.Found.ToArray()) +
 							" tool=hostload.ps1");
-						topped = s;
 					}
-					string top = "";
-					count++;
-					if (count % 5 == 0) {
-						top = Top(topped, s, self, qpf);
-						topped = s;
-					}
-					w.WriteLine(Line(s, top));
+					w.WriteLine(Line(s));
 					last = s;
 					k++;
 					long now = Stopwatch.GetTimestamp();

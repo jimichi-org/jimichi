@@ -143,10 +143,18 @@ trap 'code=$?; stop_sampler; if [ -n "$stamp" ] && [ -z "$down" ]; then bash "$n
 if [ "${HOSTLOAD:-on}" != off ]; then
 	case "$(uname -s)" in
 		MINGW* | MSYS* | CYGWIN*)
+			# the sampler stops when this shell is gone, so a sweep killed before its
+			# trap does not leave it writing
+			parent=$(cat "/proc/$$/winpid" 2>/dev/null || true)
+			if ! [[ "$parent" =~ ^[1-9][0-9]*$ ]]; then
+				echo "no Windows pid of this shell for the host sampler; HOSTLOAD=off runs without it" >&2
+				exit 2
+			fi
 			rm -f "$host_stop"
-			# Bypass holds for this process alone; the script only reads counters
+			# Bypass holds for this process alone; past a one-time compile into %TEMP%
+			# the script only reads counters and writes its record
 			powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(winpath "$(dirname "$0")/hostload.ps1")" \
-				-Out "$(winpath "$host_log")" -Stop "$(winpath "$host_stop")" -ParentPid "$(cat "/proc/$$/winpid" 2>/dev/null || echo 0)" </dev/null &
+				-Out "$(winpath "$host_log")" -Stop "$(winpath "$host_stop")" -ParentPid "$parent" </dev/null &
 			sampler=$!
 			started=""
 			for ((k = 0; k < wait_for * 5; k++)); do

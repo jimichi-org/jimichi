@@ -12,11 +12,18 @@ import (
 )
 
 // the stand-ins of the host record: the sampler writes its header and a
-// sample, then waits for its stop file; uname names the host; sleep records
-// whole seconds and sleeps fractions; date hands out the stamps and the host
+// sample, then waits for its stop file; uname names the host; cat gives the
+// Windows pid of the shell as WINPID, 4242 when unset; sleep records whole
+// seconds and sleeps fractions; date hands out the stamps and the host
 // readings of the probe in turn and converts dockerd's time as date does;
 // docker records its calls and answers info with dockerd's time
 var loadStandIns = map[string]string{
+	"cat": `#!/usr/bin/env bash
+case "$*" in
+  /proc/*/winpid) echo "${WINPID-4242}" ;;
+  *) exec "$REAL_CAT" "$@" ;;
+esac
+`,
 	"powershell.exe": `#!/usr/bin/env bash
 echo "powershell $*" >>"$DOCKER_CALLS"
 while [ $# -gt 0 ]; do
@@ -77,10 +84,10 @@ func systemTime(t string) string { return "1970-01-01T00:" + t + "Z" }
 func runLoadSweep(t *testing.T, profiles bool, hosttime, systime []string, env []string, args ...string) loadSweep {
 	t.Helper()
 	shell := bash(t)
-	found, err := fixture(t, shell, "-c", "command -v date && command -v sleep").Output()
+	found, err := fixture(t, shell, "-c", "command -v date && command -v sleep && command -v cat").Output()
 	tools := strings.Fields(string(found))
-	if err != nil || len(tools) != 2 {
-		t.Skipf("no date or sleep for the stand-ins: %v", err)
+	if err != nil || len(tools) != 3 {
+		t.Skipf("no date, sleep or cat for the stand-ins: %v", err)
 	}
 	gitEnv, root, _ := sweepTree(t)
 	stand, bin := t.TempDir(), t.TempDir()
@@ -105,7 +112,7 @@ func runLoadSweep(t *testing.T, profiles bool, hosttime, systime []string, env [
 	cmd := fixture(t, shell, append([]string{script(t, "sweep.sh")}, args...)...)
 	cmd.Dir = root
 	cmd.Env = append(gitEnv, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "DOCKER_CALLS="+filepath.ToSlash(log),
-		"STAND="+filepath.ToSlash(stand), "HOSTLOAD_WAIT=5", "REAL_DATE="+tools[0], "REAL_SLEEP="+tools[1])
+		"STAND="+filepath.ToSlash(stand), "HOSTLOAD_WAIT=5", "REAL_DATE="+tools[0], "REAL_SLEEP="+tools[1], "REAL_CAT="+tools[2])
 	cmd.Env = append(cmd.Env, env...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
@@ -197,7 +204,8 @@ func TestSweepLoadOrder(t *testing.T) {
 			}
 		}
 		if !strings.Contains(r.calls[run], " -host-load /out/hostload-20261201-120001.log -host-clock -0.300000,0.200000 -set paced -flows 3") ||
-			!strings.Contains(r.calls[sampler], "hostload-20261201-120001.log") || !strings.Contains(r.calls[sampler], "-ExecutionPolicy Bypass") {
+			!strings.Contains(r.calls[sampler], "hostload-20261201-120001.log") || !strings.Contains(r.calls[sampler], "-ExecutionPolicy Bypass") ||
+			!strings.Contains(r.calls[sampler], " -ParentPid 4242") {
 			t.Fatalf("lab code %s: sampler %q, run %q", code, r.calls[sampler], r.calls[run])
 		}
 		if got := lastLine(r.stdout); got != "clock after: ok [-0.300000, 0.200000]" {
@@ -233,8 +241,9 @@ func TestSweepLoadUnderProfiles(t *testing.T) {
 
 // T19: a set without the mark gets no flags but its record; HOSTLOAD=off
 // starts no sampler and probes nothing; a pause that is no whole number, a
-// record of the caller, a sampler without a header and a directory outside
-// artifacts stop before the run; a host that is not Windows starts no sampler
+// record of the caller, a sampler without a header, a shell without a Windows
+// pid for the sampler to watch and a directory outside artifacts stop before
+// the run; a host that is not Windows starts no sampler
 func TestSweepLoadRefusals(t *testing.T) {
 	host, sys := steadyProbes(10)
 	has := func(calls []string, prefix string) bool {
@@ -261,6 +270,8 @@ func TestSweepLoadRefusals(t *testing.T) {
 		{[]string{"SWEEP_SETTLE=0"}, []string{"-host-clock=0,1"}},
 		{[]string{"SWEEP_SETTLE=0", "SWEEP_OUT=/tmp/x"}, []string{"-set", "main"}},
 		{[]string{"SWEEP_SETTLE=0", "SWEEP_OUT=artifacts/../x"}, []string{"-set", "main"}},
+		{[]string{"SWEEP_SETTLE=0", "WINPID="}, []string{"-set", "main"}},
+		{[]string{"SWEEP_SETTLE=0", "WINPID=0"}, []string{"-set", "main"}},
 	} {
 		r := runLoadSweep(t, false, host, sys, c.env, c.args...)
 		if r.status != 2 || len(r.calls) != 0 {
