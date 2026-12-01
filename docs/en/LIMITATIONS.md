@@ -6,9 +6,27 @@ English | [Русский](../ru/LIMITATIONS.md)
   series run all nodes and clients in one process over loopback; the node part of the perf set runs
   one node in a child process of `lab/perf` on pinned CPUs of the same host and a heartbeat process
   on the reserved CPU that measures only the lateness of its own timer; `lab/nodeview` launches
-  its own participants in separate processes on the same host. Network delay, loss and jitter are neither
-  reproduced nor emulated; network emulation is planned
-  ([#46](https://github.com/jimichi-org/jimichi/issues/46)). These are not independent operators.
+  its own participants in separate processes on the same host. These are not independent operators.
+- Network emulation exists (EXPERIMENT, "Network profiles"): the profiles lan, wan30 and wan100
+  through netem of the Linux kernel in the netns of a holder (`scripts/netem.sh lab-up`) and on the
+  veth of pods in kind (`netem.sh kind`); the series over the profiles is planned. The published
+  series ran on the bare loopback. Bounds of the model:
+  - modelled are the delay of one traversal, uniform jitter and independent Bernoulli loss, the
+    same on every link;
+  - not modelled are a rate, queues and competing traffic, bursty loss, heavy tails, asymmetric
+    directions and heterogeneous links; an AUC under a profile bounds a real network neither from
+    above nor from below;
+  - in kind the traffic on a veth comes after GSO and GRO of the pod and the node, and a loss may
+    take a whole GSO packet; kind shows the profile is in place, the numbers come from lab alone;
+  - blocks 2-5 ran on loopback only, block 6 measures only latency under a profile;
+  - under loss a stalled link builds a tail in the queue of the relay pacer (64 cells), and its
+    overflow closes the circuit; the lines both-35ms and both-70ms under wan100 may stay without a
+    median claim; a change of the pacer belongs to
+    [#44](https://github.com/jimichi-org/jimichi/issues/44);
+  - a setup that fails under loss (the link handshake with its 2 s limit) counts as
+    net_setup_failed, and the node limits do not change between profiles;
+  - the randomness of netem is not seeded, and the network probe runs before and after a run, not
+    during it.
 - One/two-node observation in `lab/nodeview` covers actual API buffers and metadata of the own
   layer, transport and Deliver. It neither snapshots all memory nor proves other copies absent.
   Same-user processes have separate address spaces but are not isolated from each other's OS
@@ -662,8 +680,9 @@ English | [Русский](../ru/LIMITATIONS.md)
   Block 3 measures the request and record views at the cooperating mailbox. The observation of the
   entry links of a conversation is implemented (`cmd/lab -set conversation`, block 1), its series is
   planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)). The
-  distinguisher sees ideal timestamps, on loopback in one process, without network noise
-  ([#46](https://github.com/jimichi-org/jimichi/issues/46)), and the labels of cells come from a
+  distinguisher sees ideal timestamps in one process; it was measured on loopback, and under a
+  network profile the set may run, but r_next then belongs to the reply to an earlier cell and
+  changes its meaning (EXPERIMENT, block 7), and the labels of cells come from a
   wrapper of the client's provider in the lab, which the observer does not have: this estimates
   distinguishability with the truth known on the testbed, not an attack in a network.
 - The conversation topology (EXPERIMENT, block 1, `cmd/lab -set conversation`) measures only the
@@ -688,15 +707,16 @@ English | [Русский](../ru/LIMITATIONS.md)
     the instrument;
   - a failed seal leaves the message in the client queue without a counter; such a run falls among
     the limited runs by the messages undelivered after the drain;
-  - every client and relay runs in one process on loopback, without network noise
-    ([#46](https://github.com/jimichi-org/jimichi/issues/46)) and without connection signals
+  - every client and relay runs in one process on loopback, without network noise (the set takes
+    no network profile) and without connection signals
     ([#43](https://github.com/jimichi-org/jimichi/issues/43)).
 - The block 7 set runs relays without own-clock sending, so its result does not describe the testbed
   relays, which send on their own clocks. Without it the exit answers a payload cell after handling
   it and a cover cell at once, and the features r_next and r_idx see that difference at a constant
   rate too. The feature r_idx exists only without relays sending on their own clocks: with it,
   padding frames travel back to the client too, and the k-th backward frame is no longer the reply
-  to the k-th cell. A reply on loopback comes some tens of microseconds after its cell, so the set
+  to the k-th cell. A reply on loopback comes some tens of microseconds after its cell (true on
+  loopback; under a profile the reply is an echo round trip away), so the set
   does not start when the monotonic clock of the host moves in steps above 10 µs: the reply would be
   marked at the reading of its cell. This happens on Windows, where the step is about 0.5 ms; on
   Linux it is below a microsecond.
