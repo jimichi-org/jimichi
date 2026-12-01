@@ -73,7 +73,8 @@ func sweep(t *testing.T, change func(t *testing.T, env []string, root string)) (
 	recorded := filepath.Join(bin, "calls")
 	cmd := fixture(t, shell, script(t, "sweep.sh"), "-flows", "3")
 	cmd.Dir = root
-	cmd.Env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "DOCKER_CALLS="+filepath.ToSlash(recorded))
+	cmd.Env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "DOCKER_CALLS="+filepath.ToSlash(recorded),
+		"HOSTLOAD=off", "SWEEP_SETTLE=0")
 	var errOut bytes.Buffer
 	cmd.Stderr = &errOut
 	err = cmd.Run()
@@ -367,7 +368,7 @@ func sweepProfiles(t *testing.T, stats string, env []string, args ...string) (st
 	cmd := fixture(t, shell, append([]string{script(t, "sweep.sh")}, args...)...)
 	cmd.Dir = root
 	cmd.Env = append(gitEnv, "PATH="+s.bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"DOCKER_CALLS="+filepath.ToSlash(log), "STAND="+filepath.ToSlash(s.dir))
+		"DOCKER_CALLS="+filepath.ToSlash(log), "STAND="+filepath.ToSlash(s.dir), "HOSTLOAD=off", "SWEEP_SETTLE=0")
 	cmd.Env = append(cmd.Env, env...)
 	var errOut bytes.Buffer
 	cmd.Stderr = &errOut
