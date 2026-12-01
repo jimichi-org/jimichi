@@ -20,8 +20,8 @@ phases and for each flow's gaps are derived from it (splitmix64). Neighbouring r
 share no random sequence. The chains sampled in block 3 are drawn from a stream of their own,
 derived from the seed in the same way. The seeds of the training runs of block 7 come from the base
 seed through a stream of their own, and the shift and the permutation of the labels of its null
-level from streams of their own of the run's seed. The phases of node clocks come from the node's
-own generator, not from the seed, as in a real deployment. Every report row records the
+level from streams of their own of the run's seed. The phases of node clocks and the draws of the
+node delay come from the node's own generator, not from the seed, as in a real deployment. Every report row records the
 configuration, the seeds, the code revision, the run window, loadavg before and after and the load
 mark (section "Host load") for these traffic sets. Block 4 records its own schedule and environment without seeded secrets.
 
@@ -37,7 +37,7 @@ series is recorded: the variants A2 and A1 do not distinguish, the controls pass
 |---|---|---|
 | A1 | Passive on both sides | timestamps and packet sizes on the client-to-entry and exit-to-recipient links. The observation point is implemented in two topologies (block 1): in the echo topology the lab observer takes the link into the last node as the far side, and the last node echoes the message back; in the conversation topology the observer sees the entry links of both sides of a conversation through a mailbox, and the series of the conversation topology is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)) |
 | A2 | Passive on one side | the same, but only at the entry |
-| A3 | Active network | delays, duplicates and drops cells, embeds a timing watermark in a flow |
+| A3 | Active network | delays, duplicates and drops cells, embeds a timing watermark in a flow; a dropped, copied or reordered link frame closes the link and the circuit (block 2) |
 | A4 | Node compromise | full access to some of the nodes, including process memory: one or two of the three nodes of a chain, k of the N nodes a client draws its chains from |
 | A5 | Local on a machine | memory and disk of a node or a client during a session and after |
 | A6 | Local with history | several states of the container file: snapshots over time, backups, earlier versions |
@@ -256,8 +256,8 @@ Order and pairs: a block is (variant, repeat). Inside a block the profiles run o
 an order derived from the seed (stream StreamNetOrder); the seed of a repeat does not depend on the
 profile. A pair (lan, p) of one repeat is minutes apart. Realised client phases coincide only for
 variants without a schedule (none): with a schedule the setup takes longer under a profile, and the
-phases drift apart while sharing the draws. Phases of relay clocks are never seeded, under any
-profile. Under a profile the setup takes longer than a millisecond to cross the chain, but the
+phases drift apart while sharing the draws. Phases of relay clocks and draws of the node delay
+are never seeded, under any profile. Under a profile the setup takes longer than a millisecond to cross the chain, but the
 first phase of a relay pacer is still random, so a relay clock does not share the client's phase
 under a profile either. The randomness of netem is not seeded: repeatability is only in distribution.
 
@@ -513,9 +513,10 @@ verdict comes only after lab exits:
 ### Block 1. Flow linking, adversary A1
 
 Status: partly implemented. The lab runs the baseline attack over the series with cover traffic,
-a constant rate at the client and nodes on their own clocks in the echo topology; the correlator of
-the two entries of the conversation topology is implemented, its series is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)); the
-rest of this block is planned.
+a constant rate at the client, nodes on their own clocks and one level of exponential delay at the
+nodes in the echo topology; the series of the delay level is planned ([#N](https://github.com/jimichi-org/jimichi/issues/N)); the correlator of the
+two entries of the conversation topology is implemented, its series is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)); the rest of
+this block is planned.
 
 Baseline attack, implemented: Pearson correlation of cell counts per window on the client-entry
 link and on the link into the last node, every entry flow against every exit flow. Stronger
@@ -524,12 +525,19 @@ lengths, autocorrelation), trained on one sample and evaluated on another, split
 deep-learning correlator as the strongest adversary is planned as well
 ([#67](https://github.com/jimichi-org/jimichi/issues/67)).
 
+Beside it an informed observer: the windows of the link to the exit are shifted further forward by
+the expected wait of the node measures, (h - 1)(period/2 + mean delay), the field auc_node_offset;
+null without node measures. The main field auc is shifted by the network delay only, as in the
+published series, and for rows with node measures serves only comparability with them. Claims on
+the node measures (clocks, delay) and comparisons of their levels rest on auc_node_offset: without
+padding a constant shift of several windows would otherwise pass for protection. A shift search and
+a learned correlator ([#67](https://github.com/jimichi-org/jimichi/issues/67)) are stronger.
+
 | Factor | Levels | Topology |
 |---|---|---|
 | Cover traffic | none, 0.5 of payload, 1.0, 2.0 | echo |
 | Client schedule | at once, constant rate where a payload takes the slot of a cover cell | echo |
-| Cell size | constant; a variable size is not implemented: the cell has one size and no switch, so this factor is not measured. Message size classes are planned ([#68](https://github.com/jimichi-org/jimichi/issues/68)) | both |
-| Node delay | none, sending on the node's own clock; uniform, exponential and batching by k cells are planned ([#45](https://github.com/jimichi-org/jimichi/issues/45), [#82](https://github.com/jimichi-org/jimichi/issues/82)) | echo; relay clocks are off in the conversation |
+| Node delay | none; sending on the node's own clock (-period); an exponential delay per cell with a mean of 33.25 ms that keeps the order (-delay, level delay-70ms of the paced set) | echo; relay clocks and delay are off in the conversation |
 | Concurrent flows | 2, 5, 10, 20 | echo; K conversations in the conversation, from the pilot |
 | A record in every request (CoverPuts) | yes, no | conversation |
 | Fetch schedule of the recipient | BRate = ARate, BRate = 2 ARate | conversation |
@@ -537,10 +545,67 @@ deep-learning correlator as the strongest adversary is planned as well
 | Primitive suite | GOST, X25519 | both |
 | Network profile | lan, wan30, wan100 (section "Network profiles"); series recorded at 8b7b963 | echo |
 
+Not factors of the block:
+
+- Uniform delay: the plan of the work has one level; the exponential one is taken because it has an
+  exact test of its distribution and a closed model of the held cells (held share, mean, tail). A
+  second shape would double the series without a new question. The memorylessness of the
+  exponential buys nothing here: the order is kept and nothing is mixed.
+- Batching by k cells: every circuit runs over a connection of its own and a second setup on a
+  taken link is dropped, so there is nothing to gather on a link; a batch of cells of one circuit
+  under strict order is a delay up to the k-th cell. Mixing across circuits is a separate measure
+  ([#82](https://github.com/jimichi-org/jimichi/issues/82)).
+- Variable cell size: the size is fixed by the format, 512 bytes, with no switch; the
+  indistinguishability of payload, cover and control cells rests on it. Message size classes
+  ([#68](https://github.com/jimichi-org/jimichi/issues/68)).
+
 Plan: one factor at a time against the baseline, then a full factorial over the subset where cover
-traffic and delay are expected to interact. The headline result is the curve of bandwidth
+traffic and the node measures (clocks, delay) are expected to interact. The headline result is the curve of bandwidth
 multiplier against attack AUC; confidence intervals across runs are planned with the full series
 ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
+
+#### Node delay
+
+Status: implemented, series planned ([#N](https://github.com/jimichi-org/jimichi/issues/N)). A node with `-delay` (the field lab.Config.RelayDelay,
+level delay-70ms of the paced set) holds every data cell for an exponential time of mean μ.
+
+| What | How |
+|---|---|
+| Rule | cell i of one circuit and direction: a_i the arrival after the counter check and the key work, X_i ~ Exp(μ) independent, it leaves at due_i = max(a_i + X_i, due_(i-1)); a cell is held when a_i + X_i < due_(i-1) |
+| Where | a stage on every direction of the circuit: forward at the entry and the middle, backward at the middle and the entry, the exit's reply; before the queue of the node clock, without a clock before the write to the link; at h = 3 five stages per round trip |
+| Not held | the setup control cell (the node writes it before the stages exist), padding (the pacer makes it after the stage), opening and closing of connections |
+| Client cover | held: the node cannot tell it; the exit can, but holds the cover reply the same way, or the timing would give away the real ones |
+| Draw | 8 bytes of crypto/rand, U = (k + 1)/2^53 in (0, 1], X = -μ ln U truncated to the nanosecond; X is at most 53 ln 2 μ = 36.7 μ; the node takes no seed |
+| Run drain | 300 ms + 4h (Rate + RelayPeriod + Jitter) + 8h RelayDelay: 1098 ms for delay-70ms, as for relay-70ms; the tail of five stages without held cells beyond it P(Gamma(5) > 33.02) = 2.6e-10 |
+| Combinations | the lab refuses RelayDelay with a mark, an external exit and the conversation topology: their relays do not turn the delay on |
+
+- The measure only blurs the timing of the cells of one circuit and mixes nothing: the counter
+  order is kept, and with one circuit per connection there is nothing on a link to mix. No claim
+  of unlinkability or mixing rests on it.
+- Difference from a FIFO delay (a pause Exp(μ) before each cell of a queue, leaving at
+  max(a_i, t_(i-1)) + X_i): the realised FIFO delay depends on the load, with Poisson arrivals
+  μ/(1 - ρ) on average, ρ = λμ, and is unbounded at ρ ≥ 1. Two cells at one moment: the node's rule
+  gives the second E[max(X_1, X_2)] = 1.5 μ, FIFO 2 μ. A burst of k cells under the node's rule
+  leaves in H_k groups on average (the record times of the draws), the last at about μ H_k.
+- The parameter μ = 70 × 0.95 / 2 = 33.25 ms is fixed before the series, at an equal nominal mean
+  wait with relay-70ms: half the period 66.5 ms is the nominal wait for a tick at a uniform phase,
+  over the five steps of a round trip 5 × 33.25 = 166.25 ms for both levels, and the shift up to
+  the link to the exit (h - 1) × 33.25 = 66.5 ms. The levels are equal in the nominal mean, not in
+  delay: the median of a sum of five Exp(μ) is 4.671 μ. The round-trip medians of both levels are
+  given side by side from one series, and the levels are not called equal in delay.
+- Model of the held cells with Poisson arrivals of rate λ (exact for the first stage):
+  P(D ≤ t) = (1 - e^(-t/μ)) exp(-ρ e^(-t/μ)), held share 1 - (1 - e^(-ρ))/ρ. On the stand a client
+  sends once per 200 ms on average, ρ = 0.16625: 7.9% held, E[D] = 1.081 μ. The node counts the held
+  cells itself (relay_delay_held_cells).
+- Comparisons (section "Comparisons"): delay-70ms against none, its auc_node_offset against the auc
+  of the row none, in the full series ([#23](https://github.com/jimichi-org/jimichi/issues/23)) by Wilcoxon's test in the Holm family of the factor
+  "Node delay" together with relay-*; against relay-70ms, both by auc_node_offset, descriptively or
+  as a family of its own; the rank-biserial correlation next to every p; equality of the levels
+  only by equivalence with a margin set before the series. In a series of 5 repeats everything is
+  descriptive: the lowest Wilcoxon p at 5 pairs is 0.0625. The sign of the difference is checked on
+  the unflagged part of the summary.
+- Pairs by repeat share the client gaps and phases; the clock phases and delay draws of the nodes
+  are each run's own, so the pairs of delay-70ms are weaker than those of the client levels.
 
 #### Conversation topology
 
@@ -679,9 +744,26 @@ candidates and their flows differ.
 
 Status: the registered series is complete in `cmd/lab -set mark`; historical measured revision
 f0f188539ca9241b67ad6593f1e66687e80ed967. This is a separate local loopback echo experiment
-with six real clients and three real relays. Batching remains a separate planned feature
-([#82](https://github.com/jimichi-org/jimichi/issues/82)); this experiment preserves production
-encryption, queues, padding and timeout policy.
+with six real clients and three real relays. This experiment preserves production encryption,
+queues, padding and timeout policy.
+
+Why a mark by delay. A link frame between neighbours is encrypted with the frame number in the
+nonce, and a node takes a cell of a circuit only with the next counter, forward and backward; the
+counter is in the nonce of the layer as well. Therefore:
+
+- a dropped, copied, reordered or replaced frame on a link closes the link and the circuit with it;
+  the client sees this in flow_closed and broken_flows, while the count of circuits closed by a
+  node does not grow;
+- a participating node that breaks the counter order (a drop or a copy without renumbering) closes
+  the circuit at the next node: relay_broken_circuits;
+- renumbering after a drop does not pass the layer at the next node: the cell is dropped
+  (relay_dropped_cells), the circuit does not close, but the flow in that direction stops.
+
+These are visible refusals, not a covert mark. A packet lost on the line does not drop a cell: TCP
+retransmits it, and for a mark it is the same delay. There is no separate series of marks by drop.
+Only a delay that keeps the order can stay covert; that is what the block measures, against nodes
+sending on their own clocks (the periods in the table below). And it is not always covert: at a
+period of 75 ms the mark closed every circuit (table below).
 
 The synchronous lab wrapper delays encrypted frames of one selected client-entry connection,
 after encryption and before the entry completed-frame tap. It bypasses handshake bytes and
@@ -785,6 +867,8 @@ manifest. The preset has 960 runs and 4 h 16 min of capture, plus setup, cleanup
 Limits: one process on loopback, application frame-completion timestamps, known epoch/common
 clock, six candidates, one mark scale and a bounded lag search. The experiment does not establish
 resistance to arbitrary active attacks. Forty repeats give limited precision for rare declarations.
+The node delay (-delay, block 1) is not in the matrix: the series is recorded at a historical
+revision, and the mark harness does not take the delay.
 
 #### Recorded series
 
@@ -2214,6 +2298,13 @@ Training, test and null levels:
   circuit that closed and, when a node forwards at once, cells towards the next node and replies
   of the exit whose write met a link that node had already closed itself. A write that fails for
   any other reason closes the circuit and is counted in relay_broken_circuits, not here.
+- relay_delay is the mean of the node delay ("0s" without the measure), relay_delayed_cells the
+  cells the delay stages of the relays passed on, relay_delay_held_cells those of them that waited
+  for the cell ahead. At h = 3 every echo makes five delayed cells: relay_delayed_cells = 5 × echoes
+  plus the cells under way when the counters are read. auc_node_offset is the AUC with the exit
+  windows shifted further by (h - 1)(RelayPeriod/2 + RelayDelay), on rows with node measures, null
+  otherwise; the summary carries its median auc_node_offset_median, in the unflagged part too. Older
+  reports lack these fields: read them as "0s", 0 and null.
 
 ### Comparisons
 
@@ -2323,7 +2414,8 @@ Rules:
   invocations, share the stream of message gaps and the stream of client phases. A phase is the
   remainder of a shared random number divided by the schedule of the level, so levels with the same
   schedule get the same phases, levels with different schedules share them for only part of the
-  flows, and a level without a schedule has no phases; relay clock phases are each run's own. Such
+  flows, and a level without a schedule has no phases; relay clock phases and node delay draws are
+  each run's own. Such
   runs are compared as pairs by repeat number, by Wilcoxon's test, over the pairs where both runs
   are clean; the number of dropped pairs is reported alongside, since a pair stays only when both
   levels survived. A pair shares random numbers, not time: the levels of a set run one after
@@ -2416,6 +2508,7 @@ search or a learned correlator may be stronger, so it is no upper bound.
 | Internal | the environment of the netns holder: prio, MTU 1500, GSO off; host noise delays the timers of netem | lan inside the holder is the control of the pairs, net_netns tells the holder from the bare loopback; a probe before and after every run, net_mismatch, the load before and after, pairs close in time; the link to the series on the bare loopback is descriptive only |
 | Internal | work on the host outside the VM (an editor, a build) and the tail of the image build do not show in the guest's loadavg | measure H from the host record, measure G from the quiet windows, the SWEEP_SETTLE pause after the build; a mark, not an exclusion, with the median without the marked runs next to it (section "Host load") |
 | Internal | the load mark may depend on the level: main and cover run their variants in order, and host drift falls on the first levels | the medians without the marked runs do not serve to compare levels; the link of load and outcome in outcome |
+| Internal | delay-70ms runs last in the whole paced set: the variants run in the outer loop, and the profiles are shuffled only inside a variant; host drift falls on the level | the order of the earlier levels is kept for comparability with the published series; a claim gives the marked and the clean runs of both rows, and the sign of the difference is checked without the marked runs |
 | Internal | what the load rule leaves: work in the guest only inside the run, frequency, cache and SMT, a burst below the guarantee c·min(d, 2L)/(2L) > T_host + 0.3, stops of the VM | not judged; stops of the VM by the Docker Desktop backend log; LIMITATIONS |
 | Construct | conversation topology: the correlator knows which entry belongs to side A and which to B, and the tick period | this knowledge favours the observer; nothing is claimed of an observer without knowledge of the sides, and the numbers are not compared with the echo topology |
 | Construct | the leak control emulates a send-at-once schedule the system does not have | the control checks the instrument, not the system: it shows that an extra cell per message is visible through the real path |

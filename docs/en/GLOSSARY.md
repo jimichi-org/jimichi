@@ -20,6 +20,7 @@ English | [Русский](../ru/GLOSSARY.md)
 | Cover traffic | cells with no payload, sent to mask when a real message leaves: on top of the messages or in the empty slots of a constant-rate schedule; how much they mask is measured, not assumed (EXPERIMENT, blocks 1 and 7) |
 | Link padding | a frame a node sends to its neighbour on an empty tick of its schedule; the neighbour drops it |
 | Own-clock sending | a node sends one cell per tick of its own timer, not at the moment the cell arrives |
+| Node delay | a node holds every data cell for an exponential time of mean -delay, never letting it out before the one ahead in the same circuit; cells are not mixed |
 | Padding | bytes added to reach the constant cell size |
 | Correlation attack | linking sender and recipient by timings and volumes |
 | Foreign cores | processor time per second spent by neither the stand nor its VM: in the guest from the quiet windows before and after a run (G), on the host from the hostload-v1 record without the VM process (H) (EXPERIMENT, "Host load") |
