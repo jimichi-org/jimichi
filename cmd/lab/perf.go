@@ -40,6 +40,7 @@ type perfFlags struct {
 	claims, repeats                        int
 	seed                                   int64
 	rev, out                               string
+	net                                    netCtx
 }
 
 type perfPlan struct {
@@ -72,6 +73,7 @@ type perfPlan struct {
 	// the heartbeat's core; empty where nothing is left, and then they share
 	spare []int
 	flags map[string]string
+	net   netCtx
 }
 
 // one configuration of the set; step is its place on the ladder of its part
@@ -165,6 +167,12 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		}
 		p.parts = append(p.parts, part)
 	}
+	// chain and node under a delay would measure the window over a round trip,
+	// not the capacity, and the node child listens on 127.0.0.1
+	if f.net.profile.Netem() != nil && !slices.Equal(p.parts, []string{"latency"}) {
+		return fail("-net %s runs only with -perf-parts latency", f.net.profile.Name)
+	}
+	p.net = f.net
 
 	switch {
 	case !linux && f.explicit["perf-keymem"]:
@@ -360,6 +368,9 @@ func perfOrder(seed int64, r, cells int) []int {
 func perfCommand(f perfFlags, stdout, stderr io.Writer) int {
 	plan, code := planPerf(f, stderr)
 	if code != 0 {
+		return code
+	}
+	if code := netPreflight([]lab.Profile{plan.net.profile}, plan.net.explicit, stderr); code != 0 {
 		return code
 	}
 	cells := plan.cells()

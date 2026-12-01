@@ -103,7 +103,15 @@ type result struct {
 	// place; the degree of anonymity pools the places over runs
 	TrueRank   *float64  `json:"true_rank"`
 	RankCounts []float64 `json:"rank_counts"`
-	scores     []metrics.Score
+
+	// the place of the run in the invocation, shared by its windows
+	OrderIndex int    `json:"order_index"`
+	Kernel     string `json:"kernel"`
+	// the AUC with the exit trace not shifted by the network, null without a delay
+	AUCZeroOffset *float64 `json:"auc_zero_offset"`
+	netStatic
+	netRun
+	scores []metrics.Score
 }
 
 const echoTopology = "echo"
@@ -122,6 +130,8 @@ type detail struct {
 	Entry    [][]float64 `json:"entry"`
 	Exit     [][]float64 `json:"exit"`
 	Scores   [][]float64 `json:"scores"`
+	netStatic
+	netRun
 }
 
 func variantSet(name string) []variant {
@@ -223,6 +233,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	benchIn := fs.String("bench-in", "", "bench set: directory of call-<k>.txt files, one go test call each")
 	benchGrace := fs.Duration("bench-grace", 22*time.Minute, "bench set: time a node holds two onion keys per rotation")
 	benchRotate := fs.Duration("bench-rotate", time.Hour, "bench set: onion key rotation period")
+	netList := fs.String("net", "lan", "network profiles, a comma list of lan, wan30 and wan100 run in turn within each repeat; main, rates and paced take several, cover and perf one; profiles other than lan act only inside scripts/netem.sh lab-up")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			_, _ = io.Copy(stderr, &parseOutput)
@@ -258,6 +269,20 @@ func command(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "nodeview: invalid_set")
 		return 2
 	}
+	if explicit["net"] && !slices.Contains(netSets, *set) {
+		fmt.Fprintln(stderr, "-net requires -set main, rates, paced, cover or perf")
+		return 2
+	}
+	profiles, err := lab.ParseProfiles(*netList)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if len(profiles) > 1 && (*set == "cover" || *set == "perf") {
+		fmt.Fprintf(stderr, "-net: the %s set runs under one profile\n", *set)
+		return 2
+	}
+	nc := netCtx{profile: profiles[0], explicit: explicit["net"]}
 	if *set == "keymem" {
 		explicit := make(map[string]bool)
 		fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
@@ -276,7 +301,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 			circuits: *perfCircuits, ladder: *perfFlows, inflight: *perfInflight, warmup: *perfWarmup, duration: *duration,
 			flows: *flows, send: *send, plateau: *perfPlateau, margin: *perfMargin, maxForeign: *perfMaxForeign,
 			maxStall: *perfMaxStall, maxStallLatency: *perfMaxStallLatency, quiet: *perfQuiet,
-			claims: *claims, repeats: *repeats, seed: *seed, rev: *rev, out: *out}
+			claims: *claims, repeats: *repeats, seed: *seed, rev: *rev, out: *out, net: nc}
 		// the perf set has defaults of its own for the flags it shares
 		if !explicit["duration"] {
 			f.duration = 10 * time.Second
@@ -344,7 +369,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return cover(coverFlags{
 			flows: *flows, hops: *hops, duration: *duration, send: *send,
 			train: *train, repeats: *repeats, corridor: *corridorS, claims: *claims,
-			seed: *seed, suite: chosen, rev: *rev, out: *out,
+			seed: *seed, suite: chosen, rev: *rev, out: *out, net: nc,
 		}, stdout, stderr)
 	}
 	// outside it PrecisionAtBaseRate is NaN, and the field would be null
@@ -367,57 +392,87 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	if code := netPreflight(profiles, nc.explicit, stderr); code != 0 {
+		return code
+	}
+
 	stamp := time.Now().UTC().Format("20060102-150405")
 	details := make([]detail, 0)
 	variants := variantSet(*set)
-	results := make([]result, 0, len(variants)*(*repeats)*len(bins))
+	results := make([]result, 0, len(variants)*(*repeats)*len(bins)*len(profiles))
 	fmt.Fprintf(stdout, "%-11s %6s %6s %11s %8s %24s %7s %6s %7s %9s %9s\n",
 		"traffic", "bin", "cells", "multiplier", "relay-x", "auc [95% ci]", "tpr@1%", "top1", "drops", "p50", "p95")
 
-	for _, v := range variants {
+	kernel := kernelRelease()
+	order := 0
+	for vi, v := range variants {
 		for r := 0; r < *repeats; r++ {
-			cfg := v.cfg
-			cfg.Hops = *hops
-			cfg.Flows = *flows
-			cfg.Duration = *duration
-			cfg.SendEvery = *send
-			cfg.Seed = lab.Derive(*seed, uint64(r))
-			cfg.Suite = chosen
+			for _, pi := range netOrder(*seed, r, vi, len(profiles)) {
+				p := netCtx{profile: profiles[pi], explicit: nc.explicit}
+				cfg := v.cfg
+				cfg.Hops = *hops
+				cfg.Flows = *flows
+				cfg.Duration = *duration
+				cfg.SendEvery = *send
+				cfg.Seed = lab.Derive(*seed, uint64(r))
+				cfg.Suite = chosen
 
-			before := loadavg()
-			run, err := lab.Execute(cfg)
-			if err != nil {
-				fmt.Fprintf(stderr, "run failed: %v\n", err)
-				return 1
-			}
-			if run.Sent == 0 {
-				fmt.Fprintf(stderr, "%s: no message was sent, nothing to score\n", v.label)
-				return 1
-			}
-			after := loadavg()
-			closed := 0
-			for _, c := range run.Closures {
-				if c.Closed {
-					closed++
+				before := loadavg()
+				run, nr, err := p.run(cfg)
+				if err != nil {
+					fmt.Fprintf(stderr, "run failed: %v\n", err)
+					return 1
 				}
-			}
-			if run.RelayBroken > 0 || run.BrokenFlows > 0 || closed > 0 {
-				fmt.Fprintf(stderr, "%s: relays closed %d circuits, clients %d, and %d flows saw their circuit close during the run\n",
-					v.label, run.RelayBroken, run.BrokenFlows, closed)
-			}
-			for _, bin := range bins {
-				res, d := analyse(run, v.label, bin)
-				res.Repeat, res.BaseSeed, res.Rev = r, *seed, *rev
-				res.GOOS, res.NumCPU, res.GOMAXPROCS = runtime.GOOS, runtime.NumCPU(), runtime.GOMAXPROCS(0)
-				res.LoadBefore, res.LoadAfter = before, after
-				results = append(results, res)
-				if r == 0 {
-					details = append(details, d)
+				after := loadavg()
+				static := staticOf(p.profile, cfg.Hops)
+				if nr.NetSetupFailed {
+					fmt.Fprintf(stderr, "%s: a flow could not be set up under %s, the run is counted as broken\n", v.label, p.profile.Name)
+					for _, bin := range bins {
+						res := setupFailedResult(cfg, v.label, bin)
+						res.Repeat, res.BaseSeed, res.Rev = r, *seed, *rev
+						res.GOOS, res.NumCPU, res.GOMAXPROCS = runtime.GOOS, runtime.NumCPU(), runtime.GOMAXPROCS(0)
+						res.LoadBefore, res.LoadAfter, res.Kernel, res.OrderIndex = before, after, kernel, order
+						res.netStatic, res.netRun = static, nr
+						results = append(results, res)
+						fmt.Fprintf(stdout, "%-11s %6s  flow setup failed%s\n", res.Traffic, res.Bin, netNote(nc.explicit, p.profile.Name))
+					}
+					order++
+					continue
 				}
-				fmt.Fprintf(stdout, "%-11s %6s %6d %11.2f %8.2f     %.3f [%.3f, %.3f] %7.3f %6.3f %7.3f %9s %9s\n",
-					res.Traffic, res.Bin, res.Cells, res.Multiplier, res.RelayMultiplier,
-					res.AUC, res.AUCLow, res.AUCHigh, res.TPR, res.TopOne,
-					res.DropRate, res.P50, res.P95)
+				if run.Sent == 0 {
+					fmt.Fprintf(stderr, "%s: no message was sent, nothing to score\n", v.label)
+					return 1
+				}
+				closed := 0
+				for _, c := range run.Closures {
+					if c.Closed {
+						closed++
+					}
+				}
+				if run.RelayBroken > 0 || run.BrokenFlows > 0 || closed > 0 {
+					fmt.Fprintf(stderr, "%s: relays closed %d circuits, clients %d, and %d flows saw their circuit close during the run\n",
+						v.label, run.RelayBroken, run.BrokenFlows, closed)
+				}
+				if nr.NetMismatch {
+					fmt.Fprintf(stderr, "%s: the profile %s did not act on the run (%s), it is left out\n", v.label, p.profile.Name, nr.NetMismatchReason)
+				}
+				for _, bin := range bins {
+					res, d := analyse(run, v.label, bin)
+					res.Repeat, res.BaseSeed, res.Rev = r, *seed, *rev
+					res.GOOS, res.NumCPU, res.GOMAXPROCS = runtime.GOOS, runtime.NumCPU(), runtime.GOMAXPROCS(0)
+					res.LoadBefore, res.LoadAfter, res.Kernel, res.OrderIndex = before, after, kernel, order
+					res.netStatic, res.netRun = static, nr
+					d.netStatic, d.netRun = static, nr
+					results = append(results, res)
+					if r == 0 {
+						details = append(details, d)
+					}
+					fmt.Fprintf(stdout, "%-11s %6s %6d %11.2f %8.2f     %.3f [%.3f, %.3f] %7.3f %6.3f %7.3f %9s %9s%s\n",
+						res.Traffic, res.Bin, res.Cells, res.Multiplier, res.RelayMultiplier,
+						res.AUC, res.AUCLow, res.AUCHigh, res.TPR, res.TopOne,
+						res.DropRate, res.P50, res.P95, netNote(nc.explicit, p.profile.Name))
+				}
+				order++
 			}
 		}
 	}
@@ -431,10 +486,16 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	sum := summarise(results, *base)
-	printSummary(stdout, sum)
+	printSummary(stdout, sum, nc.explicit)
 	if err := write(stdout, *out, "summary-"+*set+"-"+stamp, sum); err != nil {
 		fmt.Fprintf(stderr, "summary: %v\n", err)
 		return 1
+	}
+	if len(profiles) > 1 {
+		if err := write(stdout, *out, "compare-"+*set+"-"+stamp, compare(results)); err != nil {
+			fmt.Fprintf(stderr, "compare: %v\n", err)
+			return 1
+		}
 	}
 	return 0
 }
@@ -445,17 +506,29 @@ func command(args []string, stdout, stderr io.Writer) int {
 // node limit acted lost something to that limit; they are counted in BrokenRuns
 // and LimitedRuns and left out of every median, range and count below
 type summary struct {
-	Topology   string `json:"topology"`
-	Suite      string `json:"suite"`
-	Traffic    string `json:"traffic"`
-	Bin        string `json:"bin"`
-	Runs       int    `json:"runs"`
-	BrokenRuns int    `json:"broken_runs"`
+	Topology string `json:"topology"`
+	Suite    string `json:"suite"`
+	// lines of different profiles or of the bare loopback and the holder never
+	// share a median
+	NetNetns   string  `json:"net_netns"`
+	NetProfile string  `json:"net_profile"`
+	NetDelay   string  `json:"net_delay"`
+	NetJitter  string  `json:"net_jitter"`
+	NetLoss    float64 `json:"net_loss"`
+	Traffic    string  `json:"traffic"`
+	Bin        string  `json:"bin"`
+	Runs       int     `json:"runs"`
+	BrokenRuns int     `json:"broken_runs"`
 	// runs where a relay deadline, lifetime or admission limit acted: what they
 	// lost was lost to a node limit, not to the configuration under test. A run
 	// can be both broken and limited
 	LimitedRuns int `json:"limited_runs"`
-	// neither broken nor limited: the runs every figure below rests on
+	// a profile that did not act on the run, and setups it failed, which also
+	// count as broken
+	NetMismatchRuns    int `json:"net_mismatch_runs"`
+	NetSetupFailedRuns int `json:"net_setup_failed_runs"`
+	// neither broken nor limited nor off its profile: the runs every figure
+	// below rests on
 	CleanRuns int `json:"clean_runs"`
 	// null when no run of the line is clean: a zero would read as a result
 	AUC            *float64 `json:"auc_median"`
@@ -467,6 +540,9 @@ type summary struct {
 	DegenerateRuns *int     `json:"ci_degenerate_runs"`
 	// null also when the clean runs have no latency sample
 	LatencyP50Ms *float64 `json:"latency_p50_ms_median"`
+	// retransmitted over sent segments, over the clean runs that sent any
+	TCPRetransRatio *float64 `json:"tcp_retrans_ratio_median"`
+	AUCZeroOffset   *float64 `json:"auc_zero_offset_median"`
 
 	TrueRank        *float64     `json:"true_rank_median"`
 	RankAnonymity   anonymityOut `json:"rank_anonymity"`
@@ -491,7 +567,7 @@ func optAnonymity(a metrics.Anonymity) anonymityOut {
 // a closure counted by a relay or a client, or a flow whose circuit closed
 // before the run was read, makes the run broken
 func broken(r result) bool {
-	return r.RelayBrokenCircuits > 0 || r.BrokenFlows > 0 || slices.Contains(r.FlowClosed, true)
+	return r.NetSetupFailed || r.RelayBrokenCircuits > 0 || r.BrokenFlows > 0 || slices.Contains(r.FlowClosed, true)
 }
 
 func limited(r result) bool {
@@ -499,11 +575,11 @@ func limited(r result) bool {
 }
 
 func summarise(rows []result, base float64) []summary {
-	type key struct{ traffic, bin string }
+	type key struct{ netns, profile, traffic, bin string }
 	order := []key{}
 	groups := map[key][]result{}
 	for _, r := range rows {
-		k := key{r.Traffic, r.Bin}
+		k := key{r.NetNetns, r.NetProfile, r.Traffic, r.Bin}
 		if _, seen := groups[k]; !seen {
 			order = append(order, k)
 		}
@@ -512,8 +588,9 @@ func summarise(rows []result, base float64) []summary {
 	out := make([]summary, 0, len(order))
 	for _, k := range order {
 		g := groups[k]
-		s := summary{Topology: g[0].Topology, Suite: g[0].Suite, Traffic: k.traffic, Bin: k.bin, Runs: len(g)}
-		var auc, top, mult, relay, p50, ranks []float64
+		s := summary{Topology: g[0].Topology, Suite: g[0].Suite, NetNetns: k.netns, NetProfile: k.profile, NetDelay: g[0].NetDelay,
+			NetJitter: g[0].NetJitter, NetLoss: g[0].NetLoss, Traffic: k.traffic, Bin: k.bin, Runs: len(g)}
+		var auc, top, mult, relay, p50, ranks, retrans, zero []float64
 		var counts []float64
 		countsDefined := true
 		var pooled []metrics.Score
@@ -526,7 +603,13 @@ func summarise(rows []result, base float64) []summary {
 			if l {
 				s.LimitedRuns++
 			}
-			if b || l {
+			if r.NetMismatch {
+				s.NetMismatchRuns++
+			}
+			if r.NetSetupFailed {
+				s.NetSetupFailedRuns++
+			}
+			if b || l || r.NetMismatch {
 				continue
 			}
 			s.CleanRuns++
@@ -539,6 +622,12 @@ func summarise(rows []result, base float64) []summary {
 			}
 			if r.CIDegenerate {
 				degenerate++
+			}
+			if r.TCPOutSegs != nil && r.TCPRetransSegs != nil && *r.TCPOutSegs > 0 {
+				retrans = append(retrans, float64(*r.TCPRetransSegs)/float64(*r.TCPOutSegs))
+			}
+			if r.AUCZeroOffset != nil {
+				zero = append(zero, *r.AUCZeroOffset)
 			}
 			if r.TrueRank != nil {
 				ranks = append(ranks, *r.TrueRank)
@@ -562,6 +651,12 @@ func summarise(rows []result, base float64) []summary {
 		}
 		if len(p50) > 0 {
 			s.LatencyP50Ms = opt(metrics.Median(p50))
+		}
+		if len(retrans) > 0 {
+			s.TCPRetransRatio = opt(metrics.Median(retrans))
+		}
+		if len(zero) > 0 {
+			s.AUCZeroOffset = opt(metrics.Median(zero))
 		}
 		s.TrueRank = opt(metrics.Median(ranks))
 		// H is pooled over runs and not taken over one run (EXPERIMENT)
@@ -597,7 +692,7 @@ func opt(v float64) *float64 {
 	return &v
 }
 
-func printSummary(w io.Writer, sum []summary) {
+func printSummary(w io.Writer, sum []summary, explicit bool) {
 	if len(sum) > 0 {
 		fmt.Fprintf(w, "\nsuite %s", sum[0].Suite)
 	}
@@ -616,11 +711,15 @@ func printSummary(w io.Writer, sum []summary) {
 		if s.CleanRuns == 1 {
 			note = "  one clean run: its values, not a median"
 		}
+		note += netSummaryNote(explicit, s)
 		fmt.Fprintf(w, "%-11s %6s %4d %4d %4d %5d %6.3f [%.3f, %.3f] %6.3f %8.2f %8.2f %10s %4d%s\n",
 			s.Traffic, s.Bin, s.Runs, s.BrokenRuns, s.LimitedRuns, s.CleanRuns, *s.AUC, *s.AUCMin, *s.AUCMax, *s.TopOne, *s.Multiplier, *s.RelayMult, p50, *s.DegenerateRuns, note)
 	}
 	fmt.Fprintln(w, "brk: runs where a circuit closed; lim: runs where a relay deadline, lifetime or admission limit acted")
 	fmt.Fprintln(w, "both are left out of the medians, ranges and deg, which rest on the clean runs")
+	if explicit {
+		fmt.Fprintln(w, "off: runs the profile did not act on, set up: runs whose flows the profile kept from being set up, counted in brk; both are left out as well")
+	}
 }
 
 // the report keeps latency to the microsecond, and the median of an even
@@ -664,8 +763,12 @@ func parseBins(list string) ([]time.Duration, error) {
 func analyse(run *lab.Run, traffic string, bin time.Duration) (result, detail) {
 	cfg := run.Config
 	window := cfg.Duration
+	// the attack knows the mean delay of the paths: each window opens that much
+	// after the client's, or a constant shift of tens of bins would pass for a
+	// defence
+	exitAt, exitBackAt, entryBackAt := cfg.Net.Offsets(cfg.Hops)
 	entryEvents := sinceOrigin(run.Entry, run.Origin)
-	exitEvents := sinceOrigin(run.Exit, run.Origin)
+	exitEvents := sinceOrigin(run.Exit, run.Origin+exitAt)
 
 	entry := make([][]float64, len(entryEvents))
 	for i, e := range entryEvents {
@@ -694,8 +797,8 @@ func analyse(run *lab.Run, traffic string, bin time.Duration) (result, detail) {
 	}
 
 	cells := metrics.CellsWithin(entryEvents, window)
-	cost := func(traces []*lab.Trace) float64 {
-		return metrics.Multiplier(metrics.CellsWithin(sinceOrigin(traces, run.Origin), window), run.Sent)
+	cost := func(traces []*lab.Trace, offset time.Duration) float64 {
+		return metrics.Multiplier(metrics.CellsWithin(sinceOrigin(traces, run.Origin+offset), window), run.Sent)
 	}
 
 	res := result{
@@ -718,9 +821,9 @@ func analyse(run *lab.Run, traffic string, bin time.Duration) (result, detail) {
 		Cells:               cells,
 		Messages:            run.Sent,
 		Multiplier:          metrics.Multiplier(cells, run.Sent),
-		EntryBackMultiplier: cost(run.EntryBack),
-		RelayMultiplier:     cost(run.Exit),
-		RelayBackMultiplier: cost(run.ExitBack),
+		EntryBackMultiplier: cost(run.EntryBack, entryBackAt),
+		RelayMultiplier:     cost(run.Exit, exitAt),
+		RelayBackMultiplier: cost(run.ExitBack, exitBackAt),
 
 		AUC:      ci.Point,
 		AUCLow:   ci.Low,
@@ -759,6 +862,9 @@ func analyse(run *lab.Run, traffic string, bin time.Duration) (result, detail) {
 		res.FlowClosed[i] = true
 		// a circuit can close while the others are still being built
 		res.FlowClosedAfter[i] = max(c.At-run.Origin, 0).Round(time.Millisecond).String()
+	}
+	if exitAt > 0 {
+		res.AUCZeroOffset = opt(zeroOffsetAUC(run, entry, bin))
 	}
 	return res, detail{Topology: echoTopology, Traffic: traffic, Bin: bin.String(), Entry: entry, Exit: exit, Scores: matrix}
 }
@@ -809,4 +915,44 @@ func write(stdout io.Writer, dir, base string, v any) error {
 	}
 	fmt.Fprintf(stdout, "\nreport: %s\n", name)
 	return nil
+}
+
+// the point AUC of the same windows with the exit trace left where the
+// observer saw it, the artefact the offsets remove
+func zeroOffsetAUC(run *lab.Run, entry [][]float64, bin time.Duration) float64 {
+	events := sinceOrigin(run.Exit, run.Origin)
+	exit := make([][]float64, len(events))
+	for i, e := range events {
+		exit[i] = metrics.Bin(e, run.Config.Duration, bin)
+	}
+	truth := make(map[int]int, len(entry))
+	for i := range entry {
+		truth[i] = i
+	}
+	return metrics.AUC(metrics.ScorePairs(entry, exit, truth))
+}
+
+// a run whose flows the profile kept from being set up: broken, with the
+// configuration and nothing measured
+func setupFailedResult(cfg lab.Config, traffic string, bin time.Duration) result {
+	return result{
+		Topology: echoTopology, Traffic: traffic, Bin: bin.String(), Seed: cfg.Seed, Suite: cfg.Suite.String(),
+		Mode: modeName(cfg.Mode), Rate: cfg.Rate.String(), CoverEvery: cfg.CoverEvery.String(), RelayPeriod: cfg.RelayPeriod.String(),
+		Jitter: cfg.Jitter.String(), Send: cfg.SendEvery.String(), Payload: cfg.Payload, Duration: cfg.Duration.String(),
+		Flows: cfg.Flows, Hops: cfg.Hops, FlowClosed: []bool{}, FlowClosedAfter: []string{},
+	}
+}
+
+func netNote(explicit bool, profile string) string {
+	if !explicit {
+		return ""
+	}
+	return "  net=" + profile
+}
+
+func netSummaryNote(explicit bool, s summary) string {
+	if !explicit {
+		return ""
+	}
+	return fmt.Sprintf("  net=%s off %d set up %d", s.NetProfile, s.NetMismatchRuns, s.NetSetupFailedRuns)
 }
