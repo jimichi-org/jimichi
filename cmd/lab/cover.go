@@ -29,6 +29,9 @@ type coverFlags struct {
 	seed           int64
 	suite          jcrypto.Suite
 	rev, out       string
+	net            netCtx
+	// the place of the next run in the invocation
+	order *int
 	// the clock the step check reads; nil is the time since cover started
 	now func() time.Duration
 }
@@ -129,6 +132,11 @@ type coverRow struct {
 	RelayExpired        uint64   `json:"relay_expired"`
 	RelayRefused        uint64   `json:"relay_refused"`
 
+	OrderIndex int    `json:"order_index"`
+	Kernel     string `json:"kernel"`
+	netStatic
+	netRun
+
 	scores []metrics.Score
 	// of the direction trained on every usable training run of the level
 	noDirection string
@@ -136,14 +144,16 @@ type coverRow struct {
 }
 
 func (r coverRow) broken() bool {
-	return r.RelayBrokenCircuits > 0 || r.BrokenFlows > 0 || slices.Contains(r.FlowClosed, true)
+	return r.NetSetupFailed || r.RelayBrokenCircuits > 0 || r.BrokenFlows > 0 || slices.Contains(r.FlowClosed, true)
 }
 
 func (r coverRow) limited() bool {
 	return r.RelayTimedOut > 0 || r.RelayExpired > 0 || r.RelayRefused > 0
 }
 
-func (r coverRow) clean() bool { return !r.broken() && !r.limited() && !r.LabelMismatch }
+func (r coverRow) clean() bool {
+	return !r.broken() && !r.limited() && !r.LabelMismatch && !r.NetMismatch
+}
 
 func cover(cfg coverFlags, stdout, stderr io.Writer) int {
 	switch {
@@ -168,6 +178,11 @@ func cover(cfg coverFlags, stdout, stderr io.Writer) int {
 		return 2
 	}
 	fmt.Fprintf(stdout, "clock step %v\n", step)
+	if code := netPreflight([]lab.Profile{cfg.net.profile}, cfg.net.explicit, stderr); code != 0 {
+		return code
+	}
+	order := 0
+	cfg.order = &order
 
 	stamp := time.Now().UTC().Format("20060102-150405")
 	fmt.Fprintf(stdout, "%-8s %-9s %3s %5s %5s %5s %26s %6s %6s %6s %6s\n",
@@ -186,6 +201,7 @@ func cover(cfg coverFlags, stdout, stderr io.Writer) int {
 		return 1
 	}
 	sum := summariseCover(rows, cfg.corridor, cfg.claims)
+	sum.netStatic = staticOf(cfg.net.profile, cfg.hops)
 	printCoverSummary(stdout, sum)
 	if err := write(stdout, cfg.out, "summary-cover-"+stamp, sum); err != nil {
 		fmt.Fprintf(stderr, "summary: %v\n", err)
@@ -262,20 +278,34 @@ func leaveOneOut(training []labelledRun) []coverRow {
 func coverRun(cfg coverFlags, v variant, role string, repeat int, seed int64, step time.Duration, stderr io.Writer) (labelledRun, int) {
 	c := v.cfg
 	c.Hops, c.Flows, c.Duration, c.SendEvery, c.Suite, c.Seed = cfg.hops, cfg.flows, cfg.duration, cfg.send, cfg.suite, seed
+	order := 0
+	if cfg.order != nil {
+		order = *cfg.order
+		*cfg.order++
+	}
 	before := loadavg()
-	run, err := lab.Execute(c)
+	run, nr, err := cfg.net.run(c)
 	if err != nil {
 		fmt.Fprintf(stderr, "run failed: %v\n", err)
 		return labelledRun{}, 1
+	}
+	if nr.NetSetupFailed {
+		fmt.Fprintf(stderr, "%s %s %d: a flow could not be set up under %s, the run is counted as broken\n", v.label, role, repeat, cfg.net.profile.Name)
+		row := coverRow{Traffic: v.label, Seed: c.Seed, Suite: c.Suite.String(), Mode: modeName(c.Mode), Rate: c.Rate.String(),
+			CoverEvery: c.CoverEvery.String(), RelayPeriod: c.RelayPeriod.String(), Jitter: c.Jitter.String(), Send: c.SendEvery.String(),
+			Duration: c.Duration.String(), Flows: c.Flows, Hops: c.Hops, FlowClosed: []bool{}, FlowClosedAfter: []string{}}
+		coverStamp(&row, cfg, role, repeat, step, order, before, nr)
+		return labelledRun{row: row}, 0
 	}
 	if run.Sent == 0 {
 		fmt.Fprintf(stderr, "%s: no message was sent, nothing to score\n", v.label)
 		return labelledRun{}, 1
 	}
 	row := coverBase(run, v.label)
-	row.Role, row.Repeat, row.BaseSeed, row.Rev, row.ClockStep = role, repeat, cfg.seed, cfg.rev, step.String()
-	row.GOOS, row.NumCPU, row.GOMAXPROCS = runtime.GOOS, runtime.NumCPU(), runtime.GOMAXPROCS(0)
-	row.LoadBefore, row.LoadAfter = before, loadavg()
+	coverStamp(&row, cfg, role, repeat, step, order, before, nr)
+	if nr.NetMismatch {
+		fmt.Fprintf(stderr, "%s %s %d: the profile %s did not act on the run (%s), it is left out\n", v.label, role, repeat, cfg.net.profile.Name, nr.NetMismatchReason)
+	}
 	if row.broken() {
 		closed := 0
 		for _, f := range row.FlowClosed {
@@ -295,7 +325,21 @@ func coverRun(cfg coverFlags, v variant, role string, repeat int, seed int64, st
 	p := countTrue(cells.Truth)
 	cv, und := len(cells.Truth)-p, cells.Undefined
 	row.PayloadCells, row.CoverCells, row.UndefinedCells = &p, &cv, &und
-	return labelledRun{row: row, cells: cells, usable: !row.broken() && !row.limited()}, 0
+	return labelledRun{row: row, cells: cells, usable: usable(row)}, 0
+}
+
+// a training run off its profile or broken by it would teach the direction
+// something the profile did not do
+func usable(row coverRow) bool {
+	return !row.broken() && !row.limited() && !row.NetMismatch && !row.NetSetupFailed
+}
+
+func coverStamp(row *coverRow, cfg coverFlags, role string, repeat int, step time.Duration, order int, before string, nr netRun) {
+	row.Role, row.Repeat, row.BaseSeed, row.Rev, row.ClockStep = role, repeat, cfg.seed, cfg.rev, step.String()
+	row.GOOS, row.NumCPU, row.GOMAXPROCS = runtime.GOOS, runtime.NumCPU(), runtime.GOMAXPROCS(0)
+	row.LoadBefore, row.LoadAfter = before, loadavg()
+	row.OrderIndex, row.Kernel = order, kernelRelease()
+	row.netStatic, row.netRun = staticOf(cfg.net.profile, cfg.hops), nr
 }
 
 func coverBase(run *lab.Run, traffic string) coverRow {
@@ -581,12 +625,14 @@ type coverLevel struct {
 	NoDirection      string   `json:"no_direction"`
 	Unused           []string `json:"unused_features"`
 
-	Runs              int `json:"runs"`
-	BrokenRuns        int `json:"broken_runs"`
-	LimitedRuns       int `json:"limited_runs"`
-	LabelMismatchRuns int `json:"label_mismatch_runs"`
-	CleanRuns         int `json:"clean_runs"`
-	DegenerateRuns    int `json:"degenerate_runs"`
+	Runs               int `json:"runs"`
+	BrokenRuns         int `json:"broken_runs"`
+	LimitedRuns        int `json:"limited_runs"`
+	LabelMismatchRuns  int `json:"label_mismatch_runs"`
+	NetMismatchRuns    int `json:"net_mismatch_runs"`
+	NetSetupFailedRuns int `json:"net_setup_failed_runs"`
+	CleanRuns          int `json:"clean_runs"`
+	DegenerateRuns     int `json:"degenerate_runs"`
 
 	// the clean runs each median rests on: a degenerate run has no AUC, and a
 	// run without one class has no D or TV
@@ -623,6 +669,7 @@ type coverSummary struct {
 	Claims    int          `json:"claims"`
 	Levels    []coverLevel `json:"levels"`
 	Tests     []coverTest  `json:"tests"`
+	netStatic
 }
 
 // the bounds of the s- and (1 - s)-quantiles of the per-run AUC at the level
@@ -683,6 +730,12 @@ func summariseCover(rows []coverRow, s float64, claims int) coverSummary {
 			}
 			if r.LabelMismatch {
 				l.LabelMismatchRuns++
+			}
+			if r.NetMismatch {
+				l.NetMismatchRuns++
+			}
+			if r.NetSetupFailed {
+				l.NetSetupFailedRuns++
 			}
 			if !r.clean() {
 				continue

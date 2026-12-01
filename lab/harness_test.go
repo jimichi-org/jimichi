@@ -1,6 +1,8 @@
 package lab
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -492,5 +494,98 @@ func TestKeyMemRunsDoNotOverlap(t *testing.T) {
 	keyMemRun.Unlock()
 	if err := <-done; err != nil {
 		t.Fatalf("Execute: %v", err)
+	}
+}
+
+// a profile needs a host of its own inside 127.0.0.0/8, and a relay this
+// process does not start never listens there
+func TestConfigRefusesNetworksOffTheProfile(t *testing.T) {
+	wan30 := Network{Host: "127.0.30.1", Delay: 30 * time.Millisecond, Jitter: 5 * time.Millisecond}
+	for name, cfg := range map[string]Config{
+		"host off loopback":  {Net: Network{Host: "10.0.0.1"}},
+		"host not an ip":     {Net: Network{Host: "localhost"}},
+		"host with marks":    {Net: Network{Host: "127.0.30.1"}, Mark: &MarkConfig{}},
+		"host with an exit":  {Net: Network{Host: "127.0.30.1"}, Exit: &client.Node{}},
+		"delay without host": {Net: Network{Delay: 30 * time.Millisecond}},
+		"jitter over delay":  {Net: Network{Host: "127.0.30.1", Delay: 5 * time.Millisecond, Jitter: 6 * time.Millisecond}},
+		"negative delay":     {Net: Network{Host: "127.0.30.1", Delay: -time.Millisecond}},
+		"loss of one":        {Net: Network{Host: "127.0.30.1", Loss: 1}},
+		"negative loss":      {Net: Network{Host: "127.0.30.1", Loss: -0.1}},
+	} {
+		if err := Validate(cfg); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	for name, cfg := range map[string]Config{
+		"an exit under lan": {Exit: &client.Node{}, Net: Network{}},
+		"wan30":             {Net: wan30},
+	} {
+		if err := Validate(cfg); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, host := range []string{"10.0.0.1", "0.0.0.0", "::", "localhost"} {
+		if _, err := ProbeRTT(Network{Host: host}); err == nil || !strings.Contains(err.Error(), "outside 127.0.0.0/8") {
+			t.Errorf("probe on %q: %v", host, err)
+		}
+	}
+}
+
+// the relays listen on the host of the profile, which the bare loopback
+// carries like 127.0.0.1
+func TestExecuteListensOnTheProfileHost(t *testing.T) {
+	run, err := Execute(Config{Hops: 3, Flows: 2, Duration: 300 * time.Millisecond, SendEvery: 20 * time.Millisecond, Seed: 11, Net: Network{Host: "127.0.30.1"}})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(run.Latency) == 0 || len(run.Exit) != 2 || run.RelayBroken != 0 {
+		t.Fatalf("%d echoes, %d exit traces, %d broken", len(run.Latency), len(run.Exit), run.RelayBroken)
+	}
+}
+
+// the client's handshake held back 2.5 s, past the 2 s the entry waits for
+// it: the setup fails and says so
+func TestFailedSetupIsAFlowSetupError(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits out a handshake deadline")
+	}
+	entryFirstWriteDelay = 2500 * time.Millisecond
+	defer func() { entryFirstWriteDelay = 0 }()
+	_, err := Execute(Config{Hops: 2, Flows: 2, Duration: 300 * time.Millisecond, SendEvery: 20 * time.Millisecond, Seed: 12})
+	if !errors.Is(err, ErrFlowSetup) {
+		t.Fatalf("Execute: %v, want a flow setup error", err)
+	}
+}
+
+// on the bare loopback the echoes are back within moments, so nothing holds
+// the drain: under wan30 at h = 3 Execute still returns no earlier than the close of the window plus
+// 6·35 + 50 = 260 ms, under lan right after it. start is taken inside Execute
+// after t0, so start + origin + duration + tail lies at or after t0 + origin +
+// duration + tail
+func TestExecuteWaitsTheTailOfTheProfile(t *testing.T) {
+	if testing.Short() {
+		t.Skip("two runs of a second")
+	}
+	for _, c := range []struct {
+		name string
+		net  Network
+		tail time.Duration
+	}{
+		{"wan30", Network{Host: "127.0.30.1", Delay: 30 * time.Millisecond, Jitter: 5 * time.Millisecond}, 260 * time.Millisecond},
+		{"lan", Network{}, 0},
+	} {
+		t0 := time.Now()
+		run, err := Execute(Config{Hops: 3, Flows: 2, Duration: 300 * time.Millisecond, SendEvery: 20 * time.Millisecond, Seed: 13, Net: c.net})
+		elapsed := time.Since(t0)
+		if err != nil {
+			t.Fatalf("%s: Execute: %v", c.name, err)
+		}
+		closeAt := run.Origin + run.Config.Duration
+		if elapsed < closeAt+c.tail {
+			t.Errorf("%s: returned %v after the start, want at least %v", c.name, elapsed, closeAt+c.tail)
+		}
+		if c.tail == 0 && elapsed > closeAt+250*time.Millisecond {
+			t.Errorf("%s: returned %v after the start, the window closed at %v", c.name, elapsed, closeAt)
+		}
 	}
 }

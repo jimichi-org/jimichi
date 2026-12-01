@@ -101,6 +101,8 @@ type perfRow struct {
 	*perfChain
 	*perfNode
 	*perfGoodput
+	netStatic
+	netRun
 }
 
 type perfLatency struct {
@@ -161,7 +163,7 @@ func intp(v int) *int { return &v }
 // host load was never read may have; a warmup run is only a warmup; a node run
 // off its CPUs measured another machine
 func (r perfRow) broken() bool {
-	return r.RelayBrokenCircuits > 0 || r.BrokenFlows > 0 || slices.Contains(r.FlowClosed, true)
+	return r.NetSetupFailed || r.RelayBrokenCircuits > 0 || r.BrokenFlows > 0 || slices.Contains(r.FlowClosed, true)
 }
 
 func (r perfRow) limited() bool {
@@ -173,7 +175,7 @@ func (r perfRow) unpinned() bool { return r.perfNode != nil && !r.AffinityOK }
 func (r perfRow) unchecked() bool { return r.SeriesEligible && !r.NoiseChecked }
 
 func (r perfRow) clean() bool {
-	return !r.Warmup && !r.broken() && !r.limited() && !r.Noisy && !r.unchecked() && !r.unpinned() && !r.Stalled
+	return !r.Warmup && !r.broken() && !r.limited() && !r.Noisy && !r.unchecked() && !r.unpinned() && !r.Stalled && !r.NetMismatch
 }
 
 type perfEnv struct {
@@ -206,6 +208,7 @@ type perfEnv struct {
 	// the path of the running binary: a series reads it from the container's
 	// own file system, not from a mount of the host
 	Executable string `json:"executable"`
+	netStatic
 }
 
 type perfHeartbeat struct {
@@ -221,7 +224,8 @@ func seriesEligible(goos string) bool { return goos == "linux" }
 func perfEnvironment(p perfPlan) perfEnv {
 	e := perfEnv{CPUModel: cpuModel(), Kernel: kernelRelease(), NumCPU: runtime.NumCPU(), AllowedCPUs: perf.Allowed(),
 		NodeCPUs: p.topo.Node, NodeSiblings: p.topo.Siblings, LoadCPUs: p.topo.Load, SpareCPUs: p.spare, TopologyKnown: p.topo.Known,
-		Governors: governors(), GoVersion: runtime.Version(), GOOS: runtime.GOOS, SeriesEligible: seriesEligible(runtime.GOOS)}
+		Governors: governors(), GoVersion: runtime.Version(), GOOS: runtime.GOOS, SeriesEligible: seriesEligible(runtime.GOOS),
+		netStatic: staticOf(p.net.profile, 0)}
 	if v, ok := perf.Virtualized(); ok {
 		e.Virtualized = &v
 		scope := "host"
@@ -534,7 +538,10 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		}
 		keymem, row.KeyMemPolicy = &pol, pol.String()
 	}
-	cfg := lab.Config{Hops: c.hops, Suite: c.suite, Seed: seed, Duration: p.duration}
+	cfg := lab.Config{Hops: c.hops, Suite: c.suite, Seed: seed, Duration: p.duration, Net: p.net.profile.Network}
+	row.netStatic = staticOf(p.net.profile, c.hops)
+	// the probes stay outside the quiet windows, which measure foreign work
+	netBefore := p.net.probe()
 	scope := env.AllowedCPUs
 	var nodeCPUs []int
 	var child *perf.Child
@@ -587,9 +594,16 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	cfg.OnWindow = pr.onWindow
 
 	row.LoadBefore = loadavg()
-	run, err := lab.Execute(cfg)
+	tcp0 := tcpNow()
+	run, err := execute(cfg)
+	row.TCPOutSegs, row.TCPRetransSegs = tcpDiff(tcp0, tcpNow())
 	res := pr.wait()
 	row.LoadAfter = loadavg()
+	if p.net.setupFailed(err) {
+		row.NetSetupFailed = true
+		p.net.record(&row.netRun, netBefore, p.net.probe(), nil, c.hops)
+		return row, nil
+	}
 	if err != nil {
 		return row, stageError{"execute", err}
 	}
@@ -613,6 +627,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	if err != nil {
 		return row, atStage("quiet after", err)
 	}
+	p.net.record(&row.netRun, netBefore, p.net.probe(), run.Latency, c.hops)
 	row.Messages, row.Unanswered, row.BrokenFlows = run.Sent, run.Unanswered, run.BrokenFlows
 	row.RelayDroppedCells, row.RelayBrokenCircuits = run.RelayDropped, run.RelayBroken
 	row.RelayTimedOut, row.RelayExpired, row.RelayRefused = run.RelayTimedOut, run.RelayExpired, run.RelayRefused

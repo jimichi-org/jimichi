@@ -226,3 +226,6 @@ then: a new file in place of the old one shows at the next seizure that a second
   filling queues and records from many addresses, holding queues with open circuits (the numbers
   are in LIMITATIONS).
 - Analysis requiring long-term statistics on real users: the testbed dataset is synthetic.
+- Properties of a real network: results under a network profile (EXPERIMENT, "Network profiles")
+  belong to the netem model, uniform delay and Bernoulli loss on the testbed's loopback, not to a
+  user's network; a profile adds no protection measure and no asset.

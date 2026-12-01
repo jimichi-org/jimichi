@@ -154,6 +154,132 @@ data, not that one volume cannot be told from two.
 | Share of refused opens | for each case of damage to and substitution of the file | 1 when the volume that opens is changed; 0 when only the other area is changed |
 | Cost of a guess | core-seconds and wall clock of a wrong open, guesses per core-second, expected time to search 2^(H-1) guesses for H = 40, 60 and 80 | the numbers as they are |
 
+## Network profiles
+
+Status: implemented, the series over profiles is planned. A network profile is a condition of the
+testbed, not a protection measure: the system has no switch for it, nodes and clients stay the
+same. Delay and loss come from netem of the Linux kernel, not from testbed code.
+
+| Profile | d, one traversal | j, half width | Distribution | Loss per traversal | Listener address |
+|---|---|---|---|---|---|
+| lan | 0 | 0 | - | 0 | 127.0.0.1, netem leaves it alone |
+| wan30 | 30 ms | 5 ms | uniform on [d-j, d+j] | 0 | 127.0.30.1 |
+| wan100 | 100 ms | 20 ms | uniform | 0.5%, independent | 127.0.100.1 |
+
+- No rate on purpose: with it netem becomes one queue, and the delay of one connection spreads to
+  every connection of the band, while the attack of block 1 looks for exactly that coupling.
+- limit 100000: the delay queue does not overflow into unplanned loss.
+- Packets of one connection closer than 2j apart may reorder; TCP restores the order, and the
+  reordering shows as spurious retransmissions in tcp_retrans_segs.
+
+Traversals and round trips:
+
+| Term | Definition |
+|---|---|
+| Traversal | one pass of a packet through the emulation point: egress of lo in the holder's netns or egress of the host side veth of a pod in kind |
+| Link | one link TCP connection between neighbours (client-entry or relay-relay), both directions |
+| Link round trip | two traversals, triangular on [2d-2j, 2d+2j] |
+| Echo through h relays | 2h traversals, nominally 2h·d, never shorter than 2h(d-j) |
+| Where the delay acts, lab | every packet of both directions of a link, ACKs included, exactly once: one end of each link sits on the profile's address, and a filter on src or dst catches both directions |
+| Where the delay acts, kind | packets with port 9000 (the cell port) on the veth of relay and client pods; kubelet probes, DNS and port-forward are not delayed |
+
+The netns holder (`scripts/netem.sh lab-up`): container `jimichi-netns` from the netem stage of the
+Dockerfile (package versions fixed exactly), `--network none`, NET_ADMIN as its only capability,
+no-new-privileges, a read-only root. Inside, `lo` with MTU 1500, without tso and gso, a root prio
+with three classes: 1:1 without netem (127.0.0.1), 1:2 wan30, 1:3 wan100. lab runs in its netns
+through `--network container:jimichi-netns` without capabilities. A snapshot of the configuration,
+`tc -V`, the installed packages and `uname -r` goes to `artifacts/netns-<stamp>.txt`, and `lab-down`
+adds the netem counters and the loss verdict. A lab-up that fails takes the holder down.
+
+Where the observer sits: the taps are unchanged. Forward, a frame is marked when Write of the
+dialling side returns, before the delay of its link; backward, when Read returns, after the delay.
+Between the Entry and Exit taps lie h-1 links: the marks stay ideal and on one clock, the network
+noise lies between the points of observation.
+
+Window offsets: the window of each trace opens behind the client's send by the nominal network
+delay. Otherwise a constant shift of 60-200 ms against a 10 ms bin would destroy the lag-free
+correlation through the observer's fault, and a drop of the AUC would read as a defence.
+
+| Trace | Offset | h = 3, wan30 | h = 3, wan100 | Used in |
+|---|---|---|---|---|
+| Entry | 0 | 0 | 0 | AUC, top-1, ranks, multiplier |
+| Exit | (h-1)d | 60 ms | 200 ms | AUC, top-1, ranks, link multiplier |
+| ExitBack | (h+1)d | 120 ms | 400 ms | only the backward link multiplier |
+| EntryBack | 2h·d | 180 ms | 600 ms | only the backward entry multiplier |
+
+Under lan every offset is 0 and the analysis is as before. auc_zero_offset in a row: the point AUC
+without the offset, the size of the artefact the offset removes.
+
+An explicit profile:
+
+- without `-net` (series on the bare loopback, `scripts/sweep.sh` without NET_PROFILES): profile
+  lan, no probes, net_mismatch always false, the clean run rule unchanged; rows carry the net_*
+  fields with the values of lan;
+- with `-net` (`-net lan` too, as the control inside the holder): each profile is probed before the
+  first run, and a profile that does not act here stops the invocation with code 2 before any
+  report.
+
+The round-trip probe (`lab.ProbeRTT`): an echo server on the profile's address, 4 connections of 25
+one-byte requests spaced max(20 ms, 4j + 2 ms) without waiting for the reply; the schedule starts
+once all 4 connections stand, or the requests due during a handshake would leave in a burst. The
+rule, in order:
+
+1. short, with fewer samples than 0.9 of the plan;
+2. lan: median at most 1 ms, else lan_shaped;
+3. not lan: minimum at least 2(d-j) - 0.5 ms, else bypass;
+4. |median - 2d| ≤ 4j/√n + 1 ms, else delay;
+5. IQR in [0.5, 2]·2(2-√2)j, else jitter.
+
+A profile acts on a run with an explicit `-net` when:
+
+1. the holder recorded its configuration when it came up;
+2. the probes before and after the run were accepted;
+3. for a profile with loss, with tcp_out_segs ≥ 4000 over the run, tcp_retrans_segs > 0: if at
+   least half of the segments are data, P(no loss in 2000) = 0.995^2000 ≈ 4.4e-5. The check is one
+   sided: retransmissions also come from reordering, so it does not confirm the loss;
+4. the echo floor: under a delay no echo is shorter than 2h(d-j) - 0.5 ms; it catches a relay that
+   listens off the profile's address.
+
+At the level of the series a fifth condition: the holder's teardown verdict is ok, wan30 dropped =
+0, wan100 with sent + dropped ≥ 200000 has a drop share in [0.4%, 0.6%]. Without it `sweep.sh`
+exits non-zero and the series is not published.
+
+- A run that fails condition 2, 3 or 4 gets net_mismatch and net_mismatch_reason (probe_before,
+  probe_after, retrans, bypass_run), stays out of medians, pairs, the training of block 7 and the
+  summary of block 6, and is counted in net_mismatch_runs.
+- A failed chain setup under a profile other than lan (the hello of a link handshake lost twice in
+  a row against the 2 s handshake deadline) gives rows with net_setup_failed: the run is broken, it
+  has no metrics, and the series goes on. Under lan such a failure still stops the invocation.
+
+Order and pairs: a block is (variant, repeat). Inside a block the profiles run one after another in
+an order derived from the seed (stream StreamNetOrder); the seed of a repeat does not depend on the
+profile. A pair (lan, p) of one repeat is minutes apart. Realised client phases coincide only for
+variants without a schedule (none): with a schedule the setup takes longer under a profile, and the
+phases drift apart while sharing the draws. Phases of relay clocks are never seeded, under any
+profile. Under a profile the setup takes longer than a millisecond to cross the chain, but the
+first phase of a relay pacer is still random, so a relay clock does not share the client's phase
+under a profile either. The randomness of netem is not seeded: repeatability is only in distribution.
+
+Fields:
+
+| Field | Meaning |
+|---|---|
+| net_profile, net_delay, net_jitter, net_loss | the profile: name, traversal, half width, loss |
+| net_host | the listener address of the run's relays |
+| net_lo_mtu, net_netns | MTU of lo from /sys/class/net/lo/mtu; bare (65536, bare loopback), shaped (1500, the holder), unknown |
+| net_offsets | offsets exit, exit_back, entry_back; null in the perf environment, the rows carry those of their hop count |
+| net_explicit | `-net` given explicitly |
+| net_probe_before, net_probe_after | the probe: planned, samples, rtt_p50, rtt_iqr, rtt_min, rtt_max, want, tolerance, ok, reason; null without `-net` |
+| net_mismatch, net_mismatch_reason | the profile not confirmed on the run |
+| net_setup_failed | a setup failure under the profile |
+| tcp_out_segs, tcp_retrans_segs | difference of the /proc/net/snmp counters of lab's netns over the run; null outside Linux and on a reset |
+| auc_zero_offset | block 1 only, null when the exit offset (h-1)d is 0 |
+| order_index, kernel | the run's place in the invocation, the kernel |
+
+Sets: main, rates and paced take several profiles, cover and perf one (perf other than lan only
+with the latency part); mark, keymem, vault, paths, deny, bench, conversation and the nodeview sets
+refuse an explicit `-net`.
+
 ## Experiment blocks
 
 ### Block 1. Flow linking, adversary A1
@@ -181,6 +307,7 @@ deep-learning correlator as the strongest adversary is planned as well
 | Fetch schedule of the recipient | BRate = ARate, BRate = 2 ARate | conversation |
 | Leak, positive control | no, yes | conversation |
 | Primitive suite | GOST, X25519 | both |
+| Network profile | lan, wan30, wan100 (section "Network profiles"); series planned | echo |
 
 Plan: one factor at a time against the baseline, then a full factorial over the subset where cover
 traffic and delay are expected to interact. The headline result is the curve of bandwidth
@@ -1526,7 +1653,7 @@ Not measured in block 6:
 - the middle of a three-node chain on pinned CPUs;
 - throughput and the increment per hop when nodes send on their own clocks (the capacity C/Period
   by construction);
-- network latency, loopback only ([#46](https://github.com/jimichi-org/jimichi/issues/46));
+- latency under a network profile is measured by the latency part alone (`-net`, section "Network profiles"); chain and node only under lan;
 - the rate of setups under load and parallel setups;
 - the link handshake with authentication;
 - the exit into a mailbox;
@@ -1666,7 +1793,11 @@ payload cell from a cover cell by the moments of the cells of a flow and of the 
 entry of the chain sees the same moments on this link and does not see the cover flag, which sits
 inside the innermost layer (ARCHITECTURE, "Cell format"), so the same distinguisher is open to it,
 and a distinguishability found here holds for the entry too; what the entry can learn beyond these
-features the block does not measure.
+features the block does not measure. This holds under lan: under a network profile (section
+"Network profiles") the client's tap sees an echo of 2h traversals, the entry only 2(h-1). Under a
+profile r_idx carries the round trip of its own cell, about 2h·d, and r_next, when the round trip
+is longer than the gap between cells of a flow, belongs to the reply to an earlier cell and does
+not read as a feature of its own cell.
 
 | Factor | Levels |
 |---|---|
@@ -1836,6 +1967,13 @@ Training, test and null levels:
   runs. With none left those fields are null, and the latency median is null as well when the
   clean runs have no latency sample. A line resting on a single clean run gives that run's
   values, not a median, and the printed summary marks it.
+- Under a network profile (section "Network profiles") the key of a summary line is (net_netns,
+  net_profile, traffic, bin); a run with net_mismatch is not clean and counts in net_mismatch_runs,
+  and net_setup_failed counts as broken and in net_setup_failed_runs. The code takes medians as
+  before, at any clean_runs ≥ 1. The table of profiles follows a reporting rule: a line with fewer
+  than 3 clean runs of 5 gives no median claim in the README; under wan100 both-35ms and
+  both-70ms may stay so, as a link stalled by a loss builds a tail in the queue of the relay
+  pacer. The rule applies by the field clean_runs, and the checklist of the numbers holds it too.
 - relay_dropped_cells counts cells the relays dropped: cells whose layer did not open, cells with
   an unparseable header, cells for an unknown circuit, control cells of a failed or refused setup
   (a layer that does not open, a copy of a setup seen before, a full tag cache, an identifier in
@@ -2024,17 +2162,29 @@ Rules:
 | 6, series recorded at 7435107 | clean run of `-set perf`; a repeat is a block with its cells in random order; a pair is the two levels of one repeat (sharing the message gaps in the latency part, with no common random numbers in the throughput parts); for the benchmarks the k-th complete go test call | GOST against X25519; the increment per hop; the number of CPUs; with memory locking and without | suites, hops, CPUs: the median of paired ratios or differences with the order-statistic interval at 0.95, throughput only when both sides saturate; mlock: equivalence of the interval of the median ratio at level 1 - 0.05/m within the corridor 1 ± δ, δ set before the series, the size by resampling the pilot with the same interval; no Holm family, no comparison of the block is a rejection | a multiple difference is described by its size; no secmem buffer is on the path of a cell, so the claim about the cost of locking is an equivalence, and a non-significant p would show nothing |
 | 7, series planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | clean run of the series | AUC of the cell distinguisher on the run (unfolded), D and TV against the null level of the same run; the immediate mode with cover traffic against the constant rate by the per-run AUC and by the excess D - D_0 and TV - TV_0 over the null level, not by D and TV themselves: they depend on the group sizes, and the share of payload cells agrees between runs and modes only on average | a difference: D and TV against the null level by Wilcoxon over runs, the modes by the pairing rule above, Holm over the non-degenerate comparisons; equality with guessing: equivalence in which the lower bound of the s-quantile and the upper bound of the (1 - s)-quantile of the per-run AUC at level 1 - 0.05/m lie in the corridor [0.45, 0.55], at the constant-rate level only; the per-run AUCs of the series are independent since the direction comes from training runs outside it; s and the number of runs are set before the series from the pilot, m by the claim plan of the block | indistinguishability is claimed by equivalence of the AUC, not by a non-significant p, and bounds the share of runs that separate, not only the centre; D and TV serve only claims of a difference |
 
+The comparison of network profiles (`compare-<set>-<stamp>.json`, with two or more profiles in one
+invocation) is descriptive only and only inside one invocation, where the pairs are interleaved in
+time. For each (traffic, bin, p ≠ lan) it takes the repeats r where both runs are clean: Δ_r =
+AUC(p, r) - AUC(lan, r). Fields: pairs, dropped_pairs, median, minimum and maximum of Δ for the AUC,
+top-1 and the bandwidth multiplier, pairing (exact_client_timing for variants without a schedule,
+else shared_draws). There are no significance tests: at 5 pairs the exact two-sided Wilcoxon never
+goes below 2/2^5 = 0.0625 and cannot reject; paired tests belong to the series of 30 repeats
+([#23](https://github.com/jimichi-org/jimichi/issues/23)). No equality follows from the absence of
+a test. An AUC under a profile belongs to an attack that knows the mean delay of the paths; a lag
+search or a learned correlator may be stronger, so it is no upper bound.
+
 ## Threats to validity
 
 | Type | Threat | What is done |
 |---|---|---|
-| Internal | the adversary sees ideal timestamps, unlike a real network | planned: a separate series with network noise and jitter ([#46](https://github.com/jimichi-org/jimichi/issues/46)); until then the lab observer has ideal timestamps |
+| Internal | the adversary sees ideal timestamps, unlike a real network | the marks stay ideal and on one clock; under a network profile (section "Network profiles") the network noise lies between the points of observation, imperfect marks are outside the measure ([#167](https://github.com/jimichi-org/jimichi/issues/167)) |
 | Internal | synthetic load is too regular | messages leave with exponential gaps, one profile; a heavy-tailed model and several activity profiles are planned |
 | Internal | the labels of block 7 are wrong, and the distinguisher is trained and tested against the wrong truth | the wrapper of the client's provider labels a cell by the AEAD instance of the innermost layer and the associated data of a data cell, not by length (a test with equal lengths on c25519 at three hops); in every run the labels are checked against the forward frames and the number of payload labels against the number of messages minus those dropped; a run that disagrees is left out and counted (label_mismatch) |
-| External | the testbed runs on one machine and the series in one process over loopback, network delays are not modelled | absolute latency figures belong to loopback and do not carry over to a network; network emulation profiles are planned ([#46](https://github.com/jimichi-org/jimichi/issues/46)) |
+| External | the testbed runs on one machine and the series in one process over loopback, network delays are not modelled | absolute latency figures of the published series belong to loopback and do not carry over to a network; the profiles lan, wan30 and wan100 exist, their series is planned; the netem model: uniform i.i.d. delay and Bernoulli loss, the same on every link, without a rate, queues or competing traffic |
+| Internal | the environment of the netns holder: prio, MTU 1500, GSO off; host noise delays the timers of netem | lan inside the holder is the control of the pairs, net_netns tells the holder from the bare loopback; a probe before and after every run, net_mismatch, the load before and after, pairs close in time; the link to the series on the bare loopback is descriptive only |
 | Construct | conversation topology: the correlator knows which entry belongs to side A and which to B, and the tick period | this knowledge favours the observer; nothing is claimed of an observer without knowledge of the sides, and the numbers are not compared with the echo topology |
 | Construct | the leak control emulates a send-at-once schedule the system does not have | the control checks the instrument, not the system: it shows that an extra cell per message is visible through the real path |
-| External | conversation topology: one chain, one process, loopback, no connection signals | shared pauses of the process shift every trace at once and do not depend on the truth; network noise ([#46](https://github.com/jimichi-org/jimichi/issues/46)) and the moments connections open and close ([#43](https://github.com/jimichi-org/jimichi/issues/43)) are outside the measure; the joint view of the mailbox and the entries is not measured |
+| External | conversation topology: one chain, one process, loopback, no connection signals | shared pauses of the process shift every trace at once and do not depend on the truth; network noise (the set takes no network profile) and the moments connections open and close ([#43](https://github.com/jimichi-org/jimichi/issues/43)) are outside the measure; the joint view of the mailbox and the entries is not measured |
 | Internal | conversation topology: there is no baseline without the constant tick, relay clocks are outside the set | the contribution of the tick is not measured, the levels compare measures on top of the tick; the stand setting with relay clocks is measured separately, and a control for it must replace the tick rather than add a cell |
 | Internal | conversation topology: without CoverPuts a tick that seals a record (a message, a keepalive dummy or a record the session asks for) sends after the seal, other ticks at once | the share of ticks whose cell slips into the next bin is about the seal time over the bin; on GOST this time is not estimated, so a distinction at a small bin without CoverPuts may be a leak of the implementation; beside it, descriptively, the frame lag on ticks with and without a message |
 | Construct | AUC alone does not imply a practical attack | TPR at FPR 0.01 and top-1 accuracy are reported alongside; the precision at the base rate is in the summary: for linking at the F of the testbed and at a pi fixed before the series, for cells at the share of payload cells on the testbed |
@@ -2046,7 +2196,7 @@ Rules:
 | Internal | block 6: frequency and boost, one core under load runs faster than several | frequency and governor are not controlled, the governor is written; E_n is descriptive, and the frequency and the shared resources of the processor are in it |
 | External | block 6: under a hypervisor a CPU is a guest vCPU, and the host's work outside the guest is not visible | virtualized, topology_known and noise_scope in every row and in the summary; physical cores only when virtualized = false |
 | External | block 6: the chain and latency parts share the process and the CPUs of the testbed, the observer's taps are inside the measurement, and the increment from one to two nodes includes one more link with a tap | the chain figure is named the capacity of the testbed process, not a figure of a node; the increment from two to three nodes carries no extra tap |
-| Reproducibility | randomness across runs | fixed seeds, configuration and code version in every report |
+| Reproducibility | randomness across runs | fixed seeds, configuration and code version in every report; the randomness of netem is not seeded, so under a profile repeatability is only in distribution |
 | Survival bias | medians without broken and limited runs describe the runs where every circuit survived; when closures depend on the configuration, such as a node period close to the client's, its medians describe the luckier runs | runs, broken_runs, limited_runs and clean_runs, and in block 7 label_mismatch_runs as well, stand next to every median, and every row records which circuits closed and when (flow_closed, flow_closed_after); block 2 separately reports its completed marked series with all closed outcomes retained |
 
 ## Comparison with existing systems

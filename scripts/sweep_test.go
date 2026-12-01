@@ -2,11 +2,13 @@ package scripts
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -61,11 +63,38 @@ func write(t *testing.T, root, name, text string) {
 func sweep(t *testing.T, change func(t *testing.T, env []string, root string)) (calls []string, head, stderr string, err error) {
 	t.Helper()
 	shell := bash(t)
+	env, root, head := sweepTree(t)
+	bin := t.TempDir()
+	change(t, env, root)
+
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(dockerStandIn), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	recorded := filepath.Join(bin, "calls")
+	cmd := fixture(t, shell, script(t, "sweep.sh"), "-flows", "3")
+	cmd.Dir = root
+	cmd.Env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "DOCKER_CALLS="+filepath.ToSlash(recorded))
+	var errOut bytes.Buffer
+	cmd.Stderr = &errOut
+	err = cmd.Run()
+	text, readErr := os.ReadFile(recorded)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		t.Fatal(readErr)
+	}
+	if trimmed := strings.TrimSpace(string(text)); trimmed != "" {
+		calls = strings.Split(trimmed, "\n")
+	}
+	return calls, head, errOut.String(), err
+}
+
+// a committed tree with code, scripts, a README and documents
+func sweepTree(t *testing.T) (env []string, root, head string) {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
 	}
-	env := gitEnv(t)
-	root, bin := t.TempDir(), t.TempDir()
+	env = gitEnv(t)
+	root = t.TempDir()
 	for name, text := range map[string]string{
 		"go.mod":                 "module example\n",
 		"README.md":              "readme\n",
@@ -91,26 +120,7 @@ func sweep(t *testing.T, change func(t *testing.T, env []string, root string)) (
 	git(t, env, root, "add", ".")
 	git(t, env, root, "commit", "-q", "-m", "tree")
 	head = git(t, env, root, "rev-parse", "--short", "HEAD")
-	change(t, env, root)
-
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(dockerStandIn), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	recorded := filepath.Join(bin, "calls")
-	cmd := fixture(t, shell, script(t, "sweep.sh"), "-flows", "3")
-	cmd.Dir = root
-	cmd.Env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "DOCKER_CALLS="+filepath.ToSlash(recorded))
-	var errOut bytes.Buffer
-	cmd.Stderr = &errOut
-	err = cmd.Run()
-	text, readErr := os.ReadFile(recorded)
-	if readErr != nil && !os.IsNotExist(readErr) {
-		t.Fatal(readErr)
-	}
-	if trimmed := strings.TrimSpace(string(text)); trimmed != "" {
-		calls = strings.Split(trimmed, "\n")
-	}
-	return calls, head, errOut.String(), err
+	return env, root, head
 }
 
 // the revision sweep.sh names after the change
@@ -326,5 +336,105 @@ func TestDockerignoreFaults(t *testing.T) {
 				t.Fatalf("faults %q, want %d", got, c.faults)
 			}
 		})
+	}
+}
+
+// without NET_PROFILES the run is the run of the published series, byte for
+// byte: the bare netns of a container, no -net
+func TestSweepWithoutProfilesKeepsItsRun(t *testing.T) {
+	calls, head, stderr, err := sweep(t, func(*testing.T, []string, string) {})
+	if err != nil {
+		t.Fatalf("sweep.sh: %v\n%s", err, stderr)
+	}
+	run := calls[len(calls)-1]
+	if !strings.HasPrefix(run, "run --rm --ulimit memlock=-1 -v ") || !strings.HasSuffix(run, "/artifacts:/out jimichi/lab:dev -out /out -rev "+head+" -flows 3") ||
+		strings.Count(run, " ") != 12 {
+		t.Fatalf("docker run: %s", run)
+	}
+}
+
+var okStats = netemStats(1000, 0, 1000, 0)
+
+// sweep.sh with NET_PROFILES in a committed tree, against the docker of the
+// netem tests; the snapshot of lab-up lands in the tree's artifacts
+func sweepProfiles(t *testing.T, stats string, env []string, args ...string) (status int, stderr string, calls []string) {
+	t.Helper()
+	shell := bash(t)
+	gitEnv, root, _ := sweepTree(t)
+	s := newNetemStand(t)
+	s.file(t, "stats", stats)
+	log := filepath.Join(s.dir, "docker.calls")
+	cmd := fixture(t, shell, append([]string{script(t, "sweep.sh")}, args...)...)
+	cmd.Dir = root
+	cmd.Env = append(gitEnv, "PATH="+s.bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"DOCKER_CALLS="+filepath.ToSlash(log), "STAND="+filepath.ToSlash(s.dir))
+	cmd.Env = append(cmd.Env, env...)
+	var errOut bytes.Buffer
+	cmd.Stderr = &errOut
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatal(err)
+	}
+	text, _ := os.ReadFile(log)
+	if trimmed := strings.TrimSpace(string(text)); trimmed != "" {
+		calls = strings.Split(trimmed, "\n")
+	}
+	confinedCalls(t, calls)
+	return cmd.ProcessState.ExitCode(), errOut.String(), calls
+}
+
+func TestSweepRunsProfilesInTheHolder(t *testing.T) {
+	status, stderr, calls := sweepProfiles(t, okStats, []string{"NET_PROFILES=lan,wan30"}, "-set", "paced", "-flows", "3")
+	if status != 0 {
+		t.Fatalf("status %d, stderr %q\n%s", status, stderr, strings.Join(calls, "\n"))
+	}
+	i := slices.IndexFunc(calls, func(c string) bool { return strings.Contains(c, " jimichi/lab:dev -out ") })
+	if i < 0 || !strings.HasPrefix(calls[i], "run --rm --ulimit memlock=-1 --cap-drop ALL --network container:jimichi-netns -v ") ||
+		!strings.HasSuffix(calls[i], " -net lan,wan30 -set paced -flows 3") {
+		t.Fatalf("calls\n%s", strings.Join(calls, "\n"))
+	}
+	if !slices.Contains(calls[:i], "build -q --target netem -t jimichi/netem:dev .") || !slices.ContainsFunc(calls[:i], func(c string) bool { return strings.HasPrefix(c, "run -d --name jimichi-netns") }) {
+		t.Fatalf("no netem image or holder before the run\n%s", strings.Join(calls, "\n"))
+	}
+	if calls[len(calls)-1] != "rm -f jimichi-netns" {
+		t.Fatalf("the holder stayed\n%s", strings.Join(calls, "\n"))
+	}
+}
+
+func TestSweepRefusesWhatTakesNoProfile(t *testing.T) {
+	for _, c := range []struct {
+		env  string
+		args []string
+	}{
+		{"NET_PROFILES=lan", []string{"-set", "paths"}},
+		{"NET_PROFILES=lan", []string{"-set=paths"}},
+		{"NET_PROFILES=lan", []string{"--set", "paths"}},
+		{"NET_PROFILES=lan", []string{"-net", "lan"}},
+		{"NET_PROFILES=lan", []string{"-net=lan"}},
+		{"NET_PROFILES=lan", []string{"--net=lan"}},
+		{"NET_PROFILES=lan,wan50", []string{"-set", "main"}},
+	} {
+		status, stderr, calls := sweepProfiles(t, okStats, []string{c.env}, c.args...)
+		if status != 2 || len(calls) != 0 {
+			t.Errorf("%s %v: status %d, stderr %q, calls %v; want 2 before any docker call", c.env, c.args, status, stderr, calls)
+		}
+	}
+}
+
+// the verdict of the holder counts: a lab run that passed with a verdict that
+// failed fails the sweep, and a lab run that failed still takes the holder
+// down and keeps its own code
+func TestSweepKeepsTheVerdictAndTheLabCode(t *testing.T) {
+	if status, stderr, _ := sweepProfiles(t, okStats, []string{"NET_PROFILES=wan30", "LAB_CODE=0"}, "-set", "main"); status != 0 {
+		t.Fatalf("a passing run: status %d, stderr %q", status, stderr)
+	}
+	s, stderr, calls := sweepProfiles(t, netemStats(1000, 1, 1000, 0), []string{"NET_PROFILES=wan30", "LAB_CODE=0"}, "-set", "main")
+	if s == 0 || !strings.Contains(stderr, "verdict failed") || calls[len(calls)-1] != "rm -f jimichi-netns" {
+		t.Fatalf("a failed verdict: status %d, stderr %q", s, stderr)
+	}
+	s, _, calls = sweepProfiles(t, okStats, []string{"NET_PROFILES=wan30", "LAB_CODE=1"}, "-set", "main")
+	if s != 1 || calls[len(calls)-1] != "rm -f jimichi-netns" {
+		t.Fatalf("a failed lab run: status %d\n%s", s, strings.Join(calls, "\n"))
 	}
 }

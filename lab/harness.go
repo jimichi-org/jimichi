@@ -51,6 +51,8 @@ type Config struct {
 	OnWindow func(open bool)
 	// non-nil runs the conversation topology; Flows is the number of conversations
 	Conversation *ConversationConfig
+	// the zero value is the bare loopback
+	Net Network
 }
 
 var keyMemRun sync.Mutex
@@ -63,6 +65,9 @@ func Validate(cfg Config) error { return cfg.withDefaults().check() }
 const maxWindow = 64
 
 func (c Config) check() error {
+	if err := c.checkNet(); err != nil {
+		return err
+	}
 	if c.Conversation != nil {
 		return c.checkConversation()
 	}
@@ -79,6 +84,29 @@ func (c Config) check() error {
 		return fmt.Errorf("lab: full payload does not combine with labels")
 	case c.Hops < 1:
 		return fmt.Errorf("lab: %d hops", c.Hops)
+	}
+	return nil
+}
+
+// a profile without its own host would cross the class netem leaves alone, and
+// a relay this process does not start listens where the profile cannot reach
+func (c Config) checkNet() error {
+	n := c.Net
+	if err := n.checkHost(); err != nil {
+		return err
+	}
+	if n.Host != "" {
+		if c.Mark != nil || c.Exit != nil || c.Conversation != nil {
+			return fmt.Errorf("lab: a network host does not combine with marks, an external exit or the conversation topology")
+		}
+	}
+	switch {
+	case n.Delay < 0 || n.Jitter < 0 || n.Jitter > n.Delay:
+		return fmt.Errorf("lab: network delay %v and jitter %v", n.Delay, n.Jitter)
+	case !(n.Loss >= 0 && n.Loss < 1):
+		return fmt.Errorf("lab: network loss %v outside [0, 1)", n.Loss)
+	case n.Host == "" && n.shaped():
+		return fmt.Errorf("lab: a delay or loss needs a network host of its own")
 	}
 	return nil
 }
@@ -255,7 +283,7 @@ func Execute(cfg Config) (*Run, error) {
 			continue
 		}
 		observed := i == cfg.Hops-2
-		n, err := startNode(provider, cfg.RelayPeriod, observed, lastHopDial)
+		n, err := startNodeAt(cfg.Net.ListenHost(), provider, cfg.RelayPeriod, observed, lastHopDial)
 		if err != nil {
 			return nil, err
 		}
@@ -341,19 +369,22 @@ func Execute(cfg Config) (*Run, error) {
 				if err != nil {
 					return nil, err
 				}
+				if entryFirstWriteDelay > 0 {
+					conn = &slowFirstWrite{Conn: conn, delay: entryFirstWriteDelay}
+				}
 				return tap(conn, entry[i], entryBack[i]), nil
 			},
 		})
 		if err != nil {
-			return nil, fmt.Errorf("flow %d: %w", i, err)
+			return nil, fmt.Errorf("flow %d: %w: %w", i, ErrFlowSetup, err)
 		}
 		clients[i] = c
 		// exit traces are labelled by the order their links open; letting the
 		// next flow dial before this one's link exists would let two setups race
 		// and score the attack against a wrong pairing
 		if cfg.Hops >= 2 {
-			if err := waitFor(func() bool { return exitSeen() == i+1 }, 5*time.Second); err != nil {
-				return nil, fmt.Errorf("flow %d: exit link: %w", i, err)
+			if err := waitFor(func() bool { return exitSeen() == i+1 }, 5*time.Second+cfg.Net.setupExtra(cfg.Hops)); err != nil {
+				return nil, fmt.Errorf("flow %d: %w: exit link: %w", i, ErrFlowSetup, err)
 			}
 		}
 	}
@@ -363,7 +394,7 @@ func Execute(cfg Config) (*Run, error) {
 	// leaves its circuit closed or a relay limit counted, which marks the run
 	// broken or limited instead of losing the series
 	if cfg.Hops >= 2 {
-		_ = waitFor(exitSetUp, 5*time.Second)
+		_ = waitFor(exitSetUp, 5*time.Second+cfg.Net.setupExtra(cfg.Hops))
 	}
 
 	if cfg.FullPayload {
@@ -405,8 +436,11 @@ func Execute(cfg Config) (*Run, error) {
 
 	// a fixed drain would cut the latency tail of a slow schedule; a message
 	// lost on the way never answers, so the wait is bounded by the configuration
-	drain := 300*time.Millisecond + time.Duration(4*cfg.Hops)*(cfg.Rate+cfg.RelayPeriod+cfg.Jitter)
+	drain := 300*time.Millisecond + time.Duration(4*cfg.Hops)*(cfg.Rate+cfg.RelayPeriod+cfg.Jitter) + cfg.Net.drainExtra(cfg.Hops)
 	_ = waitFor(func() bool { return pending() == 0 }, drain)
+	// without echoes to wait for the drain ends at once, and the traces shifted
+	// by the network would stop short of their windows
+	time.Sleep(time.Until(start.Add(origin + cfg.Duration + cfg.Net.tail(cfg.Hops))))
 
 	run := &Run{Config: cfg, Entry: entry, EntryBack: entryBack, Sent: sent, Origin: origin, Labels: labels, Payload: max(cfg.Payload, flowField+seqField)}
 	if windowed != nil {
@@ -464,6 +498,10 @@ func openWindow(now func() time.Duration, lastSetup time.Duration) time.Duration
 // set only by tests: holds back the first write on every exit link, the
 // handshake its relay starts, so the setup behind it is late on purpose
 var exitFirstWriteDelay time.Duration
+
+// set only by tests: holds back the first write on every entry link, the
+// client's handshake, past the handshake deadline of the entry
+var entryFirstWriteDelay time.Duration
 
 type slowFirstWrite struct {
 	net.Conn
@@ -770,10 +808,18 @@ func runWindowFlows(cfg Config, clients []*client.Client, w *windowCollector, de
 func echo(_ uint64, payload []byte) []byte { return payload }
 
 func startNode(provider jcrypto.CryptoProvider, period time.Duration, observed bool, dial func(context.Context, string, string) (net.Conn, error)) (*node, error) {
-	return startRelay(provider, period, echo, observed, dial)
+	return startNodeAt("127.0.0.1", provider, period, observed, dial)
+}
+
+func startNodeAt(host string, provider jcrypto.CryptoProvider, period time.Duration, observed bool, dial func(context.Context, string, string) (net.Conn, error)) (*node, error) {
+	return startRelayAt(host, provider, period, echo, observed, dial)
 }
 
 func startRelay(provider jcrypto.CryptoProvider, period time.Duration, deliver relay.Deliver, observed bool, dial func(context.Context, string, string) (net.Conn, error)) (*node, error) {
+	return startRelayAt("127.0.0.1", provider, period, deliver, observed, dial)
+}
+
+func startRelayAt(host string, provider jcrypto.CryptoProvider, period time.Duration, deliver relay.Deliver, observed bool, dial func(context.Context, string, string) (net.Conn, error)) (*node, error) {
 	priv, pub, err := provider.GenerateEphemeral()
 	if err != nil {
 		return nil, err
@@ -800,7 +846,7 @@ func startRelay(provider jcrypto.CryptoProvider, period time.Duration, deliver r
 		priv.Release()
 		return nil, err
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		r.Close()
 		priv.Release()

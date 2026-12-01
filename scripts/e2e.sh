@@ -20,6 +20,7 @@ PROBE_IMAGE="busybox:1.37.0"
 # an index whose other platforms were never pulled
 PROBE_DIGEST="sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4"
 
+net_rule || exit 1
 deployment_barrier
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 docker image inspect --format '{{.RepoTags}} {{.Id}}' jimichi/relay:dev jimichi/client:dev
@@ -33,6 +34,7 @@ for relay in $relay_list; do
   kubectl -n "$NAMESPACE" rollout status "deployment/$relay" --timeout=180s
 done
 assert_suite_pods relay 5
+net_apply || exit 1
 if ! bash scripts/enroll.sh; then
   echo "enrollment failed" >&2
   kubectl -n "$NAMESPACE" get pods -o wide >&2 || true
@@ -40,13 +42,40 @@ if ! bash scripts/enroll.sh; then
   exit 1
 fi
 assert_suite_anchor
+# enroll.sh restarts the clients it finds, and a restarted pod has a new veth
+net_apply || exit 1
 
-# the conversation of client-a since the start of its container: a round trip
-# through the mailbox within two minutes
+# a round trip of client-a since the start of its container, and under a
+# network profile only one that began after the last apply
+round_trip_counted() {
+  local pod
+  if ! net_on; then
+    logged_since_start client-a "e2e round trip in "
+    return
+  fi
+  pod=$(current_pod client-a) || return 1
+  kubectl -n "$NAMESPACE" logs "pod/$pod" -c client --timestamps 2>/dev/null | round_trip_since "$NET_APPLIED_AT" >/dev/null
+}
+
+# the conversation of client-a: a round trip through the mailbox within two
+# minutes; the first under a profile also shows netem delayed the packets of
+# the mailbox relay and of both clients
+NET_COUNTED=""
 await_round_trip() {
+  local before="" after
+  if net_on; then
+    net_check || return 1
+    before=$(net_counts) || return 1
+  fi
   for _ in $(seq 1 40); do
-    if logged_since_start client-a "e2e round trip in "; then
+    if round_trip_counted; then
       kubectl -n "$NAMESPACE" logs deployment/client-a --tail=3
+      if net_on && [ -z "$NET_COUNTED" ]; then
+        after=$(net_counts) || return 1
+        net_grown "$before" "$after" || return 1
+        NET_COUNTED=yes
+        echo "netem: a round trip began after $NET_PROFILE stood on every pod, and netem delayed its packets"
+      fi
       return 0
     fi
     sleep 3
@@ -104,6 +133,7 @@ for client in client-a client-b; do
   kubectl -n "$NAMESPACE" rollout status "deployment/$client" --timeout=180s
 done
 assert_suite_pods client 2
+net_apply || exit 1
 if ! JIMICHI="$jimichi" RESTART=no bash scripts/introduce.sh; then
   echo "the clients were not introduced" >&2
   for client in client-a client-b; do
@@ -111,6 +141,7 @@ if ! JIMICHI="$jimichi" RESTART=no bash scripts/introduce.sh; then
   done
   exit 1
 fi
+net_apply || exit 1
 await_round_trip || exit 1
 for relay in $relay_list; do
   pod=$(current_pod "$relay") && kubectl -n "$NAMESPACE" logs "pod/$pod" --tail=1 || true
@@ -199,6 +230,7 @@ echo "consistency: every relay cross-read its peers, none refused"
 trap stop_forwards EXIT
 refuse_other_cards || exit 1
 JIMICHI="$jimichi" bash scripts/introduce.sh || exit 1
+net_apply || exit 1
 await_round_trip || exit 1
 
 # a hardened pod that is neither a client nor a relay must not reach any cell
@@ -266,3 +298,4 @@ EOF
 }
 
 isolation
+net_show

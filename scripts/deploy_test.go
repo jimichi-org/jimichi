@@ -110,6 +110,7 @@ func confinement(m manifest) []want {
 		{"a read-only root", strings.Contains(m.text, "readOnlyRootFilesystem: true")},
 		{"no privilege escalation", strings.Contains(m.text, "allowPrivilegeEscalation: false")},
 		{"a user other than root", strings.Contains(m.text, "runAsNonRoot: true")},
+		{"no NET_ADMIN", !strings.Contains(m.text, "NET_ADMIN")},
 	}
 }
 
@@ -505,5 +506,26 @@ func TestDockerfileBuildsFromCachedImages(t *testing.T) {
 		if !pinned.MatchString(image) {
 			t.Errorf("Dockerfile: FROM %s is not pinned by digest", image)
 		}
+	}
+}
+
+// a network profile is a condition of the stand: netem goes onto the veth of
+// a pod from outside, and no manifest of deploy/ grants a pod the capability
+func TestNoManifestGrantsNetAdmin(t *testing.T) {
+	err := filepath.WalkDir(filepath.Join("..", "deploy"), func(file string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		text, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(text), "NET_ADMIN") {
+			t.Errorf("%s grants NET_ADMIN", file)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

@@ -222,7 +222,7 @@ func TestSummaryPrintsLatencyAsTheReportHoldsIt(t *testing.T) {
 		{Suite: "c25519", Traffic: "paced", Bin: "100ms", AUC: 1, P50: "82.6ms"},
 	}, 0.001)
 	var out bytes.Buffer
-	printSummary(&out, sum)
+	printSummary(&out, sum, false)
 	lines := map[string][]string{}
 	for _, l := range strings.Split(out.String(), "\n") {
 		if f := strings.Fields(l); len(f) > 0 {
@@ -253,7 +253,7 @@ func TestSummaryMarksLinesWithOneOrNoCleanRun(t *testing.T) {
 		{Suite: "c25519", Traffic: "two", Bin: "100ms", AUC: 0.8},
 	}, 0.001)
 	var out bytes.Buffer
-	printSummary(&out, sum)
+	printSummary(&out, sum, false)
 	lines := map[string]string{}
 	for _, l := range strings.Split(out.String(), "\n") {
 		if f := strings.Fields(l); len(f) > 0 {

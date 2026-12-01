@@ -327,14 +327,15 @@ func jsonKeys(v any) []string {
 	return keys
 }
 
-// the echo reports gain topology and keep every other key
+// the echo reports gain topology and the network fields and keep every other
+// key; the embedded network groups carry no tag of their own
 func TestEchoReportsNameTheirTopology(t *testing.T) {
 	for _, c := range []struct {
 		v    any
 		want string
 	}{
-		{result{}, "traffic bin repeat base_seed seed suite mode rate cover_every relay_period jitter send_mean_gap payload_bytes duration flows hops rev goos num_cpu gomaxprocs loadavg_before loadavg_after cells messages bandwidth_multiplier entry_back_multiplier relay_link_multiplier relay_link_back_multiplier auc auc_ci_low auc_ci_high auc_ci_method tpr_at_fpr_0.01 top1_accuracy undefined_pairs ci_degenerate drop_rate relay_dropped_cells latency_samples unanswered latency_p50 latency_p95 latency_p99 relay_broken_circuits broken_flows flow_closed flow_closed_after relay_timed_out relay_expired relay_refused true_rank rank_counts"},
-		{summary{}, "suite traffic bin runs broken_runs limited_runs clean_runs auc_median auc_min auc_max top1_median bandwidth_multiplier_median relay_link_multiplier_median ci_degenerate_runs latency_p50_ms_median true_rank_median rank_anonymity rank_anonymity_corrected pooled_tpr_at_fpr_0.01 pooled_negatives precision_at_1_over_f base_rate precision_at_base_rate"},
+		{result{}, "traffic bin repeat base_seed seed suite mode rate cover_every relay_period jitter send_mean_gap payload_bytes duration flows hops rev goos num_cpu gomaxprocs loadavg_before loadavg_after cells messages bandwidth_multiplier entry_back_multiplier relay_link_multiplier relay_link_back_multiplier auc auc_ci_low auc_ci_high auc_ci_method tpr_at_fpr_0.01 top1_accuracy undefined_pairs ci_degenerate drop_rate relay_dropped_cells latency_samples unanswered latency_p50 latency_p95 latency_p99 relay_broken_circuits broken_flows flow_closed flow_closed_after relay_timed_out relay_expired relay_refused true_rank rank_counts order_index kernel auc_zero_offset"},
+		{summary{}, "suite net_netns net_profile net_delay net_jitter net_loss traffic bin runs broken_runs limited_runs net_mismatch_runs net_setup_failed_runs clean_runs auc_median auc_min auc_max top1_median bandwidth_multiplier_median relay_link_multiplier_median ci_degenerate_runs latency_p50_ms_median tcp_retrans_ratio_median auc_zero_offset_median true_rank_median rank_anonymity rank_anonymity_corrected pooled_tpr_at_fpr_0.01 pooled_negatives precision_at_1_over_f base_rate precision_at_base_rate"},
 		{detail{}, "traffic bin entry exit scores"},
 	} {
 		got := jsonKeys(c.v)

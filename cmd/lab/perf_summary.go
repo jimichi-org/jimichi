@@ -101,6 +101,7 @@ type perfPlanOut struct {
 
 type perfLine struct {
 	Part         string `json:"part"`
+	NetProfile   string `json:"net_profile"`
 	Suite        string `json:"suite"`
 	KeyMem       string `json:"keymem"`
 	Hops         *int   `json:"hops,omitempty"`
@@ -116,11 +117,14 @@ type perfLine struct {
 	StalledRuns  int    `json:"stalled_runs"`
 	// the heartbeat shared the load's CPUs, or ran unpinned: series
 	// acceptance wants both at 0
-	StallSharedRuns   int               `json:"stall_shared_runs"`
-	StallUnpinnedRuns int               `json:"stall_unpinned_runs"`
-	WarmupRuns        int               `json:"warmup_runs"`
-	CleanRuns         int               `json:"clean_runs"`
-	Metrics           map[string]perfCI `json:"metrics"`
+	StallSharedRuns   int `json:"stall_shared_runs"`
+	StallUnpinnedRuns int `json:"stall_unpinned_runs"`
+	WarmupRuns        int `json:"warmup_runs"`
+	// off the profile, and setups it failed, which count as broken as well
+	NetMismatchRuns    int               `json:"net_mismatch_runs"`
+	NetSetupFailedRuns int               `json:"net_setup_failed_runs"`
+	CleanRuns          int               `json:"clean_runs"`
+	Metrics            map[string]perfCI `json:"metrics"`
 }
 
 type perfVotes struct {
@@ -456,7 +460,7 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 	}
 	cells := p.cells()
 	for _, c := range cells {
-		line := perfLine{Part: c.part, Suite: c.suite.String(), KeyMem: c.keymem, Metrics: map[string]perfCI{}}
+		line := perfLine{Part: c.part, NetProfile: p.net.profile.Name, Suite: c.suite.String(), KeyMem: c.keymem, Metrics: map[string]perfCI{}}
 		switch c.part {
 		case "latency":
 			line.Hops = intp(c.hops)
@@ -489,6 +493,12 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 			}
 			if r.Stalled {
 				line.StalledRuns++
+			}
+			if r.NetMismatch {
+				line.NetMismatchRuns++
+			}
+			if r.NetSetupFailed {
+				line.NetSetupFailedRuns++
 			}
 			if r.StallShared {
 				line.StallSharedRuns++
