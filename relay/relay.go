@@ -53,6 +53,9 @@ type Config struct {
 	// when there is nothing queued; zero forwards every cell at once
 	Period     time.Duration
 	QueueCells int
+	// Delay holds every data cell for an exponential time of this mean before its
+	// clock or its link, keeping the order of the circuit; zero sends as before
+	Delay time.Duration
 
 	// the limits below take their default at zero and are off when negative
 	HandshakeTimeout time.Duration
@@ -126,6 +129,10 @@ type Counters struct {
 	Delivered uint64
 	Dropped   uint64
 	Padding   uint64
+	// cells the delay stage passed on, and those of them held back by the cell
+	// ahead
+	Delayed   uint64
+	DelayHeld uint64
 	// circuits this node closed: a cell out of turn, a backward cell of another
 	// kind or one it could not wrap, a cell with no room in its queue, a cell it
 	// could not write to either neighbour, or a reply the exit could not seal.
@@ -183,6 +190,8 @@ type circuit struct {
 	done     chan struct{}
 	fwd      *pacer
 	bwd      *pacer
+	fwdDelay *delayer
+	bwdDelay *delayer
 
 	born time.Time
 	// time since born of the last cell either way, on the monotonic clock
@@ -214,6 +223,9 @@ func New(cfg Config) (*Relay, error) {
 	cfg.Identity = bytes.Clone(cfg.Identity)
 	if cfg.QueueCells < 0 || cfg.QueueCells > maxQueueCells {
 		return nil, fmt.Errorf("relay: queue of %d cells outside 0..%d", cfg.QueueCells, maxQueueCells)
+	}
+	if cfg.Delay < 0 || cfg.Delay > MaxDelay {
+		return nil, fmt.Errorf("relay: delay %v outside 0..%v", cfg.Delay, MaxDelay)
 	}
 	if cfg.SetupCache < 0 || cfg.SetupCache > MaxSetupCache {
 		return nil, fmt.Errorf("relay: setup cache of %d entries outside 0..%d", cfg.SetupCache, MaxSetupCache)
@@ -483,6 +495,12 @@ func (r *Relay) route(cell *wire.Cell, from *link.Conn, src netip.Addr) error {
 	}
 	c.touch()
 	out.SetCircuit(c.nextID)
+	if c.fwdDelay != nil {
+		if !c.fwdDelay.push(out, true) {
+			return errQueueFull
+		}
+		return nil
+	}
 	if c.fwd != nil {
 		if !c.fwd.push(out, true) {
 			return errQueueFull
@@ -524,6 +542,12 @@ func (r *Relay) reply(c *circuit, payload []byte) error {
 		if cell, err = c.hop.SealCoverReply(c.inbound, counter); err != nil {
 			return fmt.Errorf("%w: %v", errBroken, err)
 		}
+	}
+	if c.bwdDelay != nil {
+		if !c.bwdDelay.push(cell, false) {
+			return errQueueFull
+		}
+		return nil
 	}
 	if c.bwd != nil {
 		if !c.bwd.push(cell, false) {
@@ -570,10 +594,14 @@ func (r *Relay) release(c *circuit) {
 	c.unwatch()
 	if c.next != nil {
 		_ = c.next.Close()
+		// each stage closes before the pacer it feeds, so nothing is pushed
+		// into a pacer that already stopped
+		c.fwdDelay.close()
 		c.fwd.close()
 		<-c.done
 		r.drop(c.nextRaw)
 	}
+	c.bwdDelay.close()
 	c.bwd.close()
 	c.hop.Close()
 }
@@ -604,6 +632,13 @@ func (r *Relay) backward(c *circuit) {
 			return
 		}
 		c.touch()
+		if c.bwdDelay != nil {
+			if !c.bwdDelay.push(out, true) {
+				r.stats.add(&r.stats.Broken)
+				return
+			}
+			continue
+		}
 		if c.bwd != nil {
 			if !c.bwd.push(out, true) {
 				r.stats.add(&r.stats.Broken)
@@ -683,6 +718,7 @@ func (r *Relay) setup(cell *wire.Cell, hdr wire.Header, from *link.Conn, src net
 
 	if c.isExit {
 		c.bwd = r.newPacer(from)
+		c.bwdDelay = r.newDelayer(from, c.bwd, c.writeBack)
 		r.watch(c)
 		return nil
 	}
@@ -782,6 +818,8 @@ func (r *Relay) extend(c *circuit, layer *wire.SetupLayer, index int) error {
 	// extend has no writer on the inbound link left to stop
 	c.fwd = r.newPacer(conn)
 	c.bwd = r.newPacer(c.in)
+	c.fwdDelay = r.newDelayer(conn, c.fwd, c.write)
+	c.bwdDelay = r.newDelayer(c.in, c.bwd, c.writeBack)
 	go r.backward(c)
 	return nil
 }
@@ -791,6 +829,27 @@ func (r *Relay) newPacer(out *link.Conn) *pacer {
 		return nil
 	}
 	return newPacer(out, r.cfg.Period, r.cfg.QueueCells, &r.stats)
+}
+
+func (r *Relay) newDelayer(out *link.Conn, next *pacer, write func(*wire.Cell) error) *delayer {
+	if r.cfg.Delay <= 0 {
+		return nil
+	}
+	return newDelayer(r.cfg.Delay, r.cfg.QueueCells, &r.stats, out, func(q queued) error {
+		if next != nil {
+			if !next.push(q.cell, q.forwarded) {
+				return errQueueFull
+			}
+			return nil
+		}
+		if err := write(q.cell); err != nil {
+			return err
+		}
+		if q.forwarded {
+			r.stats.add(&r.stats.Forwarded)
+		}
+		return nil
+	})
 }
 
 func (r *Relay) dial(addr string) (net.Conn, error) {
