@@ -492,7 +492,9 @@ func TestLoadMarkKeys(t *testing.T) {
 // a set run through the command with a record that grows while it runs: every
 // row carries the mark of its run in both windows, the host measure is that
 // of the record, h = (2e7 - 1e7)/(1e7 * 2) = 0.5 in every interval, and the
-// summary carries the load object with its four correlations
+// summary carries the load object with its four correlations. The stand-in
+// runs take no time, so the guest's quiet windows would read nothing: they are
+// off here
 func TestLoadHostRecordThroughTheCommand(t *testing.T) {
 	s := &standIn{}
 	s.install(t)
@@ -518,7 +520,7 @@ func TestLoadHostRecordThroughTheCommand(t *testing.T) {
 		_, _ = f.WriteString(line(1) + line(2))
 	}()
 	status, stdout, stderr, out := runCommand(t, "-set", "paced", "-flows", "2", "-duration", "1s", "-bins", "50ms,100ms",
-		"-host-load", record, "-host-clock", "-0.1,0.1", "-load-warm", "0")
+		"-host-load", record, "-host-clock", "-0.1,0.1", "-load-warm", "0", "-load-quiet", "0")
 	if status != 0 {
 		t.Fatalf("status %d, stderr %q", status, stderr)
 	}
