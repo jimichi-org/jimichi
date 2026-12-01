@@ -128,10 +128,13 @@ the clean runs:
 | both, client 35 ms, relays 33.25 ms | 0.538 / 0.541 / 0.453 | 0.493 / 0.556 / 0.513 | 103 / 304 / 1339 ms |
 
 - The observer's windows are shifted by the nominal delay of the path, so the attack knows the
-  mean delay; a drop of AUC under a profile is the network, not a protection of the system.
+  mean delay; a drop of AUC under a profile comes from the netem network model, not from a protection of the system.
 - Under wan100 the jitter of the path blurs a constant client rate at 35 ms: the 10 ms AUC fell
   from 0.942 to 0.664. At 70 ms it stayed at 0.920.
-- Relay clocks kept AUC at 0.426-0.608 under every profile.
+- With relay clocks, alone or with a client rate, the median AUC stayed within 0.426-0.608 under
+  every profile (relay clocks alone 0.426-0.573); single clean runs ranged 0.229-0.787.
+- The `paced` set repeats the constant client rate: under wan100 it gives 10 ms / 100 ms AUC of
+  0.629 / 0.584 at 35 ms and 0.876 / 0.777 at 70 ms, the same direction with a different size.
 - Every line has at least 4 clean runs of 5. Five runs per point stay descriptive, and `lan` in the
   holder (MTU 1500, GSO off) is not the bare loopback of the tables above; the two are compared
   only in words. [EXPERIMENT](docs/en/EXPERIMENT.md#network-profiles),
@@ -334,7 +337,7 @@ Full tables, the layer operations by position and the method:
 | Key material | `lab -set keymem`: cooperative exact-byte matching of three client circuit cell keys in exported Go Object payloads, `none` versus `all`, active and after Close; registered series measured ([results](#cooperative-key-memory-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 4) | external memory acquisition, disk/swap searches and other secrets, deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
 | Client container | `lab -set vault`: whether the area the cover password does not open, or the whole file, tells a two-volume container from a one-volume one or from random bytes, with controls, a trace of file states and integrity cases; series measured on both suites ([results](#client-container-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 5) | the cost of a guess on GPUs ([#161](https://github.com/jimichi-org/jimichi/issues/161)), filesystem traces ([#162](https://github.com/jimichi-org/jimichi/issues/162)) |
 | Forward secrecy | unit tests: a setup cell stops opening once the node releases the onion key it was built for | setup cells recorded by a neighbour attacked with keys taken from node memory, by the age of the recording, unmeasured and deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
-| Cost | round-trip latency through the chain, the bandwidth multiplier of cover and padding; `lab -set perf` and `-set bench`: latency by hop count from one node, chain and node throughput at saturation, goodput per client, a setup at a node with one and two onion keys, layer operations by position, the cost of memory locking, GOST versus X25519; series measured ([results](#performance-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 6) | latency under the network profiles, the series is planned ([EXPERIMENT](docs/en/EXPERIMENT.md), "Network profiles") |
+| Cost | round-trip latency through the chain, the bandwidth multiplier of cover and padding; `lab -set perf` and `-set bench`: latency by hop count from one node, chain and node throughput at saturation, goodput per client, a setup at a node with one and two onion keys, layer operations by position, the cost of memory locking, GOST versus X25519; series measured ([results](#performance-results), [EXPERIMENT](docs/en/EXPERIMENT.md), block 6) | the latency part of block 6 under a network profile ([EXPERIMENT](docs/en/EXPERIMENT.md), "Network profiles") |
 
 Threat modelling follows the FSTEC methodology of 2021-02-05; scenarios are named in plain words.
 
