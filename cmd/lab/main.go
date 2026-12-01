@@ -700,7 +700,7 @@ func printSummary(w io.Writer, sum []summary, explicit bool) {
 		"traffic", "bin", "runs", "brk", "lim", "clean", "auc median [min,max]", "top1", "mult", "relay-x", "p50 ms", "deg")
 	for _, s := range sum {
 		if s.CleanRuns == 0 {
-			fmt.Fprintf(w, "%-11s %6s %4d %4d %4d %5d  no clean run, nothing to summarise\n", s.Traffic, s.Bin, s.Runs, s.BrokenRuns, s.LimitedRuns, s.CleanRuns)
+			fmt.Fprintf(w, "%-11s %6s %4d %4d %4d %5d  no clean run, nothing to summarise%s\n", s.Traffic, s.Bin, s.Runs, s.BrokenRuns, s.LimitedRuns, s.CleanRuns, netSummaryNote(explicit, s))
 			continue
 		}
 		p50 := "-"
