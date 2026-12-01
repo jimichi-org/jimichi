@@ -1,9 +1,10 @@
 CLUSTER ?= jimichi
 NAMESPACE ?= jimichi
 SUITE ?= c25519
-export CLUSTER NAMESPACE SUITE
+NET_PROFILE ?= lan
+export CLUSTER NAMESPACE SUITE NET_PROFILE
 
-.PHONY: check test lint images kind-up kind-load deploy enroll introduce up redeploy start stop down logs stats sweep vault-demo
+.PHONY: check test lint images kind-up kind-load deploy enroll introduce up redeploy start stop down logs stats sweep vault-demo netem-image netem netem-check netem-clear netem-lab-up netem-lab-down sweep-profiles
 
 check:
 	@test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
@@ -68,3 +69,26 @@ logs:
 
 stats:
 	bash scripts/stats.sh
+
+netem-image:
+	docker build -q --target netem -t jimichi/netem:dev .
+
+netem: netem-image
+	bash scripts/netem.sh kind apply
+
+netem-check:
+	bash scripts/netem.sh kind check
+
+netem-clear:
+	bash scripts/netem.sh kind clear
+
+netem-lab-up: netem-image
+	bash scripts/netem.sh lab-up
+
+netem-lab-down:
+	bash scripts/netem.sh lab-down $(STAMP)
+
+sweep-profiles:
+	NET_PROFILES=lan,wan30,wan100 bash scripts/sweep.sh -set main -flows 10 -duration 30s -repeats 5 -bins 10ms,100ms -seed 1
+	NET_PROFILES=lan,wan30,wan100 bash scripts/sweep.sh -set rates -flows 10 -duration 30s -repeats 5 -bins 10ms,100ms -seed 1
+	NET_PROFILES=lan,wan30,wan100 bash scripts/sweep.sh -set paced -flows 10 -duration 30s -repeats 5 -bins 10ms,100ms -seed 1

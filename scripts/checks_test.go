@@ -10,8 +10,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // the two clients as the checks of e2e.sh see them: one running pod each, the
@@ -355,5 +357,70 @@ func TestE2ERunsEveryCheck(t *testing.T) {
 			t.Fatalf("e2e.sh does not run %q at the top level after the checks before it", line)
 		}
 		at += loc[1]
+	}
+}
+
+// without NET_PROFILE, and under lan, no step of the network profile calls
+// anything, and e2e.sh reaches netem.sh only through these steps
+func TestNetStepsAreSilentWithoutAProfile(t *testing.T) {
+	for _, profile := range []string{"", "lan"} {
+		status, stdout, stderr, calls, _ := runChecks(t, []string{"NET_PROFILE=" + profile, "DOCKER_CALLS=/nonexistent"},
+			`net_rule; net_apply; net_check; net_counts; net_show; echo "applied ${NET_APPLIED_AT:-none}"`)
+		if status != 0 || strings.TrimSpace(stdout) != "applied none" || stderr != "" || calls != "" {
+			t.Errorf("NET_PROFILE=%q: status %d, stdout %q, stderr %q, calls %q", profile, status, stdout, stderr, calls)
+		}
+	}
+	text, err := os.ReadFile(script(t, "e2e.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(text), "netem.sh") {
+		t.Error("e2e.sh calls netem.sh outside the net_ steps")
+	}
+}
+
+// applied at 12:00:10 on the node clock: a line stamped 12:00:12 with a round
+// trip of 1.5 s began at 12:00:10.5 and counts; one of 2.5 s began at
+// 12:00:09.5, before netem stood, and does not; 850.5ms and 812µs parse, and
+// a round trip that is no Go duration never counts
+func TestRoundTripCountsOnlyAfterTheApply(t *testing.T) {
+	applied := time.Date(2026, 12, 1, 12, 0, 10, 0, time.UTC).Unix()
+	for _, c := range []struct {
+		line  string
+		count bool
+	}{
+		{"2026-12-01T12:00:12.000000000Z 2026/12/01 12:00:12 e2e round trip in 1.5s", true},
+		{"2026-12-01T12:00:12.000000000Z 2026/12/01 12:00:12 e2e round trip in 2.5s", false},
+		{"2026-12-01T12:00:12.000000000Z e2e round trip in 850.5ms", true},
+		{"2026-12-01T12:00:10.000500000Z e2e round trip in 812µs", false},
+		{"2026-12-01T12:00:10.001000000Z e2e round trip in 812µs", true},
+		{"2026-12-01T12:00:12.000000000Z e2e round trip in abc", false},
+		{"2026-12-01T12:00:12.000000000Z another line", false},
+	} {
+		status, _, stderr, _, _ := runChecks(t, nil, `printf '%s\n' "$LINE" | round_trip_since "$APPLIED"`)
+		_ = status
+		cmdStatus, _, stderr, _, _ := runChecks(t, []string{"LINE=" + c.line, "APPLIED=" + strconv.FormatInt(applied, 10)},
+			`printf '%s\n' "$LINE" | round_trip_since "$APPLIED"`)
+		if (cmdStatus == 0) != c.count {
+			t.Errorf("%q: status %d, stderr %q; counted want %v", c.line, cmdStatus, stderr, c.count)
+		}
+	}
+}
+
+// the packets netem delayed grew for the mailbox relay and both clients
+func TestNetGrownNeedsEveryPartOfTheConversation(t *testing.T) {
+	before := "counts relay-1-a 5\ncounts relay-5-b 10\ncounts client-a-c 3\ncounts client-b-d 4"
+	for _, c := range []struct {
+		after string
+		ok    bool
+	}{
+		{"counts relay-1-a 5\ncounts relay-5-b 11\ncounts client-a-c 4\ncounts client-b-d 5", true},
+		{"counts relay-1-a 9\ncounts relay-5-b 10\ncounts client-a-c 4\ncounts client-b-d 5", false},
+		{"counts relay-5-b 11\ncounts client-a-c 4", false},
+	} {
+		status, _, _, _, _ := runChecks(t, []string{"BEFORE=" + before, "AFTER=" + c.after}, `net_grown "$BEFORE" "$AFTER"`)
+		if (status == 0) != c.ok {
+			t.Errorf("%q: status %d, want ok %v", c.after, status, c.ok)
+		}
 	}
 }

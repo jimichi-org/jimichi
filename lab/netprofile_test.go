@@ -1,7 +1,11 @@
 package lab
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -111,6 +115,39 @@ func TestAllowancesKnownAnswer(t *testing.T) {
 	} {
 		if s, d, tl := c.n.setupExtra(c.hops), c.n.drainExtra(c.hops), c.n.tail(c.hops); s != c.setup || d != c.drain || tl != c.tail {
 			t.Errorf("%s: setup %v drain %v tail %v, want %v %v %v", c.name, s, d, tl, c.setup, c.drain, c.tail)
+		}
+	}
+}
+
+// scripts/netem.sh keeps a copy of the table for tc: name, class, handle,
+// host, delay and jitter in ms, loss in percent; it must be this one
+func TestNetemScriptHoldsTheProfiles(t *testing.T) {
+	text, err := os.ReadFile(filepath.Join("..", "scripts", "netem.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)\nPROFILES="([^"]*)"`).FindSubmatch(text)
+	if m == nil {
+		t.Fatal("no PROFILES table in netem.sh")
+	}
+	rows := strings.Split(strings.TrimSpace(string(m[1])), "\n")
+	if len(rows) != len(Profiles) {
+		t.Fatalf("%d rows, %d profiles", len(rows), len(Profiles))
+	}
+	for i, row := range rows {
+		f := strings.Fields(row)
+		if len(f) != 7 {
+			t.Fatalf("row %q", row)
+		}
+		d, _ := strconv.Atoi(f[4])
+		j, _ := strconv.Atoi(f[5])
+		loss, _ := strconv.ParseFloat(f[6], 64)
+		p := Profiles[i]
+		got := Network{Host: f[3], Delay: time.Duration(d) * time.Millisecond, Jitter: time.Duration(j) * time.Millisecond, Loss: loss / 100}
+		want := p.Network
+		want.Host = p.ListenHost()
+		if f[0] != p.Name || got != want {
+			t.Errorf("netem.sh %q, lab %s %+v", row, p.Name, p.Network)
 		}
 	}
 }

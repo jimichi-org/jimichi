@@ -242,3 +242,83 @@ refuse_other_cards() {
   stop_forwards
   echo "refusal: client-b answered 409 to another card and to the card it had pinned, and stays stopped"
 }
+
+# a network profile of the cluster: every step is a no-op without NET_PROFILE
+# or under lan, so e2e.sh runs as before
+net_on() { [ -n "${NET_PROFILE:-}" ] && [ "$NET_PROFILE" != lan ]; }
+
+net_netem() { bash "$(dirname "${BASH_SOURCE[0]}")/netem.sh" kind "$@"; }
+
+net_rule() { net_on || return 0; net_netem rule; }
+
+# a new pod gets a new veth without netem, so every rollout is followed by an
+# apply; the last apply time on the node clock is kept in NET_APPLIED_AT
+net_apply() {
+  local out
+  net_on || return 0
+  out=$(net_netem apply) || return 1
+  printf '%s\n' "$out"
+  NET_APPLIED_AT=$(printf '%s\n' "$out" | sed -n 's/^applied_at=//p' | tail -1)
+  [ -n "$NET_APPLIED_AT" ] || { echo "netem apply printed no time" >&2; return 1; }
+}
+
+net_check() { net_on || return 0; net_netem check; }
+
+net_counts() { net_on || return 0; net_netem counts; }
+
+net_show() { net_on || return 0; net_netem show; }
+
+# a Go duration such as 1.5s, 850.5ms, 812µs or 1m2s in seconds; fails on
+# anything else
+go_seconds() {
+  LC_ALL=C awk -v d="$1" 'BEGIN {
+    if (d !~ /^([0-9]+(\.[0-9]+)?(h|m|s|ms|us|\302\265s|ns))+$/) exit 1
+    s = 0
+    while (d != "") {
+      match(d, /^[0-9]+(\.[0-9]+)?/)
+      v = substr(d, 1, RLENGTH) + 0
+      d = substr(d, RLENGTH + 1)
+      if (d ~ /^ms/) { s += v / 1e3; d = substr(d, 3) }
+      else if (d ~ /^us/) { s += v / 1e6; d = substr(d, 3) }
+      else if (d ~ /^\302\265s/) { s += v / 1e6; d = substr(d, 4) }
+      else if (d ~ /^ns/) { s += v / 1e9; d = substr(d, 3) }
+      else if (d ~ /^h/) { s += v * 3600; d = substr(d, 2) }
+      else if (d ~ /^m/) { s += v * 60; d = substr(d, 2) }
+      else { s += v; d = substr(d, 2) }
+    }
+    printf "%.9f\n", s
+  }'
+}
+
+# reads kubectl logs --timestamps and succeeds on a round trip that started
+# after $1, a unix time of the node clock: the time of its line less the
+# round trip it reports. A trip begun before netem stood on every veth would
+# prove nothing about the profile
+round_trip_since() {
+  local applied="$1" stamp rest took at took_s
+  while read -r stamp rest; do
+    case "$rest" in *"e2e round trip in "*) ;; *) continue ;; esac
+    took=${rest##*e2e round trip in }
+    took=${took%%[[:space:]]*}
+    took_s=$(go_seconds "$took") || continue
+    at=$(date -u -d "$stamp" +%s.%N 2>/dev/null) || continue
+    if awk -v at="$at" -v took="$took_s" -v applied="$applied" 'BEGIN { exit !(at - took >= applied) }'; then
+      printf '%s %s\n' "$stamp" "$rest"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# the packets netem delayed grew for the mailbox relay and both clients
+net_grown() {
+  local before="$1" after="$2" who b a
+  for who in "$MAILBOX_RELAY" client-a client-b; do
+    b=$(printf '%s\n' "$before" | awk -v w="$who" '$1 == "counts" && index($2, w "-") == 1 { print $3; exit }')
+    a=$(printf '%s\n' "$after" | awk -v w="$who" '$1 == "counts" && index($2, w "-") == 1 { print $3; exit }')
+    if [ -z "$a" ] || [ "${a:-0}" -le "${b:-0}" ]; then
+      echo "netem delayed no packet of $who during the round trip: ${b:-none} then ${a:-none}" >&2
+      return 1
+    fi
+  done
+}
