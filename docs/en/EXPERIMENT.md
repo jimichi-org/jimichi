@@ -22,8 +22,8 @@ derived from the seed in the same way. The seeds of the training runs of block 7
 seed through a stream of their own, and the shift and the permutation of the labels of its null
 level from streams of their own of the run's seed. The phases of node clocks come from the node's
 own generator, not from the seed, as in a real deployment. Every report row records the
-configuration, the seeds, the code revision and the host load before and after the run for these
-traffic sets. Block 4 records its own schedule and environment without seeded secrets.
+configuration, the seeds, the code revision, the run window, loadavg before and after and the load
+mark (section "Host load") for these traffic sets. Block 4 records its own schedule and environment without seeded secrets.
 
 ## Adversary models
 
@@ -316,6 +316,191 @@ place. Medians of the clean runs:
 - lan in the holder differs from the bare loopback of the published tables (MTU 1500, prio, GSO
   off); the link between them is only descriptive. Five runs per point give no significance claim.
 
+## Host load
+
+Status: the rule is implemented, the limits are provisional until the calibration K1-K4; no series
+runs under the rule yet. The tables of earlier series were taken before the rule, and the load
+mark was not measured in them.
+
+The load mark names a run next to which foreign work ran: in the guest (the Linux VM where the sets
+run) or on the host outside it. The guest's loadavg does not see this: processes of the Windows
+host (an editor, a build) do not show in it. The mark does not exclude a run: every median,
+interval, corridor and test rests on all clean runs as before, and the median without the marked
+runs stands next to it.
+
+| Set | Mark |
+|---|---|
+| main, rates, paced | yes, in the result row |
+| cover | yes, on the series runs and on the training runs; the direction of the distinguisher is not trained again, the number of marked training runs is written |
+| conversation | yes |
+| mark | no: the mark-v1 format is frozen, and the published series was taken without the rule |
+| compromise, collude, mailbox | no: the json shape is frozen, the outcome is structural |
+| keymem, vault, paths, deny, bench | no: the outcome is not timing, or there are no runs in time |
+| perf | no: block 6 has its own noise rule; the host record is written for review |
+
+### Window and clocks
+
+- The run window W = [s, e] on the VM's wall clock in UTC, the started_at and ended_at of the row.
+  The network probes inside a run belong to the window.
+- A step of the VM's wall clock: for neighbouring labels of the set (the start, s and e of each
+  run) |Δwall - Δmonotonic| > 0.25 s. Rows whose window closed after the step get the host status
+  clock.
+- The offset off = t_VM - t_host: sweep.sh reads the host's wall clock five times before and after
+  `docker info --format '{{.SystemTime}}'` (the wall clock of dockerd in the VM); off lies in
+  [g - h1, g - h0], and the intersection [lo, hi] of the probes goes to lab as
+  `-host-clock lo,hi`. An empty intersection: the flag is not passed, the rows are clock.
+- The host window W_h = [s - hi, e - lo]. Freshness at the start: the last sample is no older than
+  P + 2 s given [lo, hi], otherwise the whole set is clock. At the end of the set lab reads the
+  record again until a sample lies past the end of W_h of the last run, for at most 2P + 2 s; rows
+  without such a sample are stopped. The age of the last sample is printed at the start and at the
+  end.
+- After the set sweep.sh probes again and writes `<SWEEP_OUT>/hostload-<stamp>.clock`: ok when the
+  intervals before and after meet, otherwise drift; the last line of its output is
+  `clock after: ...`. The lab summary writes clock_after: pending. A series for the README needs
+  `.clock` ok of the same stamp.
+
+### Measure G, the guest
+
+- Quiet windows of length q (`-load-quiet`, 1 s) before and after the run, without traffic of the
+  stand, by the rule of block 6: Q = (|S| Δt - Δ(idle + iowait) - X - own)/Δt, S the allowed CPUs,
+  own the processor time of the lab process (the relays and clients of the sets live in it),
+  X = Δ(irq + softirq) with interrupt time accounting.
+- G = max(Q before, Q after) with `-load-guest-window both`, only Q before with `pre`.
+- The check of block 6: the windows before, after and of the run [p1, q0] are no lower than minus
+  their bound with an exact idle. The run window does not judge: its residual grows with the run's
+  own traffic (load_guest_run_cores, a diagnostic). B, the guest's busy time over the run window
+  without the own share taken out, is written for H_B.
+- guest_tail_cores: the largest median over the levels of (Q after - Q before) over the runs with
+  guest ok, the tail of the run's own work in the window after it.
+- The reading error: the NoiseBound is about 0.64 cores at worst on 32 vCPUs.
+
+### Measure H, the host
+
+- The sampler `scripts/hostload.ps1` (Windows PowerShell 5.1, no administrator rights, no WMI)
+  writes every P = 2 s cumulative counters in the hostload-v1 format: busy and total of the host
+  (GetSystemTimes), the time of the VmmemWSL process (vm), of vmwp and vmcompute (vmaux), of other
+  vmmem processes (vmother) and its own (self), in 100 ns units, with the QPC monotonic clock;
+  every 5 samples the process that grew most (top).
+- Over interval i between samples h_i = (Δbusy - Δvm - Δself)/(hz·Δt_i) host cores; with
+  `-load-host-subtract vm+aux` Δvmaux is taken out as well. vmother stays in H: other VMs of the
+  host are foreign work.
+- The rule: H_peak = max h_i over the intervals that meet W_h. Diagnostics: the mean weighted by
+  the overlap, L the longest interval in W_h, the number of intervals, top, and
+  H_B = (host busy over W_h) - B.
+- A valid interval: no counter went back, Δtotal/(hz·Δt·cpus) lies in [0.95, 1.05], the same
+  VmmemWSL processes, at least one, stand at both ends. A step of the host's wall clock,
+  |Δwall - Δmonotonic| > 0.25 s, gives clock.
+- The guarantee of H: a load of c cores for d seconds inside the window is marked when
+  c·min(d, 2L)/(2L) > T_host + 0.3 (0.3 cores the counter error over 2 s). An interval entirely
+  inside the burst gives c; when the burst touches two intervals no longer than L, the larger share
+  is at least d/(2L). At T_host 4.0 and L = 2 s, 8 cores for 3 s give 8·3/4 = 6.0, marked; at
+  L = 3 s, 8·3/6 = 4.0, not guaranteed. So L is written in the row and the gap limit is 1.5P.
+- The guarantee of G: foreign work in the guest above T_guest in a quiet window. Work only inside
+  the run is not judged.
+
+### Statuses and the rule
+
+| load_guest_status | When | Checked |
+|---|---|---|
+| ok | the check of the windows passed | yes |
+| inexact | the kernel accounting was not read or idle is not exact | no |
+| unavailable | no allowed CPUs, /proc/stat not read, `-load-quiet 0` | no |
+| inconsistent | the window before, after or of the run below minus its bound | no |
+
+| load_host_status, the first that matches | When | Checked |
+|---|---|---|
+| native | no record, the host is no VM | no, counted on its own (load_native_runs) |
+| absent | no record, the host is a VM or unknown (Linux CI, WSL, another host) | no |
+| clock | no `-host-clock`, the freshness at the start failed, a step of the VM's wall clock up to the end of the window or a step of the host's | no |
+| uncovered | no sample at or before the start of W_h | no |
+| stopped | no sample at or after the end of W_h after the wait | no |
+| gap | an interval in W_h longer than g | yes, marked host_gap |
+| invalid | an interval in W_h that is not valid | no |
+| ok | otherwise | yes |
+
+```
+load_flagged    = (guest ok and G > T_guest) or (host ok and H_peak > T_host) or host gap
+load_flagged_by = a subset of [guest, host, host_gap] in this order
+load_checked    = guest ok and host in {ok, gap}
+```
+
+- The comparison is strict: a value equal to its limit does not mark. A measure that is not checked
+  neither marks nor clears the mark of the other.
+- A sampler that got no CPU for longer than g on a schedule of P witnesses an overloaded or sleeping
+  host, so a gap marks.
+- native (a Linux host without a VM) is weaker: G sees the quiet windows only, a burst inside the
+  run is not judged; such a series goes to the README only by a decision of its own, with a note.
+- The mark does not depend on the outcome but may depend on the level: main and cover run their
+  variants in order, and host drift falls on the first levels.
+
+### Limits and calibration
+
+| Parameter | Provisional | Set before the series |
+|---|---|---|
+| T_guest, `-load-max-guest` | 0.25 cores | K1: p95 of G at most 0.10; the value does not move, it is a limit of sensitivity |
+| T_host, `-load-max-host` | 4.0 cores | K1: the smallest of 2.0, 2.5, ..., 6.0 at which H_peak > T for at most 1 of 28 runs |
+| g, `-load-gap` | 3 s (1.5P) | K1: a gap for at most 1 of 28 runs, otherwise 2P, then 3P |
+| window of G, `-load-guest-window` | both | K1: guest_tail_cores at most 0.1, otherwise pre |
+| subtraction, `-load-host-subtract` | vm | K1: medians of H_peak over the levels within 0.5 cores, otherwise the same record again with vm+aux; when that does not fit either, the host does not qualify |
+| `SWEEP_SETTLE` | 60 s | K1a: the time from the end of the build until G and H return to their floor plus 30 s, at least 60 |
+
+One pair of limits per host for the five sets, in absolute cores; the guest's CPUs and the host's
+logical processors are written in the summary. The calibration runs before the series on seed 157,
+its reports in artifacts/calib-157, and its runs do not enter a series:
+
+| Step | What | Condition |
+|---|---|---|
+| K1a | the first call after the image build, `SWEEP_SETTLE=0` | the tail of the build over order_index sets SWEEP_SETTLE |
+| K1 | `SWEEP_OUT=artifacts/calib-157 bash scripts/sweep.sh -set main -flows 10 -duration 30s -repeats 4 -seed 157`, 28 runs, kind stopped, a quiet host | the limits of the table above; G of the first run on its own |
+| K2 | the same set three times, an editor with gopls started in the middle of run k | run k marked by host in every repeat; otherwise the outcome goes to LIMITATIONS |
+| K3 | a container with 4 busy loops for 60 s during the set | G of the runs next to it about 4 and marked by guest, H_peak moved by at most 0.5; a failure: H_B becomes the rule; a failure of H_B too: H does not qualify on this host |
+| K4 | the age of the last sample at the start and at the end | at most P + 2 s |
+
+The values of K1-K4 and the distribution of H_peak from K1 are written here before the series.
+
+### Summaries and the README
+
+- The summary of a line (a cover level, a conversation line): load_flagged_runs,
+  load_unchecked_runs, load_native_runs over the clean runs; unflagged, the same summary without
+  the marked rows; load_note. The load object: the limits, the host record file, its CPUs and
+  period, the clock offset, clock_after, virtualized, the guest's CPUs, the bad lines of the record,
+  guest_tail_cores, first_run_guest_cores and outcome.
+- The median without the marked runs checks the sensitivity of a line; levels are not compared by
+  it.
+- outcome: PooledRankCorrelation of a measure (G with guest ok, H_peak with host ok or gap) and the
+  outcome (the AUC; for main, rates and paced also the median latency) over the lines, the clean
+  rows, marked or not, together.
+- Printing: a `load:` line before the table, flg, unc and the AUC median without the marked runs
+  with its minimum and maximum in each line; for cover and conversation the median without the
+  marked runs with its 95% interval and the corridor verdict; a `load outcome rho` line at the end.
+
+The README rule, computed by the code:
+
+| Level | Condition | Action |
+|---|---|---|
+| call | any \|rho\| in outcome above 0.3 | a footnote at the table: the load moves with the outcome, both medians for the lines with marks |
+| line | load_flagged_runs > 0 and 5·unflagged_clean < 3·clean_runs | load_note withhold: the number of the line does not go to the README |
+| line | the corridor verdicts of all runs and without the marked ones are both defined and differ | load_note footnote: a footnote with both |
+| call | load_unchecked_runs > 0 on a virtual host, `.clock` not ok, clock_after without the file | the series does not go to the README |
+
+- A verdict that becomes undefined is not a footnote: the rule of the number covers it.
+- After withhold the set is measured again once, whole, on a quiet host; every attempt is written.
+- Tables of new series carry the line "marked by load: k of n clean runs", earlier ones "load mark
+  not measured (series before the rule)".
+- No causal claim: a marked run is not necessarily spoilt.
+
+### Running
+
+- `scripts/sweep.sh` from Git Bash on Windows starts the sampler before the image build, writes
+  `<SWEEP_OUT>/hostload-<stamp>.log`, waits SWEEP_SETTLE after the build, probes the clocks and
+  passes `-host-load` and `-host-clock` to the sets with the mark; for the other sets the record is
+  written without the flags.
+- `-ExecutionPolicy Bypass` holds for the sampler's process alone; the script only reads counters.
+- `HOSTLOAD=off` turns the sampler off: such a series without H is not checked. There is no sampler
+  from WSL or on Linux.
+- The cost: two quiet windows of 1 s per run, about 6.7% of a 30 s main run; `-load-warm`, 5 s
+  before the first run with a host record.
+
 ## Experiment blocks
 
 ### Block 1. Flow linking, adversary A1
@@ -444,6 +629,7 @@ removal, the sums S and the K x K score matrix).
 | cost | frames_a, frames_a_back, frames_b, frames_b_back, entry_multiplier_a, entry_multiplier_b, delivery latency A->B and B->A (p50, p95, p99) |
 | noise | tick_lag_p99_a, tick_lag_p99_b: the 99th percentile of the tick lag over the forward frames of the traces of a side; tick_lag_p50_message_a, tick_lag_p50_empty_a and the same for B: the median offset of a frame from the tick grid of its trace for the first frames after a send and for the other frames; the client ticks on a timer with a fixed grid, which is placed at the median offset of the trace, so a late frame does not move the next one as a gap would; all null on leak levels, where a leak cell is not a tick |
 | health | circuits closed and broken by relays and clients, rebuilds, refusals, bad replies, conversation errors, refused and full puts, client queues dropped, stale sessions, the mailbox counters and the records left in it, keys_locked, fetch_locked |
+| window and host load | started_at, ended_at, load_guest_*, load_host_*, load_flagged, load_flagged_by, load_checked (section "Host load") |
 
 | Run class | Condition |
 |---|---|
@@ -455,9 +641,9 @@ removal, the sums S and the K x K score matrix).
 
 The classes are taken from the traces and counters without the truth, so the exclusions do not
 bias the AUC. Tick lag, window_full and mailbox_records_left are descriptive, without a threshold.
-loadavg_before and loadavg_after are written and are no class either: the series is taken with
-kind stopped and without builds, and the load of every run is checked when the results
-are reviewed, before any number is published.
+loadavg_before and loadavg_after are written and are no class either. Nor is the load mark: a
+run with load_flagged stays in the medians, and the summary gives the median without the marked
+runs next to them (section "Host load").
 
 Summary by key (topology, level, bin): the number of runs of every class and of clean ones; over
 clean runs the median AUC with the interval of the median at level 0.95, minimum and maximum, the
@@ -1561,7 +1747,9 @@ run.
   not clean, and the summary counts them (noise_unchecked_runs). The kernel accounting (config,
   command line, the nohz mode of each CPU, clocksource) is written in environment; a kernel that
   turns interrupt time accounting off at run time on an unstable TSC is not visible from the config.
-  loadavg before and after is written and is no threshold.
+  loadavg before and after is written and is no threshold. The load mark (section "Host load")
+  does not apply to block 6: it has its own noise rule; sweep.sh writes the host record for the
+  perf set too, for review.
 - foreign_trend is the median of foreign_cores at the last step minus that at the first, over
   checked runs without stalled ones, clean and noisy together: it catches a tail of the run itself
   in the window after it (sockets, timers, kernel threads) that grows with the step. On the pilot on
@@ -1921,8 +2109,8 @@ Training, test and null levels:
 
 | Where | What |
 |---|---|
-| run row, cells-cover-*.json | role (training or claim); configuration, seeds, revision and host load as in block 1, and the clock step (clock_step); messages, dropped, cells, bandwidth_multiplier, payload_labels, label_mismatch; payload_cells, cover_cells, undefined_cells; lda_auc with the BCa interval over flows, feature_auc for every feature, unused_features, degenerate (missing_class for a run lacking one class, training_missing_class, training_no_feature, training_equal_means for a run without a training direction); ks_distance, ks_null, ks_permuted, tv, tv_null, tv_permuted; circuit closures and node limits as in block 1. The BCa interval is descriptive: its coverage on null runs is not checked and no conclusion rests on it; the conclusions rest on the distribution of the per-run AUC and on the corridor |
-| summary, summary-cover-*.json | for the set the clock step, s and m; for each level: whether it claims equivalence (equivalence_claim); training runs, run and used, the reason for no direction and the features left out; runs, broken_runs, limited_runs, label_mismatch_runs, clean_runs, degenerate_runs; medians over the clean runs of the series: lda_auc, ks_distance, ks_null, tv and tv_null with the interval by order statistics at level 0.95, the AUC minimum and maximum, medians of the per-feature AUCs; the runs the AUC median and the D and TV medians rest on (lda_auc_runs, ks_runs): a degenerate run gives no AUC, a run without one of the classes no D or TV either, and the printed summary marks a median of one run; at the constant-rate level the lower bound of the s-quantile and the upper bound of the (1 - s)-quantile of the per-run AUC of the series at level 1 - 0.05/m (auc_corridor_low, auc_corridor_high) at s (-corridor, 0.2 by default) and m (-claims, 1 by default), and the verdict whether they lie in the corridor [0.45, 0.55] (section "Comparisons"); the precision at the base rate with the TPR and the number of cover cells; the median bandwidth multiplier |
+| run row, cells-cover-*.json | role (training or claim); configuration, seeds, revision, loadavg and the load mark (started_at, ended_at, load_*) as in block 1, and the clock step (clock_step); messages, dropped, cells, bandwidth_multiplier, payload_labels, label_mismatch; payload_cells, cover_cells, undefined_cells; lda_auc with the BCa interval over flows, feature_auc for every feature, unused_features, degenerate (missing_class for a run lacking one class, training_missing_class, training_no_feature, training_equal_means for a run without a training direction); ks_distance, ks_null, ks_permuted, tv, tv_null, tv_permuted; circuit closures and node limits as in block 1. The BCa interval is descriptive: its coverage on null runs is not checked and no conclusion rests on it; the conclusions rest on the distribution of the per-run AUC and on the corridor |
+| summary, summary-cover-*.json | for the set the clock step, s and m; for each level: whether it claims equivalence (equivalence_claim); training runs, run and used, the reason for no direction and the features left out; runs, broken_runs, limited_runs, label_mismatch_runs, clean_runs, degenerate_runs; medians over the clean runs of the series: lda_auc, ks_distance, ks_null, tv and tv_null with the interval by order statistics at level 0.95, the AUC minimum and maximum, medians of the per-feature AUCs; the runs the AUC median and the D and TV medians rest on (lda_auc_runs, ks_runs): a degenerate run gives no AUC, a run without one of the classes no D or TV either, and the printed summary marks a median of one run; at the constant-rate level the lower bound of the s-quantile and the upper bound of the (1 - s)-quantile of the per-run AUC of the series at level 1 - 0.05/m (auc_corridor_low, auc_corridor_high) at s (-corridor, 0.2 by default) and m (-claims, 1 by default), and the verdict whether they lie in the corridor [0.45, 0.55] (section "Comparisons"); the precision at the base rate with the TPR and the number of cover cells; the median bandwidth multiplier; for the load mark load_flagged_runs, load_unchecked_runs and load_native_runs over the clean series runs, training_runs_flagged, unflagged (the level without the marked series runs and with the same training runs: the AUC median with its 95% interval and the corridor verdict; the tests and Holm are not computed again) and load_note; the load object of the summary (section "Host load") |
 | comparisons in the summary | the family against the null level: Wilcoxon of D against D_0 and of TV against TV_0 at each level; the family of modes: Wilcoxon by repeat number of AUC, D - D_0 and TV - TV_0 of the two levels; Holm within each family over the comparisons that are neither degenerate nor undefined, with the numbers of pairs and of dropped pairs |
 
 ## Statistics
@@ -1933,7 +2121,8 @@ Training, test and null levels:
   observation window opens when the flows start sending, so circuit setup falls outside it; no
   further warm-up is discarded.
 - Series run with the kind cluster stopped and no build on the host: concurrent load disturbs
-  timing and lowers the AUC of individual runs. Tables report the median. Series in the lab image
+  timing and lowers the AUC of individual runs. Tables report the median. The load of the guest and
+  of the host is marked for every run (section "Host load"). Series in the lab image
   run through `scripts/sweep.sh` with `--ulimit memlock=-1`: the conversation set needs memlock
   for the keys of every client and relay of a run, and echo runs that passed under a locking
   policy never exhausted the limit. Every table of recorded results names the topology and the
@@ -2218,6 +2407,9 @@ search or a learned correlator may be stronger, so it is no upper bound.
 | Internal | the labels of block 7 are wrong, and the distinguisher is trained and tested against the wrong truth | the wrapper of the client's provider labels a cell by the AEAD instance of the innermost layer and the associated data of a data cell, not by length (a test with equal lengths on c25519 at three hops); in every run the labels are checked against the forward frames and the number of payload labels against the number of messages minus those dropped; a run that disagrees is left out and counted (label_mismatch) |
 | External | the testbed runs on one machine and the series in one process over loopback, network delays are modelled only by the netem profiles | absolute latency figures of the published series belong to loopback and do not carry over to a network; the series over the profiles lan, wan30 and wan100 is recorded at 8b7b963 (section "Network profiles"), the other published tables belong to loopback; the netem model: uniform i.i.d. delay and Bernoulli loss, the same on every link, without a rate, queues or competing traffic |
 | Internal | the environment of the netns holder: prio, MTU 1500, GSO off; host noise delays the timers of netem | lan inside the holder is the control of the pairs, net_netns tells the holder from the bare loopback; a probe before and after every run, net_mismatch, the load before and after, pairs close in time; the link to the series on the bare loopback is descriptive only |
+| Internal | work on the host outside the VM (an editor, a build) and the tail of the image build do not show in the guest's loadavg | measure H from the host record, measure G from the quiet windows, the SWEEP_SETTLE pause after the build; a mark, not an exclusion, with the median without the marked runs next to it (section "Host load") |
+| Internal | the load mark may depend on the level: main and cover run their variants in order, and host drift falls on the first levels | the medians without the marked runs do not serve to compare levels; the link of load and outcome in outcome |
+| Internal | what the load rule leaves: work in the guest only inside the run, frequency, cache and SMT, a burst below the guarantee c·min(d, 2L)/(2L) > T_host + 0.3, stops of the VM | not judged; stops of the VM by the Docker Desktop backend log; LIMITATIONS |
 | Construct | conversation topology: the correlator knows which entry belongs to side A and which to B, and the tick period | this knowledge favours the observer; nothing is claimed of an observer without knowledge of the sides, and the numbers are not compared with the echo topology |
 | Construct | the leak control emulates a send-at-once schedule the system does not have | the control checks the instrument, not the system: it shows that an extra cell per message is visible through the real path |
 | External | conversation topology: one chain, one process, loopback, no connection signals | shared pauses of the process shift every trace at once and do not depend on the truth; network noise (the set takes no network profile) and the moments connections open and close ([#43](https://github.com/jimichi-org/jimichi/issues/43)) are outside the measure; the joint view of the mailbox and the entries is not measured |

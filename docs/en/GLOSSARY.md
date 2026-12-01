@@ -22,6 +22,8 @@ English | [Русский](../ru/GLOSSARY.md)
 | Own-clock sending | a node sends one cell per tick of its own timer, not at the moment the cell arrives |
 | Padding | bytes added to reach the constant cell size |
 | Correlation attack | linking sender and recipient by timings and volumes |
+| Foreign cores | processor time per second spent by neither the stand nor its VM: in the guest from the quiet windows before and after a run (G), on the host from the hostload-v1 record without the VM process (H) (EXPERIMENT, "Host load") |
+| Load mark | load_flagged of a row: foreign cores above a limit in the guest or on the host, or a gap in the host record; the run stays in the medians, with the median without the marked runs next to them |
 | Unlinkability | the property that an observer cannot link sender and recipient |
 | Forward secrecy | compromise of a long-term key does not expose past sessions |
 | KK pattern | a handshake in which both sides know each other's static keys in advance: each of the two messages carries a fresh ephemeral key and mixes in agreements with the peer's keys; in the end-to-end layer these are the records kk1 and kk2 (CRYPTO, "End-to-end layer") |
