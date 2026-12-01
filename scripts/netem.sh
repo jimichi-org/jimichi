@@ -16,7 +16,7 @@ NETEM_IMAGE="${NETEM_IMAGE:-jimichi/netem:dev}"
 ARTIFACTS="${ARTIFACTS:-artifacts}"
 NET_PROFILE="${NET_PROFILE:-lan}"
 CELL_PORT=9000
-CONFINED=(--cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only)
+CONFINED=(--cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only --pull never)
 
 # the copy of lab.Profiles: name, class of the holder's prio, netem handle,
 # host, one-way delay and half width of the jitter in ms, loss per packet in

@@ -110,7 +110,7 @@ func (s *netemStand) run(t *testing.T, env []string, args ...string) (status int
 
 var networkTool = regexp.MustCompile(`(^|\s)(tc|ip|ethtool)\s`)
 
-const netemConfined = " --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only jimichi/netem:dev "
+const netemConfined = " --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only --pull never jimichi/netem:dev "
 
 // no tc, ip or ethtool reaches the host: each runs in the holder or in the
 // netns of a node of the stand, and every container with NET_ADMIN holds it
@@ -196,7 +196,7 @@ func TestLabUpConfiguresTheHolder(t *testing.T) {
 	}
 	want := []string{
 		"inspect jimichi-netns",
-		"run -d --name jimichi-netns --network none --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only jimichi/netem:dev sleep infinity",
+		"run -d --name jimichi-netns --network none --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only --pull never jimichi/netem:dev sleep infinity",
 		"exec jimichi-netns ip link set dev lo up",
 		"exec jimichi-netns ip link set dev lo mtu 1500",
 		"exec jimichi-netns ethtool -K lo tso off gso off",

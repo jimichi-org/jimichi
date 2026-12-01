@@ -2292,6 +2292,12 @@ is indistinguishable from it.
   of a conversation under a network: W·rate > (2h-1)·period + 2h(d+j) + Ld, with Ld = 3(2(d+j) +
   200 ms) under loss; at W = 16, rate 200 ms, h = 3 and period 190 ms under wan100 3.2 s against
   2.99 s, a small margin. Without NET_PROFILE and under lan e2e.sh does not call netem.sh.
+- Profiles in lab: scripts/netem.sh lab-up starts the holder `jimichi-netns` (`--network none`,
+  NET_ADMIN alone, no-new-privileges, a read-only root) and puts prio and netem on lo in its netns;
+  lab runs in that netns through `--network container:jimichi-netns` with no capabilities.
+  Containers with NET_ADMIN start with `--pull never`: only the image built from the testbed
+  Dockerfile. The CI jobs netem-lab and cluster-netem load the sch_netem module into the runner
+  kernel (`modprobe`) before the probe; on the local testbed the module is built into the kernel.
 - scripts/introduce.sh introduces the clients: with RESTART=yes (the default) it restarts both,
   reads from the log of the current container of each exactly one card_hash= line, waits for the
   admin listening line, takes the cards from GET /card through port-forwards to the local ports

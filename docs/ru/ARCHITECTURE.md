@@ -2251,6 +2251,12 @@ F           = DeriveKey(k_s, "vault/fetch", ctx_id, 16)                      п�
   часам узла. Окно разговора под сетью: W·rate > (2h-1)·period + 2h(d+j) + Ld, где Ld = 3(2(d+j) +
   200 мс) при потере; при W = 16, rate 200 мс, h = 3 и period 190 мс под wan100 3.2 с против 2.99 с,
   запас мал. Без NET_PROFILE и под lan e2e.sh не вызывает netem.sh.
+- Профили в lab: scripts/netem.sh lab-up поднимает держатель `jimichi-netns` (`--network none`, только
+  NET_ADMIN, no-new-privileges, корень только для чтения), ставит в его netns prio и netem на lo;
+  lab идёт в этом netns через `--network container:jimichi-netns` без capabilities. Контейнеры с
+  NET_ADMIN запускаются с `--pull never`: только образ, собранный из Dockerfile стенда. Задания CI
+  netem-lab и cluster-netem перед пробой загружают модуль sch_netem в ядро раннера (`modprobe`);
+  на локальном стенде модуль встроен в ядро.
 - scripts/introduce.sh знакомит клиентов: с RESTART=yes (по умолчанию) перезапускает обоих, читает
   из журнала текущего контейнера каждого ровно одну строку card_hash=, ждёт строки admin listening,
   через port-forward на локальные порты 19401 и 19402 забирает карточки с GET /card, сверяет хэш

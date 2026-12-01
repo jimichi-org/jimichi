@@ -309,7 +309,7 @@ jobs:
       - name: probe sch_netem
         id: probe
         run: |
-          if docker run --rm --network none --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only jimichi/netem:dev tc qdisc add dev lo root netem delay 1ms; then
+          if docker run --rm --network none --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only --pull never jimichi/netem:dev tc qdisc add dev lo root netem delay 1ms; then
             echo "netem=yes" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::sch_netem unavailable on $(uname -r), netem-lab skipped"
@@ -321,14 +321,15 @@ jobs:
       - name: profiles in the netns holder
         if: steps.probe.outputs.netem == 'yes'
         run: |
-          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/lab.test" ./lab
+          mkdir -p "$RUNNER_TEMP/labtest"
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/labtest/lab.test" ./lab
           mkdir -p "$RUNNER_TEMP/out"
           stamp=$(bash scripts/netem.sh lab-up)
           code=0
           docker run --rm --ulimit memlock=-1 --cap-drop ALL --user "$(id -u):$(id -g)" --network container:jimichi-netns -v "$RUNNER_TEMP/out:/out" jimichi/lab:dev \
             -out /out -rev "$(git rev-parse --short HEAD)" -set main -flows 2 -duration 3s -repeats 1 -bins 100ms -net lan,wan30,wan100 || code=$?
           if [ "$code" -eq 0 ]; then
-            docker run --rm --ulimit memlock=-1 --cap-drop ALL --user 65532:65532 --network container:jimichi-netns -v "$RUNNER_TEMP:/t:ro" -e JIMICHI_NETEM=1 jimichi/netem:dev \
+            docker run --rm --ulimit memlock=-1 --cap-drop ALL --user 65532:65532 --network container:jimichi-netns --pull never -v "$RUNNER_TEMP/labtest:/t:ro" -e JIMICHI_NETEM=1 jimichi/netem:dev \
               /t/lab.test -test.run '^TestNetemLive$' -test.count=1 -test.v || code=$?
           fi
           bash scripts/netem.sh lab-down "$stamp" || code=1
@@ -357,7 +358,7 @@ jobs:
       - name: probe sch_netem
         id: probe
         run: |
-          if docker run --rm --network none --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only jimichi/netem:dev tc qdisc add dev lo root netem delay 1ms; then
+          if docker run --rm --network none --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges --read-only --pull never jimichi/netem:dev tc qdisc add dev lo root netem delay 1ms; then
             echo "netem=yes" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::sch_netem unavailable on $(uname -r), cluster-netem skipped"
