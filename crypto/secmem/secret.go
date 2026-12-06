@@ -1,6 +1,20 @@
 package secmem
 
-import "runtime"
+import (
+	"errors"
+	"runtime"
+)
+
+var ErrNoSecret = errors.New("secmem: secret needs GOEXPERIMENT=runtimesecret on linux/amd64 or arm64; where the build has no such measure pass -keymem offheap,lock,dontdump,zero")
+
+// for a binary that runs work under Secret: a policy that asks for the
+// measure on a build that cannot erase is refused rather than run without it
+func RequireSecret(p Policy) error {
+	if p.Secret && !SecretAvailable() {
+		return ErrNoSecret
+	}
+	return nil
+}
 
 // f under runtime/secret when the policy has Secret and the build can erase,
 // else f as it is: registers and stack f used are erased before Secret

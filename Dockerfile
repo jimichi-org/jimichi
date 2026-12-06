@@ -4,9 +4,11 @@ COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
 ARG TARGET=relay
+# runtimesecret for the client alone: the relay has no work under Secret
+ARG GOEXPERIMENT=
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/app ./cmd/${TARGET}
+    CGO_ENABLED=0 GOOS=linux GOEXPERIMENT=${GOEXPERIMENT} go build -trimpath -ldflags="-s -w" -o /out/app ./cmd/${TARGET}
 
 # tc, ip and ethtool for the netns holder of scripts/netem.sh; never the image
 # of a relay or a client, and the final stage stays last for --build-arg TARGET

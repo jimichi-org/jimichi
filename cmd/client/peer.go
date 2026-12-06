@@ -198,6 +198,10 @@ func prelude(f peerFlags, logger *log.Logger) (*peerSetup, int) {
 			return nil, 1
 		}
 	}
+	if err := secmem.RequireSecret(policy); err != nil {
+		logger.Print(err)
+		return nil, 1
+	}
 
 	chosen, err := suite.Parse(f.suite)
 	if err != nil {

@@ -16,7 +16,7 @@ INFO_PORT_BASE="${INFO_PORT_BASE:-19300}"
 
 mkdir -p bin
 jimichi="bin/jimichi$(go env GOEXE)"
-go build -o "$jimichi" ./cmd/jimichi
+GOEXPERIMENT=runtimesecret go build -o "$jimichi" ./cmd/jimichi
 
 logs=$(mktemp -d)
 forwards=()

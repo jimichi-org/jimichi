@@ -25,7 +25,9 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: go vet
-        run: go vet ./...
+        run: |
+          GOEXPERIMENT=runtimesecret go vet ./...
+          go vet ./...
 
   test:
     runs-on: ubuntu-latest
@@ -38,10 +40,30 @@ jobs:
           go-version-file: go.mod
       # linux is the target platform: this is where mlock and dump prevention
       # actually run, so the race detector and the real secmem path go together
+      # the client's build has runtime/secret; the fallback without it is
+      # checked apart
       - name: unit and integration tests
+        env:
+          GOEXPERIMENT: runtimesecret
         run: |
           sudo prlimit --pid "$$" --memlock=536870912:536870912
           go test -race -count=1 -timeout=20m ./...
+      # the fallback: Secret calls f as it is, and the binaries with work under
+      # Secret refuse the measure
+      - name: unit tests without runtimesecret
+        run: |
+          sudo prlimit --pid "$$" --memlock=536870912:536870912
+          go test -race -short -count=1 ./crypto/...
+          go test -short -count=1 -run 'Secret' ./cmd/...
+      # reading freed memory is out of reach of the race detector
+      - name: runtimesecret erasure
+        env:
+          GOEXPERIMENT: runtimesecret
+        run: |
+          log="$RUNNER_TEMP/secret.log"
+          go test -count=1 -v -run '^(TestSecretErasesFreedHeap|TestSecretErasesStack|TestSecretActivates)$' ./crypto/secmem > "$log" || { cat "$log"; exit 1; }
+          cat "$log"
+          test "$(grep -c -- '--- PASS' "$log")" -eq 3
       - name: optimized six-flow GOST timing-mark integration
         run: |
           log="$RUNNER_TEMP/mark-gost-optimized.log"
@@ -224,6 +246,8 @@ jobs:
             cmp "$expected" "$expected.actual"
           done
       - name: optimized cooperative key memory integration
+        env:
+          GOEXPERIMENT: runtimesecret
         run: |
           log="$RUNNER_TEMP/keymem-optimized.log"
           go test -count=1 -v -run '^TestKeymemLiveOptimized$' ./lab/keymem > "$log" || { cat "$log"; exit 1; }
@@ -263,6 +287,11 @@ jobs:
         env:
           GOTOOLCHAIN: local
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+      - name: govulncheck with runtimesecret
+        env:
+          GOTOOLCHAIN: local
+          GOEXPERIMENT: runtimesecret
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
 
   cluster:
     runs-on: ubuntu-latest
@@ -277,7 +306,7 @@ jobs:
       - name: build images
         run: |
           docker build --build-arg TARGET=relay -t jimichi/relay:dev .
-          docker build --build-arg TARGET=client -t jimichi/client:dev .
+          docker build --build-arg TARGET=client --build-arg GOEXPERIMENT=runtimesecret -t jimichi/client:dev .
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           cluster_name: jimichi
@@ -352,7 +381,7 @@ jobs:
           sudo modprobe sch_netem || true
           docker build -q --target netem -t jimichi/netem:dev .
           docker build --build-arg TARGET=relay -t jimichi/relay:dev .
-          docker build --build-arg TARGET=client -t jimichi/client:dev .
+          docker build --build-arg TARGET=client --build-arg GOEXPERIMENT=runtimesecret -t jimichi/client:dev .
       # the nodes of kind share the runner's kernel, so a netns of its own
       # answers for them without touching their lo
       - name: probe sch_netem

@@ -197,10 +197,12 @@ func runEnroll(args []string, stdout, stderr io.Writer) error {
 // the CA key is the one secret of this process; asking for locked memory and
 // not getting it stops the run before the key exists
 func protectKeyMemory(keymem string, harden bool, stderr io.Writer) error {
-	missing, err := keyMemory(keymem, harden, "refusing to create the CA key")
+	missing, err := keyMemory(keymem, harden, false, "refusing to create the CA key")
 	if err != nil {
 		return err
 	}
+	// the CA key is never stretched from a password: no work runs under Secret
+	fmt.Fprintf(stderr, "keymem=%s secret=n/a\n", secmem.CurrentPolicy())
 	if len(missing) > 0 {
 		fmt.Fprintf(stderr, "WARNING: the CA key is held without %s while it issues the certificates\n", strings.Join(missing, " and "))
 	}
@@ -208,8 +210,8 @@ func protectKeyMemory(keymem string, harden bool, stderr io.Writer) error {
 }
 
 // applies -keymem and -harden before the first secret exists and names the
-// measures left off
-func keyMemory(keymem string, harden bool, refusal string) ([]string, error) {
+// measures left off; secret says the command runs work under Secret
+func keyMemory(keymem string, harden, secret bool, refusal string) ([]string, error) {
 	policy, err := secmem.ParsePolicy(keymem)
 	if err != nil {
 		return nil, err
@@ -232,6 +234,11 @@ func keyMemory(keymem string, harden bool, refusal string) ([]string, error) {
 		probe.Release()
 		if !locked {
 			return nil, errors.New("key memory is not locked, " + refusal + fallback)
+		}
+	}
+	if secret {
+		if err := secmem.RequireSecret(policy); err != nil {
+			return nil, err
 		}
 	}
 	var missing []string

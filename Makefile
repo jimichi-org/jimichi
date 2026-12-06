@@ -6,21 +6,27 @@ export CLUSTER NAMESPACE SUITE NET_PROFILE
 
 .PHONY: check test lint images kind-up kind-load deploy enroll introduce up redeploy start stop down logs stats sweep vault-demo netem-image netem netem-check netem-clear netem-lab-up netem-lab-down sweep-profiles
 
+# the client runs its secrets under runtime/secret; the step without the
+# experiment keeps the fallback compiling
+check test: export GOEXPERIMENT := runtimesecret
+
 check:
 	@test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
 	go vet ./...
 	go test -short ./...
+	GOEXPERIMENT= go vet ./... && GOEXPERIMENT= go test -short ./crypto/secmem
 
 test:
 	go vet ./...
 	go test -count=1 ./...
+	GOEXPERIMENT= go vet ./... && GOEXPERIMENT= go test -count=1 ./crypto/secmem
 
 lint:
 	gofmt -l .
 
 images:
 	docker build --build-arg TARGET=relay -t jimichi/relay:dev .
-	docker build --build-arg TARGET=client -t jimichi/client:dev .
+	docker build --build-arg TARGET=client --build-arg GOEXPERIMENT=runtimesecret -t jimichi/client:dev .
 
 kind-up:
 	kind create cluster --config deploy/kind/cluster.yaml
