@@ -56,6 +56,9 @@ type Config struct {
 	Conversation *ConversationConfig
 	// the zero value is the bare loopback
 	Net Network
+	// flows that stay open the whole window and send by their mode, cover or
+	// slots, while the harness hands them no message; drawn from StreamSilent
+	Silent int
 }
 
 var keyMemRun sync.Mutex
@@ -79,6 +82,12 @@ func (c Config) check() error {
 	// of a row that names it
 	case c.RelayDelay > 0 && (c.Mark != nil || c.Conversation != nil || c.Exit != nil):
 		return fmt.Errorf("lab: a relay delay does not combine with marks, an external exit or the conversation topology")
+	}
+	switch {
+	case c.Silent < 0 || c.Silent > 0 && c.Silent >= c.Flows:
+		return fmt.Errorf("lab: %d silent flows of %d", c.Silent, c.Flows)
+	case c.Silent > 0 && (c.Window > 0 || c.Mark != nil || c.Conversation != nil || c.Exit != nil):
+		return fmt.Errorf("lab: silent flows do not combine with a window, marks, an external node or the conversation topology")
 	}
 	if c.Conversation != nil {
 		return c.checkConversation()
@@ -215,6 +224,8 @@ type Run struct {
 	// flow, at the index of its latency; nil without a window
 	Completed []time.Duration
 	EchoFlow  []int
+	// with Config.Silent, per flow whether it was silent; nil without
+	Silent []bool
 	// bytes handed to the client per message
 	Payload int
 	// relays this process ran, and whether the static key of every one of them
@@ -434,11 +445,18 @@ func Execute(cfg Config) (*Run, error) {
 	if cfg.OnWindow != nil {
 		cfg.OnWindow(true)
 	}
+	var silent []bool
+	if cfg.Silent > 0 {
+		silent = make([]bool, cfg.Flows)
+		for _, f := range PickFlows(cfg.Seed, StreamSilent, cfg.Flows, cfg.Silent) {
+			silent[f] = true
+		}
+	}
 	var sent int
 	if windowed != nil {
 		sent = runWindowFlows(cfg, clients, windowed, start.Add(origin+cfg.Duration))
 	} else {
-		sent = runFlows(cfg, clients, latency, start.Add(origin+cfg.Duration))
+		sent = runFlows(cfg, clients, latency, silent, start.Add(origin+cfg.Duration))
 	}
 	if cfg.OnWindow != nil {
 		cfg.OnWindow(false)
@@ -455,7 +473,7 @@ func Execute(cfg Config) (*Run, error) {
 	// by the network or by the node measures would stop short of their windows
 	time.Sleep(time.Until(start.Add(origin + cfg.Duration + cfg.Net.tail(cfg.Hops) + NodeOffset(cfg))))
 
-	run := &Run{Config: cfg, Entry: entry, EntryBack: entryBack, Sent: sent, Origin: origin, Labels: labels, Payload: max(cfg.Payload, flowField+seqField)}
+	run := &Run{Config: cfg, Entry: entry, EntryBack: entryBack, Sent: sent, Origin: origin, Labels: labels, Silent: silent, Payload: max(cfg.Payload, flowField+seqField)}
 	if windowed != nil {
 		run.Latency, run.Completed, run.EchoFlow = windowed.samples()
 		run.Unanswered, run.Closures = windowed.pending(), windowed.closures()
@@ -641,13 +659,17 @@ func (l *latencyCollector) samples() []time.Duration {
 }
 
 // sending stops where the window closes, so a message is counted only if it
-// was handed over inside the window
-func runFlows(cfg Config, clients []*client.Client, latency *latencyCollector, deadline time.Time) int {
+// was handed over inside the window; a silent flow sends none, and the gaps of
+// the others keep the streams of their flow numbers
+func runFlows(cfg Config, clients []*client.Client, latency *latencyCollector, silent []bool, deadline time.Time) int {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	sent := 0
 
 	for i, c := range clients {
+		if silent != nil && silent[i] {
+			continue
+		}
 		wg.Add(1)
 		go func(flow int, c *client.Client) {
 			defer wg.Done()
