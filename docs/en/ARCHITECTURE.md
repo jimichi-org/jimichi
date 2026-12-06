@@ -188,7 +188,11 @@ Every cell is 512 bytes, payload and cover cells alike.
   compares the identifier of a reply with that of its own link.
 - The layer of hop i occupies the first 494 - 16 * i bytes of the body. After stripping its layer
   a node refills the body with random bytes, so every link carries the same size and the size
-  does not show the position in the chain.
+  does not show the position in the chain. The exit forwards nothing: it reads the frame of its
+  own layer without the refill and zeroes the opened frame, which holds the request with its fetch
+  capability. A length in the frame past its room (past 444 with three hops) is refused at the exit
+  as a framing error: the lengths 445..492 were covered by the refill before, an honest client
+  builds no such frame, and the counter of the exit does not move on such a cell.
 - Payload and cover cells share one outer kind, "data". The cover flag sits inside the innermost
   layer, in the top bit of the length field, where only the exit sees it. Nodes on the way,
   including the entry that knows the client, cannot tell a cover cell from a payload cell.
@@ -571,8 +575,11 @@ Handling one request:
 - A reply carries only the tag, the status and the record: no queue depth, no time, no
   identifiers.
 - The array of a record is zeroed when it is fetched, when it expires, when its queue is evicted
-  and when the node stops. Copies of the request remain in the cell body, in the link buffer and
-  in the hash transcript on the heap, and nobody zeroes them.
+  and when the node stops. The request the mailbox is given and the hash transcript are zeroed,
+  the opened frame of the exit layer under zeroing; the copy of F in the block buffer of the hash,
+  stack copies of the parsed request and, on GOST, the MGM working buffers of the exit layer
+  remain on the heap. The cell and the link buffer hold only the
+  ciphertext of the exit layer.
 - Work per request is bounded, not constant: one hash, operations on maps and lists, a copy of one
   record for a put or a fetched head, and at most -mailbox-depth removals of expired records at
   the head of the fetched queue. No request walks the queues; only the timed sweep does. The
@@ -2278,6 +2285,12 @@ is indistinguishable from it.
   the other relays stay at zero, which scripts/e2e.sh checks. There are no volumes, the root
   filesystem is read-only, the user is 65532, seccomp is RuntimeDefault and every capability is
   dropped; relays and clients keep only IPC_LOCK for mlock.
+- The client image is built with GOEXPERIMENT=runtimesecret (`--build-arg
+  GOEXPERIMENT=runtimesecret`, make images, scripts/redeploy.sh, CI), the relay image without: a
+  relay has no work under secmem.Secret, and a runtime with the experiment would check the mode at
+  every allocation of the cell path. The client's runtime.Version() is
+  `go1.27.4-X:runtimesecret`; the version gates of the lab take both forms. The scripts build
+  jimichi with the experiment, since otherwise the vault subcommands refuse `-keymem all`.
 - The clients use the Recreate strategy and the selector `{app: client, client: a|b}`; in
   deploy/base every pod is a new identity. A full deployment, protocol rollout, suite switch or
   rollback requires a complete stop barrier; per-Deployment Recreate does not replace it. make

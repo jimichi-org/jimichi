@@ -16,6 +16,10 @@ func TestParsePolicy(t *testing.T) {
 		{"none", secmem.Baseline},
 		{"offheap,zero", secmem.Policy{OffHeap: true, Zero: true}},
 		{"offheap, lock", secmem.Policy{OffHeap: true, Lock: true}},
+		{"offheap,lock,dontdump,zero", secmem.Policy{OffHeap: true, Lock: true, DontDump: true, Zero: true}},
+		{"secret", secmem.Policy{Secret: true}},
+		{"zero,secret", secmem.Policy{Zero: true, Secret: true}},
+		{"offheap,lock,dontdump,secret", secmem.Policy{OffHeap: true, Lock: true, DontDump: true, Secret: true}},
 	}
 	for _, c := range cases {
 		got, err := secmem.ParsePolicy(c.in)
@@ -26,13 +30,46 @@ func TestParsePolicy(t *testing.T) {
 			t.Fatalf("%q does not round-trip through String", c.in)
 		}
 	}
-	for _, bad := range []string{"lock", "dontdump,zero", "offheap,swap"} {
+	for _, bad := range []string{"lock", "dontdump,zero", "offheap,swap", "lock,secret"} {
 		if _, err := secmem.ParsePolicy(bad); err == nil {
 			t.Fatalf("ParsePolicy(%q) accepted", bad)
 		}
 	}
 	if err := secmem.SetPolicy(secmem.Policy{Lock: true}); err == nil {
 		t.Fatal("SetPolicy accepted lock without offheap")
+	}
+}
+
+// all is the five measures and prints as all; the four of the build before
+// secret are a list of their own now
+func TestPolicyNames(t *testing.T) {
+	all := secmem.Policy{OffHeap: true, Lock: true, DontDump: true, Zero: true, Secret: true}
+	if secmem.Protected != all || secmem.Protected.String() != "all" {
+		t.Fatalf("Protected = %+v, %q", secmem.Protected, secmem.Protected.String())
+	}
+	four := secmem.Policy{OffHeap: true, Lock: true, DontDump: true, Zero: true}
+	for _, tc := range []struct {
+		p    secmem.Policy
+		want string
+	}{
+		{four, "offheap,lock,dontdump,zero"},
+		{secmem.Policy{Zero: true, Secret: true}, "zero,secret"},
+		{secmem.Policy{Secret: true}, "secret"},
+		{secmem.Baseline, "none"},
+	} {
+		if got := tc.p.String(); got != tc.want {
+			t.Fatalf("%+v prints %q, want %q", tc.p, got, tc.want)
+		}
+	}
+	want := "offheap,lock,dontdump,zero"
+	if secmem.SecretAvailable() {
+		want = "all"
+	}
+	if got := secmem.Effective(secmem.Protected).String(); got != want {
+		t.Fatalf("Effective(Protected) = %q, want %q", got, want)
+	}
+	if secmem.Effective(four) != four || secmem.Effective(secmem.Baseline) != secmem.Baseline {
+		t.Fatal("Effective changed a policy without secret")
 	}
 }
 

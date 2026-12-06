@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/secmem"
 )
 
 const (
@@ -51,6 +52,16 @@ func QueueID(p jcrypto.CryptoProvider, fetchCap []byte) ([IDSize]byte, error) {
 	}
 	copy(id[:], ctx.Sum())
 	return id, nil
+}
+
+// QueueID under secmem.Secret, for the client: the hash keeps F in its block
+// buffer, on the stack on c25519 and on the heap on GOST, which Secret erases. The exit stays on QueueID, since
+// Secret on every request is a cost on the path of the cell
+func QueueIDSecret(p jcrypto.CryptoProvider, fetchCap []byte) ([IDSize]byte, error) {
+	var id [IDSize]byte
+	var err error
+	secmem.Secret(func() { id, err = QueueID(p, fetchCap) })
+	return id, err
 }
 
 // a zero Fetch asks for no fetch and a zero Put for no put

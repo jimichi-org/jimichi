@@ -929,7 +929,7 @@ func writeClass(err error) string {
 // the formula of the own card in vault/profile, for an identity taken from a
 // draft whose volume holds no contact yet
 func ownCard(p jcrypto.CryptoProvider, pub []byte, fetch *secmem.Buffer, addr string) (e2e.Card, error) {
-	queue, err := mailbox.QueueID(p, fetch.Bytes())
+	queue, err := mailbox.QueueIDSecret(p, fetch.Bytes())
 	if err != nil {
 		return e2e.Card{}, err
 	}

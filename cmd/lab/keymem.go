@@ -18,12 +18,13 @@ type keymemFlags struct {
 	seed       int64
 	revision   string
 	out        string
+	target     string
 	explicit   map[string]bool
 	positional int
 }
 
 func keymemCommand(f keymemFlags, stdout, stderr io.Writer) int {
-	allowed := map[string]bool{"set": true, "suite": true, "repeats": true, "seed": true, "rev": true, "out": true}
+	allowed := map[string]bool{"set": true, "suite": true, "repeats": true, "seed": true, "rev": true, "out": true, "target": true}
 	for name := range f.explicit {
 		if !allowed[name] {
 			fmt.Fprintln(stderr, "keymem: invalid_flag")
@@ -31,14 +32,24 @@ func keymemCommand(f keymemFlags, stdout, stderr io.Writer) int {
 		}
 	}
 	s, e := suite.Parse(f.suite)
-	if e != nil || f.repeats < 1 || f.repeats > 100 || !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(f.revision) || f.positional != 0 {
+	if e != nil || f.repeats < 1 || f.repeats > 100 || !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(f.revision) || f.positional != 0 || (f.target != "" && f.target != "cell" && f.target != "stretch") {
 		fmt.Fprintln(stderr, "keymem: invalid_config")
 		return 2
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	report, runErr := keymem.Run(ctx, keymem.Config{Suite: s, Repeats: f.repeats, Seed: f.seed, Revision: f.revision})
-	dir, e := report.Write(f.out)
+	cfg := keymem.Config{Suite: s, Repeats: f.repeats, Seed: f.seed, Revision: f.revision, Target: f.target}
+	var dir string
+	var runErr error
+	if f.target == "stretch" {
+		var report keymem.StretchReport
+		report, runErr = keymem.RunStretch(ctx, cfg)
+		dir, e = report.Write(f.out)
+	} else {
+		var report keymem.Report
+		report, runErr = keymem.Run(ctx, cfg)
+		dir, e = report.Write(f.out)
+	}
 	if e != nil {
 		fmt.Fprintln(stderr, "keymem: controller_failed")
 		return 1

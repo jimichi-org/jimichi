@@ -269,13 +269,13 @@ func vaultFile(fs *flag.FlagSet) (string, error) {
 }
 
 func keyMemoryFlags(fs *flag.FlagSet) (keymem *string, harden *bool) {
-	keymem = fs.String("keymem", "all", "key memory measures for the passwords and keys: all, none, or a list of offheap, lock, dontdump, zero")
+	keymem = fs.String("keymem", "all", "key memory measures for the passwords and keys: all, none, or a list of offheap, lock, dontdump, zero, secret")
 	harden = fs.Bool("harden", true, "disable core dumps and ptrace access for the process")
 	return keymem, harden
 }
 
 func protectVaultMemory(keymem string, harden bool, stderr io.Writer) error {
-	missing, err := keyMemory(keymem, harden, "refusing to take a password")
+	missing, err := keyMemory(keymem, harden, true, "refusing to take a password")
 	if err != nil {
 		return err
 	}

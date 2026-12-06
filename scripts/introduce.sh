@@ -23,7 +23,7 @@ jimichi="${JIMICHI:-}"
 if [ -z "$jimichi" ]; then
   mkdir -p bin
   jimichi="bin/jimichi$(go env GOEXE)"
-  go build -o "$jimichi" ./cmd/jimichi
+  GOEXPERIMENT=runtimesecret go build -o "$jimichi" ./cmd/jimichi
 fi
 
 logs=$(mktemp -d)

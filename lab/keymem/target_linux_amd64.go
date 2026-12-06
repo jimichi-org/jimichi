@@ -114,11 +114,14 @@ func (w *statusWriter) send(kind string, data any) error {
 }
 
 func MaybeRunChild(args []string) (bool, int) {
-	if len(args) == 0 || args[0] != privateArg {
+	if len(args) == 0 || (args[0] != privateArg && args[0] != stretchArg) {
 		return false, 0
 	}
 	if len(args) != 1 {
 		return true, 2
+	}
+	if args[0] == stretchArg {
+		return true, runStretchChild()
 	}
 	return true, runChild()
 }
@@ -180,12 +183,12 @@ func runChild() int {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		return fail("unsupported_platform")
 	}
-	if runtime.Version() != "go1.27.4" {
+	if !supportedRuntime(runtime.Version()) {
 		return fail("unsupported_runtime")
 	}
-	policy := secmem.Baseline
-	if c.Policy == "all" {
-		policy = secmem.Protected
+	policy, class := childPolicy(c.Policy)
+	if class != "" {
+		return fail(class)
 	}
 	if secmem.SetPolicy(policy) != nil || secmem.HardenProcess() != nil {
 		return fail("protection_unavailable")
@@ -326,6 +329,19 @@ func runChild() int {
 	return 0
 }
 
+// all means the five measures in block 4: a build without runtime/secret
+// does not run it under another meaning
+func childPolicy(name string) (secmem.Policy, string) {
+	p, e := secmem.ParsePolicy(name)
+	if e != nil {
+		return secmem.Policy{}, "protocol_invalid"
+	}
+	if secmem.RequireSecret(p) != nil {
+		return secmem.Policy{}, "protection_unavailable"
+	}
+	return p, ""
+}
+
 func childClass(e error, fallback string) string {
 	if errors.Is(e, secmem.ErrNotLocked) || errors.Is(e, errProtectionUnavailable) {
 		return "protection_unavailable"
@@ -361,8 +377,8 @@ func ownDigest(p jcrypto.CryptoProvider) (string, error) {
 }
 
 func inspectProtection(requested string, check bool) (Protection, error) {
-	p := secmem.CurrentPolicy()
-	out := Protection{RequestedPolicy: requested, EffectivePolicy: p.String(), Offheap: p.OffHeap, Lock: p.Lock, Dontdump: p.DontDump, Zero: p.Zero}
+	p := secmem.Effective(secmem.CurrentPolicy())
+	out := Protection{RequestedPolicy: requested, EffectivePolicy: p.String(), Offheap: p.OffHeap, Lock: p.Lock, Dontdump: p.DontDump, Zero: p.Zero, Secret: p.Secret, RuntimeSecret: secmem.SecretAvailable()}
 	dump, e := unix.PrctlRetInt(unix.PR_GET_DUMPABLE, 0, 0, 0, 0)
 	if e != nil {
 		return out, errProtectionUnavailable
@@ -376,7 +392,7 @@ func inspectProtection(requested string, check bool) (Protection, error) {
 	out.CoreHard = core.Max
 	out.MemlockSoft = mem.Cur
 	out.MemlockHard = mem.Max
-	if requested == "all" && check {
+	if p.Lock && check {
 		probe, e := secmem.New(32)
 		if e != nil {
 			return out, allocationClass(e)

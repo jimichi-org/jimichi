@@ -29,10 +29,10 @@ func Run(ctx context.Context, c Config) (Report, error) {
 		_ = r.finish()
 		return r, errors.New(class)
 	}
-	if runtime.Version() != "go1.27.4" {
+	if !supportedRuntime(runtime.Version()) {
 		return unavailable("unsupported_runtime")
 	}
-	if secmem.SetPolicy(secmem.Protected) != nil || secmem.HardenProcess() != nil {
+	if secmem.RequireSecret(secmem.Protected) != nil || secmem.SetPolicy(secmem.Protected) != nil || secmem.HardenProcess() != nil {
 		return unavailable("protection_unavailable")
 	}
 	protection, e := inspectProtection("all", true)

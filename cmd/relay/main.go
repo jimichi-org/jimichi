@@ -119,7 +119,7 @@ func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, peers *string) {
 	fs.DurationVar(&cfg.logEvery, "log-every", time.Minute, "print aggregated counters to stdout this often; 0 disables")
 	fs.BoolVar(&cfg.harden, "harden", true, "disable core dumps and ptrace access for the process")
 	suiteName = fs.String("suite", suite.Default.String(), "primitive suite: gost or c25519")
-	fs.StringVar(&cfg.keymem, "keymem", "all", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero")
+	fs.StringVar(&cfg.keymem, "keymem", "all", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero; secret is n/a")
 	fs.StringVar(&cfg.exit, "exit", exitEcho, "as an exit: echo sends the payload back along the circuit, mailbox keeps queues of end-to-end records and answers every request, none sends a cover reply")
 	cfg.mailbox = mailbox.DefaultLimits()
 	fs.DurationVar(&cfg.mailbox.TTL, "mailbox-ttl", cfg.mailbox.TTL, "with -exit mailbox: how long a record waits for its fetch, and how long a queue nobody fetches is held against eviction")
@@ -294,7 +294,8 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 		go logCounters(r, n, cfg.logEvery, logger)
 	}
 
-	logger.Printf("relay listening on %s, info on %s, suite=%s, keymem=%s, locked=%v, harden=%v, period=%v, delay=%v, auth=%v, onion_rotate=%v, consistency=%v, exit=%s",
+	// no work of a relay runs under Secret, so the measure is not applicable
+	logger.Printf("relay listening on %s, info on %s, suite=%s, keymem=%s, secret=n/a, locked=%v, harden=%v, period=%v, delay=%v, auth=%v, onion_rotate=%v, consistency=%v, exit=%s",
 		cells.Addr(), infoLn.Addr(), provider.Suite(), cfg.keymem, staticPriv.Locked(), cfg.harden, cfg.period, cfg.delay, cfg.auth, cfg.onionRotate, n.check, cfg.exit)
 	return untilStopped(stop, served, logger)
 }

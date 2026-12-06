@@ -14,7 +14,7 @@ import (
 func outputSelectedBackend() bool { return true }
 
 func outputSupportedProfile() error {
-	if runtime.Version() != "go1.27.4" || max(2, runtime.NumCPU(), runtime.GOMAXPROCS(0)) > 64 {
+	if !supportedRuntime(runtime.Version()) || max(2, runtime.NumCPU(), runtime.GOMAXPROCS(0)) > 64 {
 		return ErrUnsupported
 	}
 	t := reflect.TypeFor[json.Decoder]()

@@ -51,7 +51,7 @@ func main() {
 	jitter := flag.Duration("jitter", 0, "random delay added before each cell")
 	suiteName := flag.String("suite", suite.Default.String(), "primitive suite: gost or c25519, must match the nodes")
 	harden := flag.Bool("harden", true, "disable core dumps and ptrace access for the process")
-	keymem := flag.String("keymem", "all", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero")
+	keymem := flag.String("keymem", "all", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero, secret")
 	auth := flag.Bool("auth", true, "verify the descriptor of every listed node against -ca before building the circuit; false takes the keys unverified")
 	ca := flag.String("ca", "", "trust anchor <suite>:<base64>, the CA public key printed by jimichi enroll")
 	skew := flag.Duration("skew", pki.Skew, "tolerated lag of this clock behind the nodes' clocks")
@@ -109,6 +109,9 @@ func main() {
 		if !locked {
 			logger.Fatal("key memory is not locked, refusing to start")
 		}
+	}
+	if err := secmem.RequireSecret(policy); err != nil {
+		logger.Fatal(err)
 	}
 
 	chosen, err := suite.Parse(*suiteName)

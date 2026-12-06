@@ -39,6 +39,8 @@ type heapDecoder struct {
 	consumed uint64
 	result   parseResult
 	matchers [5]streamMatcher
+	// patterns of other lengths, scored over the same object payloads
+	extra    *multiMatcher
 	marker   uint64
 	positive bool
 	params   bool
@@ -48,13 +50,17 @@ type heapDecoder struct {
 }
 
 func parseHeap(r io.Reader, patterns [5]*secmem.Buffer, markerAddress uint64) (result parseResult, err error) {
+	return parseHeapWith(r, patterns, markerAddress, nil)
+}
+
+func parseHeapWith(r io.Reader, patterns [5]*secmem.Buffer, markerAddress uint64, extra *multiMatcher) (result parseResult, err error) {
 	if secmem.CurrentPolicy() != secmem.Protected {
 		return result, errProtectionUnavailable
 	}
 	if markerAddress > math.MaxUint64-32 {
 		return result, errParseInvalid
 	}
-	d := heapDecoder{reader: r, marker: markerAddress}
+	d := heapDecoder{reader: r, marker: markerAddress, extra: extra}
 	for i, pattern := range patterns {
 		if pattern == nil || pattern.Len() != 32 {
 			return result, errParseInvalid
@@ -281,6 +287,9 @@ func (d *heapDecoder) blob(scored bool, address uint64) error {
 		for i := range d.matchers {
 			d.matchers[i].reset()
 		}
+		if d.extra != nil {
+			d.extra.reset()
+		}
 	} else {
 		d.result.UnscoredBlobBytes += n
 	}
@@ -303,12 +312,30 @@ func (d *heapDecoder) blob(scored bool, address uint64) error {
 					d.positive = true
 				}
 			}
+			if d.extra != nil {
+				d.extra.consume(chunk)
+			}
 		}
 		d.position += int(count)
 		d.consumed += count
 		offset += count
 	}
 	return nil
+}
+
+// the version the dump names, one of the forms supportedRuntime takes; the
+// two differ in length, so the length picks the form
+func (d *heapDecoder) runtimeString() error {
+	n, err := d.length(heapStringLimit)
+	if err != nil {
+		return err
+	}
+	for _, v := range []string{"go1.27.4", "go1.27.4-X:runtimesecret"} {
+		if n == uint64(len(v)) {
+			return d.stringBody(n, v)
+		}
+	}
+	return errParseInvalid
 }
 
 func (d *heapDecoder) string(expected string) error {
@@ -319,6 +346,10 @@ func (d *heapDecoder) string(expected string) error {
 	if expected != "" && n != uint64(len(expected)) {
 		return errParseInvalid
 	}
+	return d.stringBody(n, expected)
+}
+
+func (d *heapDecoder) stringBody(n uint64, expected string) error {
 	d.result.UnscoredBlobBytes += n
 	for offset := uint64(0); offset < n; {
 		if err := d.fill(); err != nil {
@@ -430,7 +461,7 @@ func (d *heapDecoder) record(tag uint64) error {
 		if err := d.string("amd64"); err != nil {
 			return err
 		}
-		if err := d.string("go1.27.4"); err != nil {
+		if err := d.runtimeString(); err != nil {
 			return err
 		}
 		return d.uints(1)

@@ -530,13 +530,13 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		GOMAXPROCS: runtime.GOMAXPROCS(0), CPUModel: env.CPUModel, Kernel: env.Kernel, Governors: env.Governors,
 		Virtualized: env.Virtualized, NoiseScope: env.NoiseScope, MemlockBudget: env.MemlockBudget, SeriesEligible: env.SeriesEligible}
 	var keymem *secmem.Policy
-	row.KeyMemPolicy = secmem.CurrentPolicy().String()
+	row.KeyMemPolicy = secmem.Effective(secmem.CurrentPolicy()).String()
 	if c.keymem != "heap" {
 		pol, err := perf.KeyMemPolicy(c.keymem)
 		if err != nil {
 			return row, stageError{"keymem", err}
 		}
-		keymem, row.KeyMemPolicy = &pol, pol.String()
+		keymem, row.KeyMemPolicy = &pol, secmem.Effective(pol).String()
 	}
 	cfg := lab.Config{Hops: c.hops, Suite: c.suite, Seed: seed, Duration: p.duration, Net: p.net.profile.Network}
 	row.netStatic = staticOf(p.net.profile, c.hops)

@@ -471,7 +471,7 @@ func fitV2ColdProcessors() uint64 {
 }
 
 func fitV2ColdProfile() bool {
-	return runtime.Version() == "go1.27.4" && runtime.GOOS == "linux" && runtime.GOARCH == "amd64" && fitV2ColdProcessors() <= 64 && unsafe.Sizeof(fitV2ColdOptions{}) == 56 && unsafe.Sizeof(fitV2ColdField{}) == 136 && unsafe.Sizeof(json.Decoder{}) == 48 && unsafe.Sizeof(Coordinate{}) == 424 && unsafe.Sizeof(Settings{}) == 192 && unsafe.Sizeof(Plan{}) == 760
+	return supportedRuntime(runtime.Version()) && runtime.GOOS == "linux" && runtime.GOARCH == "amd64" && fitV2ColdProcessors() <= 64 && unsafe.Sizeof(fitV2ColdOptions{}) == 56 && unsafe.Sizeof(fitV2ColdField{}) == 136 && unsafe.Sizeof(json.Decoder{}) == 48 && unsafe.Sizeof(Coordinate{}) == 424 && unsafe.Sizeof(Settings{}) == 192 && unsafe.Sizeof(Plan{}) == 760
 }
 
 func fitV2ColdBackendProfile() bool {

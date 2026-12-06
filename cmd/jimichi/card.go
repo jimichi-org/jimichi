@@ -48,7 +48,7 @@ func runKeygenCard(args []string, stdout, stderr io.Writer) error {
 	}
 	// F of zeroes asks for no fetch, so it names no queue
 	f.Bytes()[0] |= 1
-	queue, err := mailbox.QueueID(p, f.Bytes())
+	queue, err := mailbox.QueueIDSecret(p, f.Bytes())
 	if err != nil {
 		return err
 	}

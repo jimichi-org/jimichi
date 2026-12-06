@@ -198,6 +198,10 @@ func prelude(f peerFlags, logger *log.Logger) (*peerSetup, int) {
 			return nil, 1
 		}
 	}
+	if err := secmem.RequireSecret(policy); err != nil {
+		logger.Print(err)
+		return nil, 1
+	}
 
 	chosen, err := suite.Parse(f.suite)
 	if err != nil {
@@ -428,7 +432,7 @@ func newPeerIdentity(p jcrypto.CryptoProvider, mailboxAddr string) (*secmem.Buff
 			break
 		}
 	}
-	queue, err := mailbox.QueueID(p, f.Bytes())
+	queue, err := mailbox.QueueIDSecret(p, f.Bytes())
 	if err != nil {
 		f.Release()
 		return nil, nil, err
@@ -707,6 +711,7 @@ func (t *talk) send(paired, quit <-chan struct{}) {
 func (t *talk) receive() {
 	for m := range t.conv.Messages() {
 		if len(m) < bodyHeader {
+			clear(m)
 			continue
 		}
 		seq := binary.BigEndian.Uint32(m[1:bodyHeader])

@@ -6,21 +6,29 @@ export CLUSTER NAMESPACE SUITE NET_PROFILE
 
 .PHONY: check test lint images kind-up kind-load deploy enroll introduce up redeploy start stop down logs stats sweep vault-demo netem-image netem netem-check netem-clear netem-lab-up netem-lab-down sweep-profiles
 
+# the client runs its secrets under runtime/secret; nodeview and cmd/lab, whose
+# accounting is exact to the plain runtime of the published series, and the
+# fallback of secmem run without the experiment
+check test: export GOEXPERIMENT := runtimesecret
+PLAIN := ./crypto/secmem ./lab/nodeview/... ./cmd/lab
+
 check:
 	@test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
 	go vet ./...
-	go test -short ./...
+	go test -short $$(go list ./... | grep -v -e /lab/nodeview -e /cmd/lab$$)
+	GOEXPERIMENT= go vet ./... && GOEXPERIMENT= go test -short $(PLAIN)
 
 test:
 	go vet ./...
-	go test -count=1 ./...
+	go test -count=1 $$(go list ./... | grep -v -e /lab/nodeview -e /cmd/lab$$)
+	GOEXPERIMENT= go vet ./... && GOEXPERIMENT= go test -count=1 $(PLAIN)
 
 lint:
 	gofmt -l .
 
 images:
 	docker build --build-arg TARGET=relay -t jimichi/relay:dev .
-	docker build --build-arg TARGET=client -t jimichi/client:dev .
+	docker build --build-arg TARGET=client --build-arg GOEXPERIMENT=runtimesecret -t jimichi/client:dev .
 
 kind-up:
 	kind create cluster --config deploy/kind/cluster.yaml
@@ -48,7 +56,7 @@ up:
 	$(MAKE) deploy
 
 redeploy:
-	bash scripts/redeploy.sh
+	MAKE="$(MAKE)" bash scripts/redeploy.sh
 
 start:
 	docker start $(CLUSTER)-control-plane $(CLUSTER)-worker $(CLUSTER)-worker2

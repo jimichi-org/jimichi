@@ -226,7 +226,8 @@ The aggregate rows and summaries were independently recomputed; commands and the
 The exact c25519 representation remained observable under `all` after Close. GOST zeros mean
 only non-observation in this view: transformed states and export omissions are not searched.
 Protected primary mmap buffers are outside it even while live. `none`/`all` changes several
-measures together. Additional exact matches cannot distinguish library remnants from possible
+measures together; `all` in this series is offheap, lock, dontdump and zero, the measure secret
+came later. Additional exact matches cannot distinguish library remnants from possible
 compiler/runtime copies induced by instrumentation.
 These counts establish neither full-memory coverage, erasure, an erasure deadline, hardening
 efficacy nor resistance to privileged acquisition. Natural GC and actual export delays belong to this observation schedule.
@@ -304,6 +305,7 @@ Block 6 measures what the protection costs on both suites. Measured at
 `cmd/lab -set perf`, 30 repeats, seed 2, 2760 runs (2749 clean, 11 noisy out of the medians, 0
 stalled); the relay and wire benchmarks, 30 calls of `go test -bench -cpu 1`, none dropped. A Linux
 container with Go 1.27.4 under Docker Desktop (WSL2 VM, 32 vCPU), kind stopped. Load mark not measured (series before the rule).
+Sealing is measured as at `7435107`: the current code also zeroes the frame of the client's seal.
 Medians [0.95 interval]:
 
 | Measure | c25519 | GOST | GOST / c25519 |
@@ -316,12 +318,13 @@ Medians [0.95 interval]:
 | Sealing a cell for 3 hops | 1.31 µs | 22.5 µs | 17.2 [17.1, 17.3] |
 | A 3-relay chain in one process, messages per second | 309 880 at 64 flows, not saturated | 58 990, saturated | - |
 
-- Memory locking (`all` against `nolock`) stayed within ±5% in every claim with a verdict:
-  latency at three hops and the node at one vCPU on both suites, the chain and the node at two
-  vCPUs on GOST. A setup costs 2.2% more with it on c25519. No secmem buffer lies on the path of a
-  cell: the working AEAD state of the cell keys is on the Go heap
-  ([LIMITATIONS](docs/en/LIMITATIONS.md), [#39](https://github.com/jimichi-org/jimichi/issues/39)),
-  so this measures locking on the setup path only.
+- Memory locking (`all` against `nolock`; `all` here is offheap, lock, dontdump and zero, the
+  measure secret came later) stayed within ±5% in every claim with a verdict: latency at three hops
+  and the node at one vCPU on both suites, the chain and the node at two vCPUs on GOST. A setup
+  costs 2.2% more with it on c25519. No secmem buffer lies on the path of a cell: the working AEAD
+  state of the cell keys is on the Go heap ([LIMITATIONS](docs/en/LIMITATIONS.md),
+  [#39](https://github.com/jimichi-org/jimichi/issues/39)), so this measures locking on the setup
+  path only.
 - With two live onion keys a setup costs 1.99 times one key on c25519 and 1.97 on GOST.
 - A CPU here is a guest vCPU; the numbers say nothing about physical cores, a network or a
   cluster. At two and four vCPUs on c25519 neither the node nor the load generator was busy up to

@@ -158,7 +158,7 @@ func ownCard(p jcrypto.CryptoProvider, pub []byte, fetch *secmem.Buffer, addr st
 	if fetch == nil {
 		return e2e.Card{}, errTaken
 	}
-	queue, err := mailbox.QueueID(p, fetch.Bytes())
+	queue, err := mailbox.QueueIDSecret(p, fetch.Bytes())
 	if err != nil {
 		return e2e.Card{}, err
 	}

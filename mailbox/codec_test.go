@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 )
 
@@ -197,15 +198,59 @@ func TestReplyAnswersItsRequest(t *testing.T) {
 }
 
 // the store keeps records as opaque bytes: the end-to-end layer stays out of
-// the exit, and the exit stays out of the layer
+// the exit, and the exit stays out of the layer; secmem only for Secret
 func TestImportsOnlyCrypto(t *testing.T) {
 	pkg, err := build.ImportDir(".", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, imp := range pkg.Imports {
-		if strings.Contains(imp, ".") && imp != "github.com/jimichi-org/jimichi/crypto" {
+		if strings.Contains(imp, ".") && imp != "github.com/jimichi-org/jimichi/crypto" && imp != "github.com/jimichi-org/jimichi/crypto/secmem" {
 			t.Fatalf("mailbox imports %s", imp)
+		}
+	}
+}
+
+// records whether the transcript of a queue was hashed under Secret
+type secretHash struct {
+	jcrypto.CryptoProvider
+	active []bool
+}
+
+func (s *secretHash) Hash(data ...[]byte) []byte {
+	s.active = append(s.active, secmem.SecretActive())
+	return s.CryptoProvider.Hash(data...)
+}
+
+// the identifier is QueueID's, and the hash that holds F runs under Secret
+// exactly when the policy asks for it and the build can erase
+func TestQueueIDSecret(t *testing.T) {
+	policy := secmem.CurrentPolicy()
+	t.Cleanup(func() { _ = secmem.SetPolicy(policy) })
+	f := make([]byte, CapSize)
+	for i := range f {
+		f[i] = byte(i)
+	}
+	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
+		for _, pol := range []secmem.Policy{secmem.Protected, {OffHeap: true, Lock: true, DontDump: true, Zero: true}} {
+			if err := secmem.SetPolicy(pol); err != nil {
+				t.Fatal(err)
+			}
+			p := &secretHash{CryptoProvider: providerOf(t, s)}
+			want, err := QueueID(p.CryptoProvider, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := QueueIDSecret(p, f)
+			if err != nil || got != want {
+				t.Fatalf("%v under %v: QueueIDSecret = %x, %v; want %x", s, pol, got, err, want)
+			}
+			if len(p.active) != 1 || p.active[0] != (pol.Secret && secmem.SecretAvailable()) {
+				t.Fatalf("%v under %v: hashed under Secret %v", s, pol, p.active)
+			}
+			if _, err := QueueIDSecret(p, f[:15]); !errors.Is(err, ErrCap) {
+				t.Fatalf("%v: a short capability gave %v", s, err)
+			}
 		}
 	}
 }

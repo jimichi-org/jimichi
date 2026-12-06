@@ -96,7 +96,9 @@ func TestPasswordKeyClearsTheStretchOutput(t *testing.T) {
 	t.Cleanup(func() { pbkdf2Streebog = orig })
 	var gotPw, gotSalt, out []byte
 	var gotIter, gotSize int
+	var active bool
 	pbkdf2Streebog = func(password, salt []byte, iter, size int) ([]byte, error) {
+		active = secmem.SecretActive()
 		gotPw, gotSalt, gotIter, gotSize = password, bytes.Clone(salt), iter, size
 		block := make([]byte, 64)
 		for i := range block {
@@ -117,7 +119,7 @@ func TestPasswordKeyClearsTheStretchOutput(t *testing.T) {
 	defer pw.Release()
 	salt := append([]byte("jimichi/v2/gost/password/1\x00"), ctx.Sum()...)
 
-	for _, pol := range zeroingOnAndOff {
+	for _, pol := range append(zeroingOnAndOff, secmem.Policy{OffHeap: true, Lock: true, DontDump: true, Zero: true}) {
 		withPolicy(t, pol)
 		k, err := p.PasswordKey(pw, ctx)
 		if err != nil {
@@ -136,6 +138,9 @@ func TestPasswordKeyClearsTheStretchOutput(t *testing.T) {
 		}
 		if cleared(out[:cap(out)]) != pol.Zero {
 			t.Fatalf("under %v the block is %x once PasswordKey returned", pol, out[:cap(out)])
+		}
+		if want := pol.Secret && secmem.SecretAvailable(); active != want {
+			t.Fatalf("under %v the stretch ran under Secret: %v, want %v", pol, active, want)
 		}
 	}
 }
@@ -209,7 +214,7 @@ func TestKeyMaterialFlow(t *testing.T) {
 		fn, name string
 		allowed  map[string]bool
 	}{
-		{"PasswordKey", "key", map[string]bool{"secmem.NewFrom": true, "secmem.Zero": true}},
+		{"PasswordKey", "key", map[string]bool{"copy(out.Bytes())": true, "secmem.Zero": true}},
 		{"drawFrom", "out", map[string]bool{"copy(dst)": true, "secmem.Zero": true}},
 	} {
 		sinks := srccheck.Sinks(srccheck.Func(t, files, f.fn).Body, f.name)
@@ -221,6 +226,14 @@ func TestKeyMaterialFlow(t *testing.T) {
 				t.Errorf("%s: %s goes into %q", f.fn, f.name, s)
 			}
 		}
+	}
+	// the stretch runs under Secret into a buffer made before it
+	pk := srccheck.Func(t, files, "PasswordKey").Body
+	if in, all := srccheck.Within(pk, "secmem.Secret", "pbkdf2Streebog"); in != 1 || all != 1 {
+		t.Errorf("PasswordKey: %d of %d calls of pbkdf2Streebog inside secmem.Secret, want 1 of 1", in, all)
+	}
+	if !srccheck.Before(pk, "secmem.New", "secmem.Secret") {
+		t.Error("PasswordKey: the output buffer is not made before secmem.Secret")
 	}
 	draw := srccheck.Func(t, files, "drawFrom")
 	lit := closure(t, draw)

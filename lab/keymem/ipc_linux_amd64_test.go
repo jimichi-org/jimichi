@@ -357,7 +357,7 @@ func TestIPCOracleMalformedAndShortEvidence(t *testing.T) {
 func statusTestData(c childConfig) []any {
 	p := Protection{RequestedPolicy: c.Policy, EffectivePolicy: c.Policy, MemlockSoft: 1 << 20, MemlockHard: 1 << 20}
 	if c.Policy == "all" {
-		p.Offheap, p.Lock, p.Dontdump, p.Zero = true, true, true, true
+		p.Offheap, p.Lock, p.Dontdump, p.Zero, p.Secret, p.RuntimeSecret = true, true, true, true, true, true
 		p.ProtectedAllocationsLocked = pointer(true)
 	}
 	ready := readyData{EchoOK: true, SelectedCount: 3, AEADUses: [3]uint64{1, 1, 1}, ActiveLengths: [3]uint64{32, 32, 32}, MarkerAddress: 4096, EchoReadyNS: 7, NumGCEchoReady: 2}
@@ -456,6 +456,7 @@ func TestIPCStatusRejectsSchemaAndSequenceContradictions(t *testing.T) {
 		"missing-data-field":     ipcRawFrame(bytes.Replace(validBody, []byte(`"goos":"linux",`), nil, 1)),
 		"duplicate-data-field":   ipcRawFrame(bytes.Replace(validBody, []byte(`"goos":"linux"`), []byte(`"goos":"linux","goos":"linux"`), 1)),
 		"wrong-runtime":          ipcRawFrame(bytes.Replace(validBody, []byte(`"runtime":"go1.27.4"`), []byte(`"runtime":"go1.27.3"`), 1)),
+		"other-experiment":       ipcRawFrame(bytes.Replace(validBody, []byte(`"runtime":"go1.27.4"`), []byte(`"runtime":"go1.27.4-X:other"`), 1)),
 		"wrong-digest":           ipcRawFrame(bytes.Replace(validBody, []byte(`"binary_digest":"public-binary-digest"`), []byte(`"binary_digest":"other"`), 1)),
 		"oversized-body":         ipcRawFrame(bytes.Repeat([]byte{' '}, maxStatusBytes+1)),
 		"zero-body":              {0, 0, 0, 0},

@@ -87,16 +87,22 @@ func testPasswordKey(t *testing.T, p jcrypto.CryptoProvider) {
 		t.Fatalf("th(vault/password) = %s, want %s", got, g.th)
 	}
 
-	// once more under the other zeroing: the key is the same, and only with
-	// zeroing on does the call hand the freed heap back, which takes one forced
-	// collection
+	// under the four pairs of zeroing and secret: the key is the same, and only
+	// with zeroing on does the call hand the freed heap back, which takes one
+	// forced collection whether the stretch ran under Secret or not
 	before := bytes.Clone(pw.Bytes())
 	policy := secmem.CurrentPolicy()
 	defer func() { _ = secmem.SetPolicy(policy) }()
-	other := policy
-	other.Zero = !policy.Zero
+	var pols []secmem.Policy
+	for _, zero := range []bool{false, true} {
+		for _, secret := range []bool{false, true} {
+			pol := policy
+			pol.Zero, pol.Secret = zero, secret
+			pols = append(pols, pol)
+		}
+	}
 	var key []byte
-	for _, pol := range []secmem.Policy{policy, other} {
+	for _, pol := range pols {
 		if err := secmem.SetPolicy(pol); err != nil {
 			t.Fatal(err)
 		}

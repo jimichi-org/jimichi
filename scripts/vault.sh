@@ -95,7 +95,7 @@ preflight() {
   if [ -z "$jimichi" ]; then
     mkdir -p bin || return 1
     jimichi="bin/jimichi$(go env GOEXE)"
-    go build -o "$jimichi" ./cmd/jimichi || return 1
+    GOEXPERIMENT=runtimesecret go build -o "$jimichi" ./cmd/jimichi || return 1
   fi
   card_cover=$("$jimichi" keygen-card -suite "$SUITE" -mailbox "$(relay_addr relay-5)") || return 1
   [[ "$card_cover" = "$SUITE:"* ]] || { echo "the card of keygen-card does not identify suite=$SUITE" >&2; return 1; }

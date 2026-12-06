@@ -59,6 +59,8 @@ type spy struct {
 
 	w         []byte
 	zeroQueue bool
+	// whether each transcript of a queue was hashed under Secret
+	queueSecret []bool
 
 	mu    sync.Mutex
 	calls map[string]int
@@ -93,6 +95,11 @@ func (s *spy) PasswordKey(password *secmem.Buffer, ctx jcrypto.Context) (*secmem
 func (s *spy) Hash(data ...[]byte) []byte {
 	out := s.CryptoProvider.Hash(data...)
 	head := "jimichi/v2/" + s.Suite().String() + "/transcript/mailbox/queue\x00"
+	if len(data) == 1 && strings.HasPrefix(string(data[0]), head) {
+		s.mu.Lock()
+		s.queueSecret = append(s.queueSecret, secmem.SecretActive())
+		s.mu.Unlock()
+	}
 	if s.zeroQueue && len(data) == 1 && strings.HasPrefix(string(data[0]), head) {
 		clear(out)
 	}

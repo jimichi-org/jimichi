@@ -16,8 +16,20 @@ func Run(_ context.Context, c Config) (Report, error) {
 	return r, errControllerFailed
 }
 
+func RunStretch(_ context.Context, c Config) (StretchReport, error) {
+	if e := c.validate(); e != nil {
+		return StretchReport{}, e
+	}
+	r := newStretchReport(c)
+	for i := range r.Trials {
+		r.Trials[i].fail("unsupported_platform")
+	}
+	_ = r.finish()
+	return r, errControllerFailed
+}
+
 func MaybeRunChild(args []string) (bool, int) {
-	if len(args) > 0 && args[0] == privateArg {
+	if len(args) > 0 && (args[0] == privateArg || args[0] == stretchArg) {
 		return true, 2
 	}
 	return false, 0

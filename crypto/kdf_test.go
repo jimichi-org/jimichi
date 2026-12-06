@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 )
 
@@ -368,6 +369,63 @@ func TestContextIsFixedAtCreation(t *testing.T) {
 		sum[0] ^= 0xff
 		if !bytes.Equal(ctx.Sum(), before) || len(before) != jcrypto.ContextSize {
 			t.Fatalf("%v: the context changed after it was made", s)
+		}
+	}
+}
+
+// keeps the transcript it is asked to hash, or answers with a sum one byte
+// short
+type keptTranscript struct {
+	jcrypto.CryptoProvider
+	t     []byte
+	short bool
+}
+
+func (k *keptTranscript) Hash(data ...[]byte) []byte {
+	k.t = data[0]
+	sum := k.CryptoProvider.Hash(data...)
+	if k.short {
+		return sum[:len(sum)-1]
+	}
+	return sum
+}
+
+// the transcript of a queue holds F, so NewContext clears it under any
+// policy, on the refusal of a short sum too:
+//
+//	c25519: "jimichi/v2/c25519/transcript/mailbox/queue" 42 + 00 01 = 44 + 00 10 = 46 + F 16 = 62
+//	gost:   "jimichi/v2/gost/transcript/mailbox/queue"   40 + 2 + 2 + 16                  = 60
+func TestNewContextClearsTheTranscript(t *testing.T) {
+	f := seq(0x00, 16)
+	policy := secmem.CurrentPolicy()
+	t.Cleanup(func() { _ = secmem.SetPolicy(policy) })
+	for _, tc := range []struct {
+		suite  jcrypto.Suite
+		size   int
+		policy secmem.Policy
+	}{{jcrypto.SuiteC25519, 62, secmem.Protected}, {jcrypto.SuiteGOST, 60, secmem.Protected}, {jcrypto.SuiteC25519, 62, secmem.Baseline}, {jcrypto.SuiteGOST, 60, secmem.Baseline}} {
+		if err := secmem.SetPolicy(tc.policy); err != nil {
+			t.Fatal(err)
+		}
+		p := provider(t, tc.suite)
+		want, err := jcrypto.NewContext(p, "mailbox/queue", f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k := &keptTranscript{CryptoProvider: p}
+		ctx, err := jcrypto.NewContext(k, "mailbox/queue", f)
+		if err != nil || !bytes.Equal(ctx.Sum(), want.Sum()) {
+			t.Fatalf("%v: the sum changed: %v", tc.suite, err)
+		}
+		if len(k.t) != tc.size || !bytes.Equal(k.t, make([]byte, tc.size)) {
+			t.Fatalf("%v: the transcript is %d bytes %x once NewContext returned, want %d zeroes", tc.suite, len(k.t), k.t, tc.size)
+		}
+		k = &keptTranscript{CryptoProvider: p, short: true}
+		if _, err := jcrypto.NewContext(k, "mailbox/queue", f); !errors.Is(err, jcrypto.ErrBadContext) {
+			t.Fatalf("%v: a sum of 31 bytes gave %v", tc.suite, err)
+		}
+		if len(k.t) != tc.size || !bytes.Equal(k.t, make([]byte, tc.size)) {
+			t.Fatalf("%v: after a refused sum the transcript is %x", tc.suite, k.t)
 		}
 	}
 }

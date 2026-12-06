@@ -79,13 +79,19 @@ func (v *pending) release() {
 	}
 }
 
-// nothing is written; the first volume's content may come later, with Write
+// nothing is written; the first volume's content may come later, with Write.
+// The keys and the content are worked under secmem.Secret, and the forced
+// collection after it erases what that left
 func Prepare(p jcrypto.CryptoProvider, volumes ...Contents) (*Draft, error) {
 	var b [1]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return nil, err
 	}
-	return prepare(p, b[0]&1, volumes)
+	var d *Draft
+	var err error
+	secmem.Secret(func() { d, err = prepare(p, b[0]&1, volumes) })
+	secmem.ReturnFreed()
+	return d, err
 }
 
 // volume i goes into area bit xor i, so the place of a volume says nothing
@@ -200,7 +206,9 @@ func (d *Draft) Identity() *Identity { return d.id }
 // the only write of a container: it never replaces an existing file. fill may
 // be nil. A Write that linked no file leaves the draft usable, with the bytes
 // fixed once an attempt reached the drive; one that linked it spends the
-// draft, and a failure after the link is ErrWritten with its cause
+// draft, and a failure after the link is ErrWritten with its cause. The
+// content, the seal and the check run under secmem.Secret, the file I/O
+// outside it
 func (d *Draft) Write(path string, fill Fill) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -210,7 +218,10 @@ func (d *Draft) Write(path string, fill Fill) error {
 	case d.closed:
 		return errClosed
 	}
-	if err := d.fill(fill); err != nil {
+	defer secmem.ReturnFreed()
+	var err error
+	secmem.Secret(func() { err = d.fill(fill) })
+	if err != nil {
 		return err
 	}
 	if d.n == 0 {
@@ -222,7 +233,8 @@ func (d *Draft) Write(path string, fill Fill) error {
 	image := d.image
 	if image == nil {
 		image = bytes.Clone(d.file)
-		if err := sealChecked(d.p, d.key, d.first, d.plain, areaOf(image, d.first)); err != nil {
+		secmem.Secret(func() { err = sealChecked(d.p, d.key, d.first, d.plain, areaOf(image, d.first)) })
+		if err != nil {
 			return err
 		}
 	}
@@ -278,7 +290,8 @@ func (d *Draft) readBack(path string, want []byte) error {
 	if !bytes.Equal(got, want) {
 		return errReadBack
 	}
-	return openedAs(d.p, d.key, d.first, areaOf(got, d.first), d.plain)
+	secmem.Secret(func() { err = openedAs(d.p, d.key, d.first, areaOf(got, d.first), d.plain) })
+	return err
 }
 
 // releases what Take did not move
@@ -311,13 +324,16 @@ type Volume struct {
 	n     int
 }
 
-// reads the file and changes nothing in it
+// reads the file and changes nothing in it; the keys are worked under
+// secmem.Secret, and the forced collection after it erases what that left
 func Open(p jcrypto.CryptoProvider, path string, password *secmem.Buffer) (*Volume, error) {
 	file, err := readFile(path)
 	if err != nil {
 		return nil, err
 	}
-	v, _, err := open(p, file, password)
+	var v *Volume
+	secmem.Secret(func() { v, _, err = open(p, file, password) })
+	secmem.ReturnFreed()
 	return v, err
 }
 

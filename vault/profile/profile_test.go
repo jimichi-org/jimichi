@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/noise"
@@ -328,6 +329,43 @@ func TestIdentity(t *testing.T) {
 		}
 		if pr.Fetch.Bytes() != nil {
 			t.Fatal("F after Close")
+		}
+	})
+}
+
+// every hash of the transcript that holds F, at Fill inside the vault and at
+// Parse, runs under Secret where the build can erase, and the card it gives is
+// the one QueueID gives
+func TestQueueHashedUnderSecret(t *testing.T) {
+	eachSuite(t, func(t *testing.T, p *spy) {
+		contact := peerCard(t, p, testMailbox)
+		p.mu.Lock()
+		p.queueSecret = nil
+		p.mu.Unlock()
+		path := create(t, p, vault.Contents{Password: password(t, "pw"), Fill: New(p, testMailbox, &contact)})
+		pr := parse(t, p, open(t, p, path, "pw"))
+		d, err := vault.Prepare(p, vault.Contents{Password: password(t, "pw")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		if err := d.Write(vaultPath(t), New(p, testMailbox, &contact)); err != nil {
+			t.Fatal(err)
+		}
+		p.mu.Lock()
+		seen := append([]bool(nil), p.queueSecret...)
+		p.mu.Unlock()
+		// Fill at Prepare, Parse, Fill at Draft.Write
+		if len(seen) != 3 {
+			t.Fatalf("%d hashes of a queue, want 3", len(seen))
+		}
+		for i, active := range seen {
+			if active != secmem.SecretAvailable() {
+				t.Fatalf("hash %d of a queue under Secret: %v, want %v", i, active, secmem.SecretAvailable())
+			}
+		}
+		if q, err := mailbox.QueueID(p.CryptoProvider, pr.Fetch.Bytes()); err != nil || q != pr.Card.Queue {
+			t.Fatalf("the card names %x, QueueID %x: %v", pr.Card.Queue, q, err)
 		}
 	})
 }

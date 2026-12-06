@@ -32,10 +32,21 @@ func (p *Provider) PasswordKey(password *secmem.Buffer, ctx jcrypto.Context) (*s
 	if err != nil {
 		return nil, err
 	}
+	salt := info(label, ctx.Sum())
+	// before Secret: what Secret allocates is erased once freed, the key must
+	// outlive it
+	out, err := secmem.New(keySize)
+	if err != nil {
+		return nil, err
+	}
+	// after Secret returns: the forced collection erases what the stretch left
 	defer secmem.ReturnFreed()
-	key := argon2id(pw, info(label, ctx.Sum()), argonTime, argonMemory, argonThreads, keySize)
-	defer secmem.Zero(key[:cap(key)])
-	return secmem.NewFrom(key)
+	secmem.Secret(func() {
+		key := argon2id(pw, salt, argonTime, argonMemory, argonThreads, keySize)
+		copy(out.Bytes(), key)
+		secmem.Zero(key[:cap(key)])
+	})
+	return out, nil
 }
 
 // a variable so an internal test can see what goes into the stretch and what

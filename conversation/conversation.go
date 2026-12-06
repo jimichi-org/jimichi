@@ -55,8 +55,8 @@ var (
 
 // what the conversation needs of a circuit; client.Client has it. The driver
 // zeroes the payload once Send returns, so Send may keep only a copy, and a
-// copy holds F (client.Client queues one at a fixed rate). Replies is closed
-// when the circuit ends
+// copy holds F: client.Client queues one at a fixed rate and, under zeroing,
+// clears it once sealed and at Close. Replies is closed when the circuit ends
 type Circuit interface {
 	Send([]byte) error
 	Replies() <-chan []byte
@@ -252,7 +252,7 @@ func newConversation(cfg Config) (*Conversation, error) {
 	if len(f) != mailbox.CapSize || allZero(f) {
 		return nil, mailbox.ErrCap
 	}
-	queue, err := mailbox.QueueID(cfg.Provider, f)
+	queue, err := mailbox.QueueIDSecret(cfg.Provider, f)
 	if err != nil {
 		return nil, err
 	}
@@ -378,7 +378,8 @@ func (c *Conversation) Send(body []byte) error {
 	return nil
 }
 
-// the messages of the contact, closed when the conversation ends
+// the messages of the contact, closed when the conversation ends; the reader
+// owns each body and clears it once read
 func (c *Conversation) Messages() <-chan []byte { return c.messages }
 
 func (c *Conversation) Done() <-chan struct{} { return c.done }

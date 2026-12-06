@@ -191,7 +191,7 @@ func (f *fakeCircuit) puts() [][]byte {
 }
 
 type testNet struct {
-	t       *testing.T
+	t       testing.TB
 	p       jcrypto.CryptoProvider
 	clock   *testClock
 	tick    int
@@ -203,7 +203,7 @@ type testNet struct {
 	before []func()
 }
 
-func newNet(t *testing.T, p jcrypto.CryptoProvider, change func(*mailbox.Limits)) *testNet {
+func newNet(t testing.TB, p jcrypto.CryptoProvider, change func(*mailbox.Limits)) *testNet {
 	t.Helper()
 	clock := newTestClock()
 	lim := mailbox.DefaultLimits()
@@ -373,7 +373,7 @@ func (n *testNet) until(what string, limit int, cond func() bool) int {
 	return 0
 }
 
-func pair(t *testing.T, a, b *testPeer) {
+func pair(t testing.TB, a, b *testPeer) {
 	t.Helper()
 	if err := a.c.onPair(b.party.id.Card()); err != nil {
 		t.Fatalf("%s pairs: %v", a.name, err)
@@ -398,13 +398,13 @@ func confirmed(ini, resp *testPeer) bool {
 
 // pairs both, runs until the responder is confirmed and returns how long it
 // took
-func (n *testNet) start(t *testing.T, ini, resp *testPeer) int {
+func (n *testNet) start(t testing.TB, ini, resp *testPeer) int {
 	t.Helper()
 	pair(t, ini, resp)
 	return n.until("the session confirmed", 200, func() bool { return confirmed(ini, resp) })
 }
 
-func (pr *testPeer) send(t *testing.T, bodies ...string) {
+func (pr *testPeer) send(t testing.TB, bodies ...string) {
 	t.Helper()
 	for _, b := range bodies {
 		if err := pr.c.Send([]byte(b)); err != nil {

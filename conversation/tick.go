@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"time"
 
+	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/mailbox"
 )
@@ -185,14 +186,20 @@ func (c *Conversation) take(rec []byte, now time.Time) bool {
 	c.lastOpened = now
 	c.mu.Unlock()
 	if ev.Kind == e2e.EventMessage {
-		select {
-		case c.messages <- ev.Body:
-		default:
-			c.n.inboxDropped.Add(1)
-		}
+		c.deliver(ev.Body)
 	}
 	c.syncEpoch(now)
 	return true
+}
+
+// a body the full inbox cannot take is cleared, since no reader will
+func (c *Conversation) deliver(body []byte) {
+	select {
+	case c.messages <- body:
+	default:
+		secmem.Zero(body)
+		c.n.inboxDropped.Add(1)
+	}
 }
 
 // a put of a past epoch, or a copy of a sticky record already taken off,
