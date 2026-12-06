@@ -326,7 +326,14 @@ func (s *Session) newHandshake() (*noise.HandshakeState, error) {
 	})
 }
 
-func (s *Session) startHandshake() error {
+// the identity key, the handshake ck and their library copies live in the
+// write, so it runs under Secret on every path: NewSession, Tick and restart
+func (s *Session) startHandshake() (err error) {
+	secmem.Secret(func() { err = s.writeKK1() })
+	return err
+}
+
+func (s *Session) writeKK1() error {
 	hs, err := s.newHandshake()
 	if err != nil {
 		return err

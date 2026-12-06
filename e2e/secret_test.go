@@ -91,3 +91,36 @@ func TestRecordUnderSecret(t *testing.T) {
 		}
 	})
 }
+
+// kk1 mixes es and ss into ck, so the initiator's write costs DeriveKey calls,
+// each under Secret where the build can erase: at NewSession and when Tick
+// starts over
+func TestHandshakeUnderSecret(t *testing.T) {
+	want := secmem.CurrentPolicy().Secret && secmem.SecretAvailable()
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		w := &secretWatch{CryptoProvider: p}
+		idI, idR := identities(t, w, w)
+		w.take()
+
+		ini := newSession(t, w, idI, idR.Card(), Options{})
+		if ini.Role() != RoleInitiator {
+			t.Fatal("the first identity is not the initiator")
+		}
+		derive, _ := w.take()
+		if len(derive) == 0 || !allEqual(derive, want) {
+			t.Fatalf("NewSession: DeriveKey %v, want some, all under Secret %v", derive, want)
+		}
+
+		ini.mu.Lock()
+		ini.drop()
+		ini.mu.Unlock()
+		ini.Tick()
+		derive, _ = w.take()
+		if len(derive) == 0 || !allEqual(derive, want) {
+			t.Fatalf("Tick: DeriveKey %v, want some, all under Secret %v", derive, want)
+		}
+		if _, ok := ini.Handshake(); !ok {
+			t.Fatal("no handshake record after Tick")
+		}
+	})
+}
