@@ -3,11 +3,17 @@
 package c25519
 
 import (
+	"crypto/cipher"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
+	"errors"
 	"fmt"
 	"io"
+	"reflect"
+	"runtime"
+	"sync"
 
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/curve25519"
@@ -224,7 +230,47 @@ func (p *Provider) NewAEAD(key *secmem.Buffer) (jcrypto.AEAD, error) {
 	if err != nil {
 		return nil, fmt.Errorf("c25519: new aead: %w", err)
 	}
-	return &aead{inner: inner}, nil
+	copyOf, ok := keyCopy(inner, key.Bytes())
+	if !ok {
+		return nil, errLayout
+	}
+	return &aead{inner: inner, key: copyOf}, nil
+}
+
+var errLayout = errors.New("c25519: x/crypto aead layout changed")
+
+// a variable so an internal test can see a changed layout refused
+var aeadLayout = sync.OnceValue(func() bool {
+	probe, err := chacha20poly1305.NewX(make([]byte, keySize))
+	if err != nil {
+		return false
+	}
+	return layoutOf(reflect.TypeOf(probe))
+})
+
+func layoutOf(t reflect.Type) bool {
+	if t.Kind() != reflect.Pointer {
+		return false
+	}
+	s := t.Elem()
+	if s.Kind() != reflect.Struct || s.Name() != "xchacha20poly1305" || s.PkgPath() != "golang.org/x/crypto/chacha20poly1305" || s.NumField() != 1 {
+		return false
+	}
+	f := s.Field(0)
+	return f.Offset == 0 && f.Type.Kind() == reflect.Array && f.Type.Len() == keySize && f.Type.Elem().Kind() == reflect.Uint8
+}
+
+// x/crypto keeps the key in an unexported struct of one [32]byte field; another
+// shape refuses the cipher rather than leave the key unwiped
+func keyCopy(a cipher.AEAD, key []byte) (*[keySize]byte, bool) {
+	if !aeadLayout() || !layoutOf(reflect.TypeOf(a)) {
+		return nil, false
+	}
+	k := (*[keySize]byte)(reflect.ValueOf(a).UnsafePointer())
+	if subtle.ConstantTimeCompare(k[:], key) != 1 {
+		return nil, false
+	}
+	return k, true
 }
 
 func (p *Provider) GenerateSigning() (*secmem.Buffer, []byte, error) {
@@ -265,12 +311,8 @@ func (p *Provider) Hash(data ...[]byte) []byte {
 }
 
 type aead struct {
-	inner interface {
-		NonceSize() int
-		Overhead() int
-		Seal(dst, nonce, plaintext, ad []byte) []byte
-		Open(dst, nonce, ciphertext, ad []byte) ([]byte, error)
-	}
+	inner cipher.AEAD
+	key   *[keySize]byte
 }
 
 func (a *aead) NonceSize() int { return a.inner.NonceSize() }
@@ -288,6 +330,12 @@ func (a *aead) Open(dst, nonce, ciphertext, ad []byte) ([]byte, error) {
 	return out, nil
 }
 
-// chacha20poly1305 keeps its expanded key on the Go heap and offers no wipe, so
-// this only drops our reference; recorded in docs/LIMITATIONS.md
-func (a *aead) Destroy() { a.inner = nil }
+// the policy at the time of Destroy decides, as in the GOST suite; the copy
+// lives on the Go heap until then, recorded in docs/LIMITATIONS.md
+func (a *aead) Destroy() {
+	if a.key != nil && secmem.CurrentPolicy().Zero {
+		clear(a.key[:])
+		runtime.KeepAlive(a.key)
+	}
+	a.inner, a.key = nil, nil
+}

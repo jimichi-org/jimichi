@@ -37,6 +37,7 @@ func Run(t *testing.T, newProvider func() jcrypto.CryptoProvider) {
 	t.Run("AEADRoundTrip", func(t *testing.T) { testAEADRoundTrip(t, newProvider()) })
 	t.Run("AEADDetectsTampering", func(t *testing.T) { testAEADTamper(t, newProvider()) })
 	t.Run("AEADIsSafeForConcurrentUse", func(t *testing.T) { testAEADConcurrent(t, newProvider()) })
+	t.Run("AEADDestroy", func(t *testing.T) { testAEADDestroy(t, newProvider()) })
 	t.Run("Signatures", func(t *testing.T) { testSignatures(t, newProvider()) })
 	t.Run("HashIsStable", func(t *testing.T) { testHash(t, newProvider()) })
 }
@@ -324,5 +325,43 @@ func testAEADConcurrent(t *testing.T, p jcrypto.CryptoProvider) {
 	close(errs)
 	for e := range errs {
 		t.Fatal(e)
+	}
+}
+
+// Destroy clears the copies the AEAD holds and never the caller's key: a
+// second Destroy is safe, and a new AEAD from the same buffer seals as the
+// first did, under each zeroing, since the policy is read when Destroy runs
+func testAEADDestroy(t *testing.T, p jcrypto.CryptoProvider) {
+	policy := secmem.CurrentPolicy()
+	defer func() { _ = secmem.SetPolicy(policy) }()
+	for _, zero := range []bool{true, false} {
+		pol := policy
+		pol.Zero = zero
+		if err := secmem.SetPolicy(pol); err != nil {
+			t.Fatal(err)
+		}
+		key := mustKey(t, p)
+		want := bytes.Clone(key.Bytes())
+		a, err := p.NewAEAD(key)
+		if err != nil {
+			t.Fatalf("NewAEAD: %v", err)
+		}
+		nonce := wireNonce(t, a.NonceSize())
+		plaintext := []byte("cell payload of fixed size")
+		sealed := a.Seal(nil, nonce, plaintext, nil)
+		a.Destroy()
+		a.Destroy()
+		if !bytes.Equal(key.Bytes(), want) {
+			t.Fatalf("under %v Destroy changed the caller's key", pol)
+		}
+		b, err := p.NewAEAD(key)
+		if err != nil {
+			t.Fatalf("NewAEAD after Destroy: %v", err)
+		}
+		if got := b.Seal(nil, nonce, plaintext, nil); !bytes.Equal(got, sealed) {
+			t.Fatalf("under %v a new AEAD from the same key seals otherwise", pol)
+		}
+		b.Destroy()
+		key.Release()
 	}
 }

@@ -67,7 +67,7 @@ type CryptoProvider interface {
 	// ctx, whose parts the provider cannot see: the caller puts a fresh random
 	// part of at least 16 bytes per container into it, one for all its volumes
 	// since one stretch tries them all. Password strength and the rate of
-	// attempts are the caller's too
+	// attempts are the caller's too. The stretch runs inside secmem.Secret
 	PasswordKey(password *secmem.Buffer, ctx Context) (*secmem.Buffer, error)
 
 	NewAEAD(key *secmem.Buffer) (AEAD, error)
@@ -110,5 +110,7 @@ type AEAD interface {
 	Overhead() int
 	Seal(dst, nonce, plaintext, ad []byte) []byte
 	Open(dst, nonce, ciphertext, ad []byte) ([]byte, error)
+	// clears the copies of the key the AEAD holds unless the policy at the
+	// time of Destroy has zeroing off; never the caller's buffer
 	Destroy()
 }

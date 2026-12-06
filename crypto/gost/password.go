@@ -32,23 +32,38 @@ func (p *Provider) PasswordKey(password *secmem.Buffer, ctx jcrypto.Context) (*s
 	if err != nil {
 		return nil, err
 	}
-	defer secmem.ReturnFreed()
 	salt := append(append(label, 0x00), ctx.Sum()...)
-	key, err := pbkdf2Streebog(pw, salt, passwordIterations, keySize)
+	// before Secret: what Secret allocates is erased once freed, the key must
+	// outlive it
+	out, err := secmem.New(keySize)
 	if err != nil {
+		return nil, err
+	}
+	// after Secret returns: the forced collection erases what the stretch left
+	defer secmem.ReturnFreed()
+	secmem.Secret(func() {
+		key, e := pbkdf2Streebog(pw, salt, passwordIterations, keySize)
+		if e != nil {
+			err = e
+			return
+		}
+		copy(out.Bytes(), key)
+		// the library returns the start of the whole block T_1, whose tail
+		// checks a password guess as well as the key does
+		secmem.Zero(key[:cap(key)])
+	})
+	if err != nil {
+		out.Release()
 		return nil, fmt.Errorf("gost: pbkdf2: %w", err)
 	}
-	// the library returns the start of the whole block T_1, whose tail checks
-	// a password guess as well as the key does
-	defer secmem.Zero(key[:cap(key)])
-	return secmem.NewFrom(key)
+	return out, nil
 }
 
 // a variable so an internal test can see what goes into the stretch and what
-// is left of its output. crypto/pbkdf2 takes the password as a string and uses
-// it only during the call, so the string views the caller's bytes rather than
-// being an immutable copy on the heap; under GODEBUG=fips140=only it refuses
-// Streebog
+// is left of its output. The string views the caller's bytes, yet crypto/pbkdf2
+// copies it into a []byte for the HMAC key and every HMAC state holds it XOR
+// ipad: those copies are made under Secret. Under GODEBUG=fips140=only it
+// refuses Streebog
 var pbkdf2Streebog = func(password, salt []byte, iter, size int) ([]byte, error) {
 	view := unsafe.String(unsafe.SliceData(password), len(password))
 	return pbkdf2.Key(gost34112012512.New, view, salt, iter, size)

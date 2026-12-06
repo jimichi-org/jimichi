@@ -210,3 +210,33 @@ func sink(stack []ast.Node) string {
 	}
 	return ""
 }
+
+// of the calls named inner in body, how many lie in a function literal passed
+// to a call named outer, and how many there are
+func Within(body ast.Node, outer, inner string) (in, all int) {
+	all = len(Calls(body, inner))
+	for _, call := range Calls(body, outer) {
+		for _, arg := range call.Args {
+			if lit, ok := arg.(*ast.FuncLit); ok {
+				in += len(Calls(lit.Body, inner))
+			}
+		}
+	}
+	return in, all
+}
+
+// whether every call named first in body comes before every call named then
+func Before(body ast.Node, first, then string) bool {
+	a, b := Calls(body, first), Calls(body, then)
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	for _, x := range a {
+		for _, y := range b {
+			if x.Pos() >= y.Pos() {
+				return false
+			}
+		}
+	}
+	return true
+}
