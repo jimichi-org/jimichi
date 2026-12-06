@@ -624,10 +624,13 @@ Tick:
 
 | Condition | Put |
 |---|---|
+| a drain slot (below) | none; a number is spent if this tick would have sealed a new record |
 | W requests with a put are already in flight | none |
 | there is a sticky record of the current epoch | a copy of it, the same bytes |
 | the session offers a handshake record (kk1 at the initiator, kk2 at the responder) | that record, which becomes sticky |
 | the initiator has not yet sealed its first record after kk2 | a new record, which becomes sticky (the confirming record) |
+| without CoverPuts: an unconfirmed responder with an ask raised | a new dummy record with the ask, which becomes sticky |
+| without CoverPuts: an ask opened at the initiator and the limiter lets it through | a new record (the answer), which becomes sticky |
 | stall mode | a new record, which becomes sticky (the probe) |
 | otherwise | a new record |
 
@@ -636,6 +639,26 @@ Tick:
   initiator has not yet sealed its first record after kk2, or when 30 s have passed since the
   last sealed record (keepalive). Otherwise there is no put. A stale session and a session whose
   handshake has not finished give no new record.
+
+Drain (DrainEvery, -drain-every at the client; 0 by default, off):
+
+- Only with CoverPuts and once the contact is pinned. A request whose tag is D - 1 modulo D
+  (D = 4, 8 or 16) is a drain slot: it carries no put in any state of the session, the handshake
+  included. A slot does not count as a full window.
+- A slot takes the same branch of the choice as an ordinary tick: if the tick would have sealed a
+  new record (fewer than W requests with a put in flight, no sticky record, no handshake record
+  offered, a session that can seal), the slot spends a number with the same work of sealing
+  (CRYPTO, "Hash ratchet"). On a tick with a copy, a handshake record, a full window or no session
+  the slot seals nothing. So there are no spent numbers in stall mode or with a full window.
+- The confirming record, an ask and an answer are not settled on a slot and go on the next tick
+  outside the slot.
+- Only the peer puts into a queue, so a backlog left in a queue by skipped fetches is drained only
+  by the peer's slots: one record per slot, within D x B ticks for a backlog of B (B at most the
+  queue depth, 16): at D = 4 and a rate of 200 ms within 64 ticks, 12.8 s.
+- The price: a share of puts of (D - 1)/D, a message limit at a rate of 200 ms of 3.75 per second
+  at D = 4, 4.375 at 8, 4.6875 at 16; on average a message waits 1/D of a tick longer. D = 2 is
+  forbidden (parameter rule).
+- Without CoverPuts there are no slots: the queue drains between messages.
 
 Window and sticky record:
 
@@ -691,8 +714,8 @@ Staleness and a new handshake:
 - A session goes stale after 90 s of answered fetches without a record of the peer that opened;
   the session gets it as 90 s / rate fetches, 450 at a rate of 200 ms (CRYPTO, subsection "KK
   handshake").
-- An honest conversation does not go stale: with CoverPuts each side puts a record on every tick,
-  without them a keepalive every 30 s.
+- An honest conversation does not go stale: with CoverPuts each side puts a record on every tick
+  outside the drain slots, without them a keepalive every 30 s.
 - A gap of more than 64 records in one direction (a batch lost at the mailbox) is cleared by a new
   handshake within 2 x 90 s plus 60 s of waiting for kk2.
 
@@ -707,8 +730,17 @@ Rebuild:
   Unless another stored copy reaches the receiver (with a round trip shorter than the rate the
   mailbox stores one), a real message is lost, a lost kk1 or kk2 costs the 60 s wait for kk2 and a
   new handshake, and without the confirming record the responder seals real messages only after
-  the initiator's next record opens: with CoverPuts on the next tick, without them with the next
-  message of the initiator or its keepalive 30 s after the confirming record.
+  the initiator's next record opens: with CoverPuts on the next tick, without them after an ask.
+- An ask (without CoverPuts only): an unconfirmed responder puts a new dummy record after a lost
+  fetch (the end of a circuit with unanswered requests, or a reply that does not parse); every
+  dummy before the confirmation carries the ask bit (CRYPTO). It is sticky and put as copies until
+  01. If 10 s (the reply timeout) after that 01 the responder is still unconfirmed, it asks again.
+  The outbox takes no part in the decision.
+- An answer (without CoverPuts only): an initiator at which an ask opened puts a new record, real
+  if a message waits, a dummy otherwise; it is sticky. At most once in 10 s.
+- At most 2 asks and 2 answers per epoch; after that the keepalive in 30 s remains. A change of
+  epoch and the confirmation reset the count. With CoverPuts the driver neither raises an ask nor
+  answers one: the initiator puts a new record on every tick anyway.
 - The caller's Dial builds the new circuit. For the -peer client it is the same entry, a fresh
   mirror from it, first the same chain, and new middle hops to the same mailbox only when that
   chain cannot be dialled, at most 2 times per process (section "Choice of the chain"). The
@@ -735,6 +767,11 @@ Parameter rule:
   it is matched.
 - The mailbox queue depth of 16 and the ratchet window of 64 are no smaller than the honest gap of
   W + 16 = 32: refused records in flight plus records expired by the TTL.
+- With the drain the spent numbers add to the gap. Between two opened records k spent numbers
+  take (k - 1)(D - 1) lost puts, so with the honest 32 k is at most 32/(D - 1) + 1 (the whole
+  part) and the gap at most 43 at D = 4, 37 at 8, 35 at 16, below the window of 64. D = 2 would
+  give 65 and is therefore forbidden. The spacing holds across a rebuild as well: the tag of a new
+  circuit starts at zero, the first slot at tag D - 1.
 - Without node clocks the round trip is under a millisecond and the window never fills.
 - The rule has no term for the node delay (-delay): the window is not recomputed for it.
 
@@ -743,6 +780,8 @@ Parameter rule:
 | request period rate | set by the caller |
 | window W | 16 |
 | keepalive without CoverPuts | 30 s |
+| drain slot D | 0 (off); 4, 8 or 16 |
+| asks and answers per epoch | 2 and 2, at most once in 10 s |
 | staleness | 90 s |
 | reply timeout | 10 s |
 | rebuild | 1 s pause, doubling up to 60 s, at most 10 min |
@@ -751,8 +790,12 @@ Parameter rule:
 
 What the mailbox sees: put timing/outcomes, public record kinds/numbers and identical copies.
 CoverPuts aims to keep a put on every tick of an established fresh session while fewer than W
-requests with a put are in flight. Without CoverPuts, puts can still carry real records, keepalive
-dummy records or repeated records. These observations alone neither label real/dummy records
+requests with a put are in flight. With the drain every D-th request of a circuit carries no put,
+a function of the public tag; the record number in the header jumps by 1 after a slot that spent
+a number, the same with messages and without them; a client with D > 0 is told apart by its
+requests without a put. Without CoverPuts, puts can still carry real records, keepalive dummy
+records or repeated records, and also the responder's ask after a lost fetch and the initiator's
+answer to it, at most 2 of each per epoch. These observations alone neither label real/dummy records
 nor reveal exact source-message times/counts. Sticky copies have identical bytes: the mailbox
 sees a repeat, but several requests carrying copies do not imply several source messages.
 Before pinning the requests only fetch, so the first put shows when
@@ -770,6 +813,7 @@ circuits. One contact, one circuit and one queue per process.
 | -mailbox | none | the mailbox address, one of -nodes; the exit of every circuit |
 | -admin | 127.0.0.1:9201 | the admin port, a loopback IP literal and a port only |
 | -cover-puts | on | a put in every request, a dummy record when no message waits |
+| -drain-every | 0 | with -cover-puts every N-th request of a circuit carries no put, so a backlog in the contact's queue drains; 0 turns it off, else 4, 8 or 16 |
 | -respond | off | answer every message of the contact with its number and text |
 | -handshake-timeout | 60 s | how long the initiator waits for kk2 once the mailbox has stored kk1 |
 | -rate | 200 ms | the request period |
@@ -781,8 +825,8 @@ Refused with code 2 before any network request and before the identity is made: 
 mailbox not among -nodes; -hops below 2; -mode other than fixed; -cover above 0; -rate below
 39.22 ms (at most 255 requests, one fewer than the reply buffer of 256, may be in flight during the
 10 s wait for a reply); -jitter not below -rate; -admin not a loopback IP literal; -message longer
-than 363 bytes; with -fixed-chain a node at place -hops that is not the mailbox; any other error of
-the flags, the node list and the anchor.
+than 363 bytes; -drain-every other than 0, 4, 8 or 16; with -fixed-chain a node at place -hops that
+is not the mailbox; any other error of the flags, the node list and the anchor.
 
 Start order:
 
@@ -1069,7 +1113,7 @@ GET /status, JSON:
 |---|---|---|
 | state | string | `unpaired`, `handshaking`, `established`, `confirmed`, `stale`; `unpaired` before the pin |
 | container | string | `draft`, `written`, `unsettled` |
-| the counters of the minute line | integer | under its names: requests, puts, ..., unanswered |
+| the counters of the minute line | integer | under its names: requests, puts, ..., unanswered, drain_slots, asks, answers, asks_received, spent |
 | round_trips | integer | the number of round trips |
 | last_round_trip_at | string | RFC 3339 UTC to the second; absent before the first round trip |
 | last_round_trip_ms | integer | the length of the last round trip, ms; absent before the first round trip |
