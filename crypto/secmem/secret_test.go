@@ -1,0 +1,112 @@
+package secmem_test
+
+import (
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jimichi-org/jimichi/crypto/secmem"
+)
+
+// a test of activation, not of erasure: secret_linux_test.go shows the bytes
+// go; the pair (build can erase, policy asks) gives true only when both hold
+func TestSecretActivates(t *testing.T) {
+	before := secmem.CurrentPolicy()
+	t.Cleanup(func() { _ = secmem.SetPolicy(before) })
+	built := secmem.SecretAvailable()
+	onPlatform := runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+	if built && !onPlatform {
+		t.Fatal("SecretAvailable off linux/amd64 and linux/arm64")
+	}
+	for _, p := range []secmem.Policy{secmem.Protected, {OffHeap: true, Lock: true, DontDump: true, Zero: true}, {Secret: true}, secmem.Baseline} {
+		if err := secmem.SetPolicy(p); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		var inside bool
+		secmem.Secret(func() {
+			calls++
+			inside = secmem.SecretActive()
+		})
+		if calls != 1 {
+			t.Fatalf("under %v f ran %d times", p, calls)
+		}
+		if want := built && p.Secret; inside != want {
+			t.Fatalf("under %v SecretActive inside = %v, want %v", p, inside, want)
+		}
+		if secmem.SecretActive() {
+			t.Fatalf("under %v SecretActive after Secret returned", p)
+		}
+		if secmem.Effective(p).Secret != (built && p.Secret) {
+			t.Fatalf("Effective(%v).Secret = %v", p, secmem.Effective(p).Secret)
+		}
+
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("under %v the panic of f was lost", p)
+				}
+				if secmem.SecretActive() {
+					t.Fatalf("under %v a panic left the goroutine under Secret", p)
+				}
+			}()
+			secmem.Secret(func() { panic("f") })
+		}()
+	}
+}
+
+// runtime/secret is experimental: one package wraps it, so a change of the
+// experiment touches one place
+func TestOnlySecmemImportsRuntimeSecret(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		t.Fatalf("no module root at %s", root)
+	}
+	own := filepath.Join(root, "crypto", "secmem")
+	fset := token.NewFileSet()
+	found := 0
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if name := d.Name(); path != root && (strings.HasPrefix(name, ".") || name == "testdata" || name == "artifacts") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, imp := range f.Imports {
+			name, _ := strconv.Unquote(imp.Path.Value)
+			if name != "runtime/secret" {
+				continue
+			}
+			if filepath.Dir(path) != own {
+				t.Errorf("%s imports runtime/secret", path)
+			}
+			found++
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found == 0 {
+		t.Fatal("crypto/secmem does not import runtime/secret")
+	}
+}

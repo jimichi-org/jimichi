@@ -18,10 +18,12 @@ type Policy struct {
 	// Zero clears key material on release and the heap copies handed to NewFrom
 	// and Zero
 	Zero bool
+	// Secret runs the work handed to Secret under runtime/secret
+	Secret bool
 }
 
 var (
-	Protected = Policy{OffHeap: true, Lock: true, DontDump: true, Zero: true}
+	Protected = Policy{OffHeap: true, Lock: true, DontDump: true, Zero: true, Secret: true}
 	Baseline  = Policy{}
 )
 
@@ -31,7 +33,9 @@ var (
 )
 
 // SetPolicy applies to buffers allocated after the call, so a process sets it
-// once, before it creates any key
+// once, before it creates any key. It takes Secret where the build cannot
+// erase too: Effective says what applies, and a binary that runs work under
+// Secret refuses to start on such a build
 func SetPolicy(p Policy) error {
 	if (p.Lock || p.DontDump) && !p.OffHeap {
 		return fmt.Errorf("secmem: lock and dontdump work on pages of their own and need offheap")
@@ -48,8 +52,8 @@ func CurrentPolicy() Policy {
 	return current
 }
 
-// ParsePolicy reads "all", "none" or a comma list of offheap, lock, dontdump
-// and zero naming the measures that stay on
+// ParsePolicy reads "all", "none" or a comma list of offheap, lock, dontdump,
+// zero and secret naming the measures that stay on
 func ParsePolicy(s string) (Policy, error) {
 	switch strings.TrimSpace(s) {
 	case "all":
@@ -68,6 +72,8 @@ func ParsePolicy(s string) (Policy, error) {
 			p.DontDump = true
 		case "zero":
 			p.Zero = true
+		case "secret":
+			p.Secret = true
 		default:
 			return Policy{}, fmt.Errorf("secmem: unknown measure %q", f)
 		}
@@ -89,7 +95,7 @@ func (p Policy) String() string {
 	for _, m := range []struct {
 		name string
 		set  bool
-	}{{"offheap", p.OffHeap}, {"lock", p.Lock}, {"dontdump", p.DontDump}, {"zero", p.Zero}} {
+	}{{"offheap", p.OffHeap}, {"lock", p.Lock}, {"dontdump", p.DontDump}, {"zero", p.Zero}, {"secret", p.Secret}} {
 		if m.set {
 			on = append(on, m.name)
 		}

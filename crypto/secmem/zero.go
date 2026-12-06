@@ -27,7 +27,8 @@ func Zero(b []byte) {
 // the heap, such as the Argon2id matrix: under zeroing the collector hands the
 // freed pages back to the kernel at once, so a later dump of the process does
 // not hold them. A heuristic, not a wipe: memory still referenced and pages
-// already written to swap stay as they are
+// already written to swap stay as they are. Under Secret the same forced
+// collection erases the objects Secret allocated and nothing references
 func ReturnFreed() {
 	if CurrentPolicy().Zero {
 		debug.FreeOSMemory()
