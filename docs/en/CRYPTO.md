@@ -977,11 +977,35 @@ multiplication. The cost is the same as for a check by the tag of a region: one 
 
 | Flag | What it turns on |
 |---|---|
-| -keymem all | every measure, the default |
+| -keymem all | every measure, the default; secret only in a build that has it, otherwise the client and jimichi vault refuse to start |
 | -keymem none | baseline build: keys on the Go heap, no locking, no dump exclusion, no zeroing |
 | -keymem offheap,lock,dontdump | everything but zeroing: zeroing's effect on a process dump shows only with keys on the heap (none against zero), since off-heap pages are gone from the process after munmap |
-| -keymem offheap,lock,dontdump,zero | any subset; lock and dontdump need offheap |
+| -keymem offheap,lock,dontdump,zero | any subset; lock and dontdump need offheap; this is all of a build without secret |
+| -keymem offheap,lock,dontdump,secret | everything but zeroing, with secret: the contribution of zeroing and the forced collection under secret |
 | -harden | prctl(PR_SET_DUMPABLE, 0) and RLIMIT_CORE=0 for the process |
+
+The measure secret (secmem.Secret over runtime/secret):
+
+- The runtime runs the work handed to secmem.Secret in runtime/secret mode: registers and stack
+  are erased on return, an old stack after growth too, goroutines started inside are erased when
+  they exit, and the heap is erased when the collector frees it. Globals, a panic value and secmem
+  memory (mmap) are not tracked by the mode.
+- The package exists only in a build with GOEXPERIMENT=runtimesecret and erases only on
+  linux/amd64 and linux/arm64; elsewhere Secret just calls the function. secmem.Effective(p) drops
+  secret where the build does not erase; lab labels record the policy in force.
+- Under Secret run: the stretch of PasswordKey in both suites (the output buffer is made before
+  Secret), vault.Open and vault.Prepare whole, the cryptographic part of Draft.Write (the fill, the
+  seal of the image, the read-back check), Seal, SealDummy and Receive of the end-to-end layer, and
+  the client's QueueID (mailbox.QueueIDSecret). vault.Open, Prepare and Write end with ReturnFreed:
+  with zeroing on, the forced collection erases what Secret allocated and nothing holds. The
+  end-to-end layer and QueueID have no forced collection; their heap is erased at the next natural
+  one.
+- The cell path of a node has no Secret, and the relay image is built without the experiment: a
+  relay takes the flag and its start line says `secret=n/a`; so does jimichi enroll, which has no
+  stretch. The client and the jimichi vault subcommands refuse to start with secret in a build
+  without the experiment and name the fallback list `-keymem offheap,lock,dontdump,zero`.
+- all includes secret. The label `all` in reports from before this measure means the four earlier
+  measures and stays with the revision of its series.
 
 ## Libraries
 
@@ -1019,6 +1043,13 @@ multiplication. The cost is the same as for a check by the tag of a region: one 
   RFC 8032 on filippo.io/edwards25519, directly over the secmem buffer. Since Go 1.25 crypto/ed25519
   caches the expanded key under a weak pointer to the key: on mmap memory the runtime aborts, and on
   the heap the expanded key lives until garbage collection.
+- XChaCha20-Poly1305 in x/crypto keeps a copy of the key in an unexported struct of one [32]byte
+  field. NewAEAD checks the shape of that struct under any policy (type, package, one [32]uint8
+  field at offset 0) and compares the copy with the key in constant time; with another shape
+  NewAEAD refuses (`c25519: x/crypto aead layout changed`) rather than leave the key unwiped.
+  Destroy clears the copy unless zeroing is off at the time of Destroy. reflect and unsafe only in
+  crypto/c25519; a test checks the shape, the clearing when the policy changes between NewAEAD and
+  Destroy, and the refusal of a substituted shape.
 - GenerateSigning in c25519 reads the seed from crypto/rand straight into the secmem buffer and
   derives the public key from it by RFC 8032 (section 5.1.5) on filippo.io/edwards25519, wiping
   its own scalars and digests. crypto/ed25519.GenerateKey would leave the seed and the expanded key
@@ -1027,15 +1058,18 @@ multiplication. The cost is the same as for a check by the tag of a region: one 
   signatures against ed25519.NewKeyFromSeed.
 - PasswordKey in c25519: golang.org/x/crypto/argon2 (IDKey). The 64 MiB matrix lies on the Go
   heap and the four lanes run in goroutines of their own, so the processor time is about four
-  times the wall time. An internal test checks the function against the vectors of the PHC
+  times the wall time. The stretch runs under secmem.Secret, and the lane goroutines inherit the
+  mode. An internal test checks the function against the vectors of the PHC
   reference implementation and the cost constants against RFC 9106 (section 4).
 - PasswordKey in GOST: crypto/pbkdf2 of the standard library with gogost's Streebog-512.
   golang.org/x/crypto/pbkdf2 is a frozen wrapper over the same function that panics on an error.
   With GODEBUG=fips140=only crypto/pbkdf2 refuses a hash outside SHA-2 and SHA-3, and PasswordKey
   of the GOST suite returns an error. An internal test checks the function against the examples
   of R 50.1.111-2016 (c = 1, 2 and 4096, password and salt with zero bytes, dkLen 100). The
-  password goes in as a string that views the bytes of the secmem buffer (unsafe.String) rather
-  than as a copy: crypto/pbkdf2 uses it only during the call, to key HMAC. The library returns the
+  password goes in as a string that views the bytes of the secmem buffer (unsafe.String), but
+  crypto/pbkdf2 copies it into a []byte for the HMAC key, and every HMAC-Streebog state after the
+  key block, marshalled ones included (MarshalBinary copies chk), holds the password XOR ipad,
+  that is the password itself. These copies are made under secmem.Secret. The library returns the
   start of the whole 64-byte block T_1, and the provider clears the whole block.
 - DerivePair in GOST keeps one gogost KDF state (gost34112012256.NewKDF) per call rather than per
   candidate; the public key is computed as for an ephemeral pair. Internal tests check the
@@ -1051,7 +1085,10 @@ multiplication. The cost is the same as for a check by the tag of a region: one 
   buffer. They also check that the stretch of both suites gets the password bytes themselves, not
   a copy (on GOST as an unsafe.String view), and that a GOST candidate is copied only into the
   private key buffer. providertest checks that under zeroing PasswordKey forces one collection
-  and without it none.
+  and without it none, with secret on and off, and that the key is the same under all four pairs.
+  Internal tests check that the stretch runs under Secret exactly when the policy asks for it and
+  the build has it, and source checks that the call of the stretch lies inside secmem.Secret with
+  the output buffer made before it.
 
 ## Known gaps
 
@@ -1061,18 +1098,19 @@ the copies live long:
 
 | Where | What | How long |
 |---|---|---|
-| x/crypto chacha20poly1305 | the AEAD working key, copied into the cipher struct; in noise the handshake message key, in the end-to-end layer the key mk_n of every record | for a circuit or link its whole life, never wiped; in noise and for an end-to-end record the struct serves one Seal or Open, and the copy stays until the heap memory is reused; building the AEAD state per call from the secmem key is planned ([#39](https://github.com/jimichi-org/jimichi/issues/39)) |
+| x/crypto chacha20poly1305 | the AEAD working key, copied into the cipher struct; in noise the handshake message key, in the end-to-end layer the key mk_n of every record | for a circuit or link its whole life; Destroy clears the copy unless zeroing is off at the time of Destroy (section "Libraries"); in noise, for an end-to-end record and for a container region the struct serves one Seal or Open and is cleared in Destroy; building the AEAD state per call from the secmem key is planned ([#39](https://github.com/jimichi-org/jimichi/issues/39)) |
 | crypto/ecdh | the X25519 scalar, the node's link and onion keys, the client identity key and the DerivePair private key while its public key is computed included, and the shared secret, the static-static one (ss) included, which is the same for every handshake of a pair of static keys before the KDF | until the freed heap memory is reused, which can be after the key itself was released |
-| x/crypto hkdf, crypto/hmac | the HMAC pads (key XOR a constant) holding the PRK, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the ratchet chain keys; the SHA-256 state holding the X25519 shared secret and the second secret of MixKey; the last derived block, mk_n included, and in DerivePair the unclamped private key, equivalent to it | until the heap memory is reused; the provider zeroes its own copy of the PRK unless zeroing is off (-keymem none or a list without zero) |
+| x/crypto hkdf, crypto/hmac | the HMAC pads (key XOR a constant) holding the PRK, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the ratchet chain keys; the SHA-256 state holding the X25519 shared secret and the second secret of MixKey; the last derived block, mk_n included, and in DerivePair the unclamped private key, equivalent to it | until the heap memory is reused; the provider zeroes its own copy of the PRK unless zeroing is off (-keymem none or a list without zero); in the end-to-end layer and the container the calls run under secmem.Secret, and the heap is erased when freed: in the container by a forced collection before Open, Prepare and Write return, in the end-to-end layer at the next natural collection |
 | Ed25519 generation and signing | the SHA-512 state with the seed or the nonce prefix, a copy of the scalar in edwards25519 | until the heap memory is reused; generation and signing always wipe their own scalars and digests, -keymem none included |
 | Kuznyechik (crypto/gost/internal/kuznyechik) | the round keys in the cipher struct on the Go heap, the first two being the key itself | the whole life of the circuit or link; Destroy wipes them unless zeroing is off (-keymem none or a list without zero) |
-| gogost, KDF | the HMAC-Streebog pads holding the VKO secret, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the ratchet chain keys, and the DerivePair secret, one state per call; the Streebog message buffer holding the second secret of MixKey; the last block Streebog computed, kept in the working buffer of the hash and in a temporary block after Sum, half of which is the output: a copy of the KEK, of every Agree, MixKey and DeriveKey output and of every DerivePair candidate, the last of which is the private key taken | until the heap memory is reused; the provider assembles the MixKey seed in a secmem buffer and, unless zeroing is off (-keymem none or a list without zero), zeroes the slices the library returns, not the buffers inside it |
+| gogost, KDF | the HMAC-Streebog pads holding the VKO secret, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the ratchet chain keys, and the DerivePair secret, one state per call; the Streebog message buffer holding the second secret of MixKey; the last block Streebog computed, kept in the working buffer of the hash and in a temporary block after Sum, half of which is the output: a copy of the KEK, of every Agree, MixKey and DeriveKey output and of every DerivePair candidate, the last of which is the private key taken | until the heap memory is reused; the provider assembles the MixKey seed in a secmem buffer and, unless zeroing is off (-keymem none or a list without zero), zeroes the slices the library returns, not the buffers inside it; in the end-to-end layer and the container under secmem.Secret, as in the hkdf row |
+| gogost, MGM (hop, link, record) | the MGM working buffers (bufP, bufC, padded, sum) with the plaintext and the ciphertext of a layer or frame | for a hop and a link until the heap memory is reused; for an end-to-end record and a container region under secmem.Secret |
 | gogost, GOST R 34.10 and VKO | the scalar as math/big and intermediate points, the node's link and onion keys, the client identity key and the DerivePair private key while its public key is computed included | until the heap memory is reused, which can be after the key itself was released; the provider wipes the number unless zeroing is off (-keymem none or a list without zero), never the copies made inside the computation |
-| x/crypto argon2 (PasswordKey c25519) | the BLAKE2b state with the password and the 64 MiB matrix, derived from the password, never wiped; a block of the matrix checks a password guess for less than the full cost | until the heap memory is reused; with zeroing on, PasswordKey calls debug.FreeOSMemory after the stretch, and the collector returns the freed pages to the kernel, so a process dump no longer holds them. It is a heuristic, not a wipe: physical memory and swap the pages may have reached before are not cleared this way. Locking all memory ([#36](https://github.com/jimichi-org/jimichi/issues/36)) and runtime/secret ([#37](https://github.com/jimichi-org/jimichi/issues/37)) are planned |
-| crypto/pbkdf2 (PasswordKey GOST) | a copy of the password made for the HMAC key, the HMAC-Streebog-512 states with the password XOR ipad and opad, the last block U, equivalent to the output | until the heap memory is reused; the provider passes the password as a view of the secmem bytes and clears the whole block T_1 it gets back; FreeOSMemory as in c25519 |
+| x/crypto argon2 (PasswordKey c25519) | the BLAKE2b state with the password and the 64 MiB matrix, derived from the password; a block of the matrix checks a password guess for less than the full cost | the stretch runs under secmem.Secret: stack, registers and the lane stacks are erased on return, the heap when freed; under all the forced collection of ReturnFreed erases it before PasswordKey returns, under secret without zero it stays until the next natural collection. Without secret (off, or a build without GOEXPERIMENT=runtimesecret, Windows) the FreeOSMemory heuristic remains under zeroing, and without zeroing the heap stays until reused. Pages can reach swap and the hibernation file during the stretch; locking all memory is planned ([#36](https://github.com/jimichi-org/jimichi/issues/36)) |
+| crypto/pbkdf2 (PasswordKey GOST) | a copy of the password made for the HMAC key, the HMAC-Streebog-512 states with the password XOR ipad and opad, marshalled ones included, the last block U, equivalent to the output | under secmem.Secret, as in the argon2 row; the provider clears the whole block T_1 it gets back |
 | gogost, GOST R 34.10 signing | the CA or node signing scalar and the one-time number k as math/big, intermediate points; k and the signature give back the key | until the heap memory is reused; the copies reappear at every signature: the request, the certificate, every descriptor refresh |
-| end-to-end layer | plaintexts: the body passed to Seal and the body Receive returns (e2e zeroes its own record buffer) | with the caller, never wiped |
-| -peer client and mailbox | message bodies and the records held before pinning, which the conversation driver zeroes only once the mailbox has stored a record or the conversation ends; the copies of a request with the fetch capability F that the circuit keeps after Send, while the driver zeroes its own: in client.Client the queue of the fixed schedule and the plaintext buffer wire.Circuit.Seal wraps in the layers; at the mailbox a copy of the request with F in the cell body and in the link buffer after it zeroes its own slice | until the heap memory is reused |
+| end-to-end layer | plaintexts: the body passed to Seal, the body Receive returns, bodies in the Messages channel unread when the conversation ends (e2e zeroes its own record buffer and allocates it under secmem.Secret) | with the caller; the copy Receive returns is allocated under Secret and erased once the receiver drops it, and by contract the receiver zeroes it; a body the full inbox does not take is zeroed |
+| -peer client and mailbox | the copy of a body in the outbox until PutStored and the records held before pinning (ciphertext), which the conversation driver zeroes once stored or when the conversation ends; stack copies of mailbox.Request with F; at the mailbox a copy of the request with F in the cell body and in the link buffer after it zeroes its own slice | until the heap memory is reused; the copies of a request in client.Client (the queue of the fixed schedule: after the seal, when a full queue drops one, and at Close) and the frame of wire.Circuit.Seal are zeroed under zeroing, so is the opened frame of the exit's OpenLast, and a payload the exit does not deliver (a replayed cell, an exit without Deliver) always |
 
 gogost arithmetic on math/big is not constant time. The node's link and onion keys could leak
 through VKO timing to an adversary who times the node's responses; side-channel attacks are
@@ -1112,11 +1150,21 @@ second volume therefore holds for a -peer client only with a generated password 
 volume and says nothing about copies on a running device. The recommended path for two volumes:
 `jimichi vault init` outside the pod, and only the unlock over the network.
 
-QueueID(F) leaves F outside secmem in the code of this work too: crypto.NewContext builds the
-transcript `mailbox/queue` with F on the heap and does not zero it, and the hash state holds it
-(the SHA-256 digest on c25519, the Streebog buffer on GOST), both until the heap memory is
-reused. The container does this in New at creation and in Parse at every opening, so in
-`vault init` and in `vault show`; the -peer client does it when it builds its own card.
+QueueID(F) leaves F outside secmem: crypto.NewContext builds the transcript `mailbox/queue` with
+F on the heap and always zeroes it, but the hash keeps a verbatim copy in its block buffer (the
+62-byte transcript of c25519 is shorter than a SHA-256 block and lies whole in the digest buffer
+until Sum, on GOST 60 bytes in the Streebog buffer) until the heap memory is reused. The client,
+the container (New at creation, Parse at every opening, `vault init` and `vault show`) and
+jimichi card compute QueueID under secmem.Secret (mailbox.QueueIDSecret), and the buffer is erased
+at the next collection. The exit computes QueueID on every request without Secret: that is the
+cell path ([#37](https://github.com/jimichi-org/jimichi/issues/37)).
+
+runtime/secret is experimental and outside the Go 1 compatibility promise; the toolchain is
+pinned at 1.27.4. The heap is erased only when the collector frees it: while an object is
+reachable or not yet swept, it stays as it is. A panic value from inside Secret and globals are
+not erased. The cost of Secret on the tick of a client (the end-to-end record and QueueID) is
+measured by BenchmarkRecordSeal, BenchmarkRecordOpen and BenchmarkTick; numbers follow the block 6
+series.
 
 Timing of DerivePair in the GOST suite:
 - The number of candidates depends on the secret, but the refused candidates are outputs of the
@@ -1144,6 +1192,10 @@ when they grow. Locking and MADV_DONTDUMP do not reach these copies: only secmem
 so key copies on the heap and on stacks can be written to swap, and with -harden=false they can
 end up in a core dump. Locking all process memory is planned
 ([#36](https://github.com/jimichi-org/jimichi/issues/36)).
+
+The target `-target stretch` of the same assay (EXPERIMENT, block 4) searches for the password,
+the BLAKE2b block H0, the HMAC-Streebog blocks with ipad and opad and the stretch output W after
+vault.Open in two representations; it has no series yet.
 
 The cooperative `lab -set keymem` assay (EXPERIMENT, block 4) counts only exact representations
 of three client circuit cell keys in parsed Object payloads of a voluntary Go 1.27.4 export.

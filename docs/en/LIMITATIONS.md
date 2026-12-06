@@ -93,8 +93,9 @@ English | [Русский](../ru/LIMITATIONS.md)
   ([#161](https://github.com/jimichi-org/jimichi/issues/161)). The client container takes this
   key (ARCHITECTURE, "Client container").
 - Go runtime: libraries keep their own copies of keys on the heap. The AEAD working key in
-  x/crypto stays there for the life of the circuit or link and is never wiped: it remains after
-  that until the memory is reused. secmem protects only its own buffers; CRYPTO lists the copies.
+  x/crypto stays there for the life of the circuit or link; Destroy clears it at close unless
+  zeroing is off, but until then it lies on the heap. secmem protects only its own buffers; CRYPTO
+  lists the copies.
   Building the AEAD state per call from the secmem key is planned
   ([#39](https://github.com/jimichi-org/jimichi/issues/39)).
 - The cooperative `keymem` assay (EXPERIMENT, block 4) matches only the three selected client
@@ -119,16 +120,18 @@ English | [Русский](../ru/LIMITATIONS.md)
   ([#36](https://github.com/jimichi-org/jimichi/issues/36)). mlock does not stop reading by a
   process with sufficient privileges either. Against root on the machine hosting a node,
   process-level measures do not work; that is the expected result.
-- Application message plaintext is not systematically wiped. The client wipes neither its
-  messages (the copy waiting
-  in the constant-rate queue, the buffer a message is framed in before sealing) nor its replies:
-  wire.Circuit.OpenExit strips the layers into fresh buffers on the Go heap, an accepted reply goes
-  to the application, a refused one is dropped. The exit node does not wipe the plaintext it opens
-  either. All of it stays in the process memory until the memory is reused. This is not key
-  material, and the secmem measures do not cover it. Wiping would have to be done in wire.Circuit
-  and in the client and the node together, on the path of every cell that the latency
-  measurements include, so it is not done. Wiping refused handshake payloads and discarded link
-  plaintext does not remove this application-layer limitation.
+- Plaintext and the fetch capability F are not wiped everywhere. Under zeroing these are zeroed:
+  a body the full inbox of a conversation does not take; the copies of a request in the
+  fixed-schedule queue of the client (after the seal, when a full queue drops one, at Close); the
+  frame wire.Circuit.Seal wraps in the layers, on an error too; the opened frame of the exit in
+  OpenLast. Always zeroed are the QueueID transcript with F in crypto.NewContext and a payload the
+  exit does not deliver (a cell replayed by a middle node, an exit without Deliver). Not zeroed:
+  the copy of a body in the outbox until the mailbox has stored the record; bodies in the Messages
+  channel unread when the conversation ends; the copy of F in the block buffer of the QueueID hash
+  and stack copies of mailbox.Request; the ciphertext of replies and layers, which carries no
+  secret. The body Receive returns is allocated under secmem.Secret and erased once the receiver
+  drops it; by contract the receiver zeroes it. The list and the reasons are in CRYPTO, "Known
+  gaps".
 - Sending on a node's own clock requires the node's period to be shorter than the client's, with a
   margin of a few percent. The node does not know how fast a client sends: if the client sends more
   often, the node's queue fills up and the circuit closes, since the node cannot lose a cell of a
@@ -827,15 +830,24 @@ English | [Русский](../ru/LIMITATIONS.md)
     client cannot tell a failed sync from a read back that differs, so the second volume may turn
     out corrupt with no signal of its own; the operator should check each volume of a copy of the
     file.
-- A running client: copies of the password, the Argon2id matrix and the PBKDF2 state on the heap
-  ([#36](https://github.com/jimichi-org/jimichi/issues/36),
-  [#37](https://github.com/jimichi-org/jimichi/issues/37),
-  [#158](https://github.com/jimichi-org/jimichi/issues/158)); k_s in HMAC buffers; the identity
-  key in library copies (on c25519 the unclamped key in the hkdf reader and the scalar in
-  crypto/ecdh, on GOST the candidate in the Streebog buffers and the math/big scalar); all of this
-  can reach swap, the page file and the hibernation file. These representations are outside the
-  cooperative cell-key assay and remain unmeasured (EXPERIMENT, block 4,
-  [#192](https://github.com/jimichi-org/jimichi/issues/192)).
+- A running client: the password stretch, vault.Open, vault.Prepare and the cryptographic part of
+  Draft.Write run under secmem.Secret, and under all their heap is erased by a forced collection
+  before they return; copies of the password, the Argon2id matrix and the PBKDF2 state on the heap
+  during the stretch, k_s in HMAC buffers and the identity key in library copies (on c25519 the
+  unclamped key in the hkdf reader and the scalar in crypto/ecdh, on GOST the candidate in the
+  Streebog buffers and the math/big scalar) live until that collection and can reach swap, the
+  page file and the hibernation file ([#36](https://github.com/jimichi-org/jimichi/issues/36)).
+  Without the measure secret, in a build without GOEXPERIMENT=runtimesecret and on Windows they
+  stay until the memory is reused. The stretch target of the `keymem` assay (EXPERIMENT, block 4)
+  will show what of this is visible after an open; it has no series yet, and external memory
+  acquisition remains unmeasured ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
+- The measure secret rests on the experimental runtime/secret: the client and jimichi vault are
+  built with GOEXPERIMENT=runtimesecret on Go 1.27.4, the package is outside the Go 1 compatibility
+  promise and erases only on linux/amd64 and linux/arm64. A build without the experiment refuses
+  `-keymem all` in the client and jimichi vault. The relay is built without the experiment: its
+  path has no work under Secret, it takes the flag and its start line says `secret=n/a`. The heap
+  under Secret is erased only when the collector frees it; a panic value and globals are not
+  erased by the measure.
 - Opening time on the device itself: the number of GOST candidates is constant for a volume and
   tells volumes apart, and repeated openings narrow it down; it tells nothing about the key.
   gogost's multiplication and the table-driven Streebog and Kuznyechik vary in time and in memory
