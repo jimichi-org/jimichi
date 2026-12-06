@@ -428,7 +428,7 @@ func newPeerIdentity(p jcrypto.CryptoProvider, mailboxAddr string) (*secmem.Buff
 			break
 		}
 	}
-	queue, err := mailbox.QueueID(p, f.Bytes())
+	queue, err := mailbox.QueueIDSecret(p, f.Bytes())
 	if err != nil {
 		f.Release()
 		return nil, nil, err

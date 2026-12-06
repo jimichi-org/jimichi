@@ -252,7 +252,7 @@ func newConversation(cfg Config) (*Conversation, error) {
 	if len(f) != mailbox.CapSize || allZero(f) {
 		return nil, mailbox.ErrCap
 	}
-	queue, err := mailbox.QueueID(cfg.Provider, f)
+	queue, err := mailbox.QueueIDSecret(cfg.Provider, f)
 	if err != nil {
 		return nil, err
 	}
