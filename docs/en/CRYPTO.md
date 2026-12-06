@@ -63,7 +63,7 @@ type AEAD interface {
 	Overhead() int
 	Seal(dst, nonce, plaintext, ad []byte) []byte
 	Open(dst, nonce, ciphertext, ad []byte) ([]byte, error)
-	// Destroy drops the cipher; whether its key copy is wiped depends on the library.
+	// Destroy clears the AEAD's own key copies unless zeroing is off at the time of the call.
 	Destroy()
 }
 
@@ -162,6 +162,14 @@ Decisions taken:
   its two volumes: Open stretches one password once and tries both regions (section
   "Container"). A fixed context would give every container of a suite one salt, and one
   computation per guessed password would test it against all of them.
+- The stretch runs inside secmem.Secret (section "Memory"), and the output buffer is made before
+  it: the stack and registers of the stretch are erased on return, its heap when the collector
+  frees it.
+- Destroy clears the key copies the AEAD itself holds unless zeroing is off at the time of
+  Destroy, not of NewAEAD; the caller's key buffer stays as it is, and a second Destroy is safe.
+  c25519 clears the key copy in the x/crypto struct, GOST the Kuznyechik round keys (section
+  "Libraries"). providertest checks a double Destroy and that a new AEAD from the same buffer seals
+  the same after Destroy.
 - The strength of a password, the rate of attempts and reading a password without a string copy
   are the caller's. Under zeroing PasswordKey ends with a forced collection (section "Known
   gaps"), a pause of the whole process, so the caller opens the container before the link and the
