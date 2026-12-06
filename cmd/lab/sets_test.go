@@ -317,3 +317,69 @@ func TestCoverSetFromTheCommandLine(t *testing.T) {
 		}
 	}
 }
+
+// two runs of each level on four flows, one silent, for a second: the
+// structure of the reports and that every run is clean, with gaps on both
+// sides. C(4, 1) = 4 leaves no partition rare enough for 0.05, so no alpha
+func TestSilentSetFromTheCommandLine(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs a live chain for every run of the set")
+	}
+	start := time.Now()
+	if step := clockStep(func() time.Duration { return time.Since(start) }, 20); step > coverClockLimit {
+		t.Skipf("the monotonic clock moves in steps of %v, above %v", step, coverClockLimit)
+	}
+	dir := t.TempDir()
+	var out, errOut bytes.Buffer
+	status := command([]string{"-set", "silent", "-flows", "4", "-silent", "1", "-hops", "3", "-duration", "1s",
+		"-send", "200ms", "-repeats", "2", "-seed", "3", "-rev", "abc", "-out", dir}, &out, &errOut)
+	if status != 0 || errOut.Len() != 0 {
+		t.Fatalf("status %d, stderr %q", status, errOut.String())
+	}
+	names := reports(t, dir)
+	named := regexp.MustCompile(`^(flows|summary)-silent-(\d{8}-\d{6})\.json$`)
+	files := map[string]string{}
+	for _, n := range names {
+		m := named.FindStringSubmatch(n)
+		if m == nil {
+			t.Fatalf("report %s", n)
+		}
+		files[m[1]] = filepath.Join(dir, n)
+	}
+	if len(names) != 2 || len(files) != 2 {
+		t.Fatalf("reports %v", names)
+	}
+	read := func(kind string, v any) {
+		t.Helper()
+		raw, err := os.ReadFile(files[kind])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, v); err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+	}
+	var rows []silentRow
+	read("flows", &rows)
+	if len(rows) != 4 {
+		t.Fatalf("%d rows, want 4", len(rows))
+	}
+	for i, r := range rows {
+		traffic := "add-1x"
+		if i >= 2 {
+			traffic = "fixed-2x"
+		}
+		if r.Traffic != traffic || r.Repeat != i%2 || r.Seed != lab.Derive(3, uint64(i%2)) || r.Flows != 4 || r.Silent != 1 ||
+			len(r.SilentFlows) != 1 || len(r.NullFlows) != 1 || r.Partitions != 4 || r.OrderIndex != i {
+			t.Errorf("row %d: %s", i, encode(t, r))
+		}
+		if !r.clean() || r.Messages == 0 || r.GapsSilent == 0 || r.GapsTalking == 0 || r.KS == nil || r.KSPermP == nil {
+			t.Errorf("row %d: %s", i, encode(t, r))
+		}
+	}
+	var sum silentSummary
+	read("summary", &sum)
+	if sum.Set != "silent" || len(sum.Levels) != 2 || len(sum.Tests) != 4 || sum.PermAlpha != nil || sum.Partitions != 4 {
+		t.Errorf("summary %s", encode(t, sum))
+	}
+}

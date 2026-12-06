@@ -208,7 +208,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	binList := fs.String("bins", "100ms", "comma-separated observation windows, each scored on the same runs")
 	repeats := fs.Int("repeats", 1, "runs per configuration")
 	out := fs.String("out", "artifacts", "directory for the json report")
-	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, and one level of exponential delay at the relays, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of relay and wire, conversation: block 1, two entry links of one conversation through a mailbox")
+	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, and one level of exponential delay at the relays, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of relay and wire, conversation: block 1, two entry links of one conversation through a mailbox, silent: the flow distinguisher, forward gaps of silent flows against talking ones at add-1x and fixed-2x")
 	peerRate := fs.Duration("peer-rate", 200*time.Millisecond, "conversation set: request period of side A; side B fetches at this or twice it")
 	markReplay := fs.String("mark-replay", "", "mark set: replay a mark-v1 observation JSONL without truth")
 	rev := fs.String("rev", "unknown", "code revision recorded in every row")
@@ -222,6 +222,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	withhold := fs.Int("withhold", 0, "paths set: rogue nodes that keep their descriptors from the honest nodes")
 	train := fs.Int("train", 5, "cover set: training runs per level, run before the claim runs; at least 1")
 	corridorS := fs.Float64("corridor", 0.2, "cover set: s of the AUC corridor rule, set before the series from the pilot")
+	silentFlows := fs.Int("silent", 2, "silent set: flows that get no message, 1..flows-1, drawn per run")
 	claims := fs.Int("claims", 1, "cover set: equivalence claims of block 7 over its whole series, one per invocation of the set, the m of 1 - 0.05/m")
 	base := fs.Float64("base", 0.001, "correlation sets: base rate of the precision in the summary, fixed before the series, in (0, 1)")
 	nodePhase := fs.String("node-phase", "structural", "node sets: structural, train, pilot or primary; coordinates come from the registered matrix")
@@ -246,7 +247,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	benchIn := fs.String("bench-in", "", "bench set: directory of call-<k>.txt files, one go test call each")
 	benchGrace := fs.Duration("bench-grace", 22*time.Minute, "bench set: time a node holds two onion keys per rotation")
 	benchRotate := fs.Duration("bench-rotate", time.Hour, "bench set: onion key rotation period")
-	hostLoad := fs.String("host-load", "", "main, rates, paced, cover and conversation sets: the hostload-v1 record of scripts/hostload.ps1, read after the last run")
+	hostLoad := fs.String("host-load", "", "main, rates, paced, cover, conversation and silent sets: the hostload-v1 record of scripts/hostload.ps1, read after the last run")
 	hostClock := fs.String("host-clock", "", "with -host-load: lo,hi, the bounds in seconds of the VM clock minus the host clock, from the probe of scripts/sweep.sh")
 	loadMaxGuest := fs.Float64("load-max-guest", 0.25, "foreign cores in the guest's quiet windows that flag a run")
 	loadMaxHost := fs.Float64("load-max-host", 4.0, "foreign cores of the host in any interval of the record over the run that flag it")
@@ -281,6 +282,14 @@ func command(args []string, stdout, stderr io.Writer) int {
 		}
 		if name == "peer-rate" && *set != conversationTopology {
 			fmt.Fprintln(stderr, "-peer-rate requires -set conversation")
+			return 2
+		}
+		if name == "silent" && *set != "silent" {
+			fmt.Fprintln(stderr, "-silent requires -set silent")
+			return 2
+		}
+		if *set == "silent" && slices.Contains([]string{"train", "corridor", "claims"}, name) {
+			fmt.Fprintf(stderr, "-%s does not apply to the silent set: it trains nothing and claims no equivalence\n", name)
 			return 2
 		}
 	}
@@ -385,6 +394,9 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return deny(scenarioSteps, *suiteName, *rev, *out, stdout, stderr)
 	}
 
+	if *set == "silent" && !explicit["flows"] {
+		*flows = 10
+	}
 	if *flows < 2 || *hops < 2 {
 		fmt.Fprintln(stderr, "need at least 2 flows and 2 hops: the attack pairs flows seen before and after a relay")
 		return 2
@@ -403,6 +415,12 @@ func command(args []string, stdout, stderr io.Writer) int {
 			flows: *flows, hops: *hops, duration: *duration, send: *send,
 			train: *train, repeats: *repeats, corridor: *corridorS, claims: *claims,
 			seed: *seed, suite: chosen, rev: *rev, out: *out, net: nc, load: ld,
+		}, stdout, stderr)
+	}
+	if *set == "silent" {
+		return silent(silentFlags{
+			flows: *flows, hops: *hops, silent: *silentFlows, duration: *duration, send: *send,
+			repeats: *repeats, seed: *seed, suite: chosen, rev: *rev, out: *out, load: ld,
 		}, stdout, stderr)
 	}
 	// outside it PrecisionAtBaseRate is NaN, and the field would be null
