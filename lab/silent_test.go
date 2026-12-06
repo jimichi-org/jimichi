@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jimichi-org/jimichi/client"
+	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/suite"
 )
 
 // the values a series of the flow distinguisher and of the clock plan rests
@@ -60,6 +62,15 @@ func TestConfigRefuses(t *testing.T) {
 		"marks":        {Config{Flows: 5, Silent: 1, Mark: &MarkConfig{}}, "silent flows do not combine"},
 		"conversation": {Config{Flows: 5, Silent: 1, Conversation: &ConversationConfig{}}, "silent flows do not combine"},
 		"exit":         {Config{Flows: 5, Silent: 1, Exit: &client.Node{}}, "silent flows do not combine"},
+		"middle":       {Config{Flows: 5, Silent: 1, Middle: &client.Node{}}, "silent flows do not combine"},
+
+		"middle of 2 hops":        {Config{Hops: 2, Middle: &client.Node{}}, "an external middle needs 3 hops"},
+		"middle and exit":         {Config{Middle: &client.Node{}, Exit: &client.Node{}}, "an external middle needs"},
+		"middle and marks":        {Config{Middle: &client.Node{}, Mark: &MarkConfig{}}, "an external middle needs"},
+		"middle and conversation": {Config{Middle: &client.Node{}, Conversation: &ConversationConfig{}}, "an external middle needs"},
+		"middle and a delay":      {Config{Middle: &client.Node{}, RelayDelay: time.Millisecond}, "an external middle needs"},
+		"middle and a period":     {Config{Middle: &client.Node{}, RelayPeriod: 95 * time.Millisecond}, "an external middle needs"},
+		"middle and a host":       {Config{Middle: &client.Node{}, Net: Network{Host: "127.0.30.1"}}, "a network host does not combine"},
 	} {
 		if err := Validate(c.cfg); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
@@ -67,6 +78,48 @@ func TestConfigRefuses(t *testing.T) {
 	}
 	if err := Validate(Config{Flows: 5, Silent: 4, CoverEvery: 50 * time.Millisecond}); err != nil {
 		t.Errorf("4 silent of 5: %v", err)
+	}
+	if err := Validate(Config{Flows: 2, Window: 2, FullPayload: true, Middle: &client.Node{}}); err != nil {
+		t.Errorf("a middle elsewhere: %v", err)
+	}
+}
+
+// a middle this process does not run as part of the chain, as the node part
+// of the perf set runs it in a child: the exit's side of the last link gives
+// a forward trace per flow, opened before the window, and the middle passes
+// every cell of the window both ways while it delivers none. In the window it
+// forwards each message and its echo, so Forwarded is 2 Sent with nothing
+// left unanswered
+func TestMiddleElsewhere(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs a live chain")
+	}
+	p, err := suite.New(jcrypto.SuiteC25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mid, err := StartNode(p, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mid.Stop()
+	m := mid.Client()
+	before := mid.Counters()
+	run, err := Execute(Config{Hops: 3, Flows: 2, Window: 2, FullPayload: true, Duration: 300 * time.Millisecond, Middle: &m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := mid.Counters()
+	if len(run.Exit) != 2 || len(run.ExitBack) != 2 || run.LocalRelays != 2 || run.Unanswered != 0 || run.Sent == 0 {
+		t.Fatalf("%d exit traces, %d back, %d local relays, %d unanswered of %d sent", len(run.Exit), len(run.ExitBack), run.LocalRelays, run.Unanswered, run.Sent)
+	}
+	for f, tr := range run.Exit {
+		if e := tr.Events(); len(e) == 0 || e[0] > run.Origin {
+			t.Errorf("exit trace %d: first frame %v, origin %v", f, e, run.Origin)
+		}
+	}
+	if d, fwd := after.Delivered-before.Delivered, after.Forwarded-before.Forwarded; d != 0 || fwd != uint64(2*run.Sent) {
+		t.Errorf("middle delivered %d and forwarded %d, want 0 and 2 * %d", d, fwd, run.Sent)
 	}
 }
 

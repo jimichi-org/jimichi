@@ -49,6 +49,9 @@ type Config struct {
 	KeyMem *secmem.Policy
 	// the last node of the chain runs elsewhere; Execute starts Hops-1 relays
 	Exit *client.Node
+	// node 1 of a chain of three runs elsewhere; Execute starts the entry and
+	// the exit, and taps the last link where the exit accepts it
+	Middle *client.Node
 	// called once when the window opens and once after the flows stop; must not block,
 	// the window deadline is already fixed when it runs
 	OnWindow func(open bool)
@@ -86,8 +89,14 @@ func (c Config) check() error {
 	switch {
 	case c.Silent < 0 || c.Silent > 0 && c.Silent >= c.Flows:
 		return fmt.Errorf("lab: %d silent flows of %d", c.Silent, c.Flows)
-	case c.Silent > 0 && (c.Window > 0 || c.Mark != nil || c.Conversation != nil || c.Exit != nil):
+	case c.Silent > 0 && (c.Window > 0 || c.Mark != nil || c.Conversation != nil || c.Exit != nil || c.Middle != nil):
 		return fmt.Errorf("lab: silent flows do not combine with a window, marks, an external node or the conversation topology")
+	}
+	// a node elsewhere has no period or delay of the run, and the moment on
+	// the exit's side of the last link is when the exit reads, not when the
+	// middle writes, so no mark is scored there
+	if c.Middle != nil && (c.Hops != 3 || c.Exit != nil || c.Mark != nil || c.Conversation != nil || c.RelayDelay != 0 || c.RelayPeriod != 0) {
+		return fmt.Errorf("lab: an external middle needs 3 hops and no external exit, marks, conversation topology, relay delay or relay period")
 	}
 	if c.Conversation != nil {
 		return c.checkConversation()
@@ -117,8 +126,8 @@ func (c Config) checkNet() error {
 		return err
 	}
 	if n.Host != "" {
-		if c.Mark != nil || c.Exit != nil || c.Conversation != nil {
-			return fmt.Errorf("lab: a network host does not combine with marks, an external exit or the conversation topology")
+		if c.Mark != nil || c.Exit != nil || c.Middle != nil || c.Conversation != nil {
+			return fmt.Errorf("lab: a network host does not combine with marks, an external node or the conversation topology")
 		}
 	}
 	switch {
@@ -278,6 +287,14 @@ func Execute(cfg Config) (*Run, error) {
 	exitTraces := make([]*Trace, 0, cfg.Flows)
 	exitBack := make([]*Trace, 0, cfg.Flows)
 	var exitMu sync.Mutex
+	newExitTraces := func() (*Trace, *Trace) {
+		t, back := NewTrace(start), NewTrace(start)
+		exitMu.Lock()
+		exitTraces = append(exitTraces, t)
+		exitBack = append(exitBack, back)
+		exitMu.Unlock()
+		return t, back
+	}
 	// the last link carries the cells of one circuit only, so a new connection
 	// on it marks a new flow for the observer
 	lastHopDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -289,12 +306,23 @@ func Execute(cfg Config) (*Run, error) {
 		if exitFirstWriteDelay > 0 {
 			conn = &slowFirstWrite{Conn: conn, delay: exitFirstWriteDelay}
 		}
-		t, back := NewTrace(start), NewTrace(start)
-		exitMu.Lock()
-		exitTraces = append(exitTraces, t)
-		exitBack = append(exitBack, back)
-		exitMu.Unlock()
+		t, back := newExitTraces()
 		return tap(conn, t, back), nil
+	}
+	// a middle elsewhere dials a new link to the exit for every circuit, so
+	// the exit's side of it tells the flows apart as the middle's side would
+	var exitListener func(net.Listener) net.Listener
+	if cfg.Middle != nil {
+		accepted, err := newAcceptTapper(provider)
+		if err != nil {
+			return nil, err
+		}
+		exitListener = func(ln net.Listener) net.Listener {
+			return &tapListener{Listener: ln, tap: func(conn net.Conn) net.Conn {
+				t, back := newExitTraces()
+				return accepted(conn, t, back)
+			}}
+		}
 	}
 
 	nodes := make([]*node, cfg.Hops)
@@ -306,11 +334,15 @@ func Execute(cfg Config) (*Run, error) {
 		}
 	}()
 	for i := cfg.Hops - 1; i >= 0; i-- {
-		if i == cfg.Hops-1 && cfg.Exit != nil {
+		if i == cfg.Hops-1 && cfg.Exit != nil || i == 1 && cfg.Middle != nil {
 			continue
 		}
-		observed := i == cfg.Hops-2
-		n, err := startRelayWith(cfg.Net.ListenHost(), provider, nodeTiming{cfg.RelayPeriod, cfg.RelayDelay}, echo, observed, lastHopDial)
+		observed := i == cfg.Hops-2 && cfg.Middle == nil
+		var wrap func(net.Listener) net.Listener
+		if i == cfg.Hops-1 {
+			wrap = exitListener
+		}
+		n, err := startRelayWith(cfg.Net.ListenHost(), provider, nodeTiming{cfg.RelayPeriod, cfg.RelayDelay}, echo, observed, lastHopDial, wrap)
 		if err != nil {
 			return nil, err
 		}
@@ -319,7 +351,11 @@ func Execute(cfg Config) (*Run, error) {
 
 	chain := make([]client.Node, cfg.Hops)
 	for i, n := range nodes {
-		if n == nil {
+		switch {
+		case n == nil && i == 1 && cfg.Middle != nil:
+			chain[i] = *cfg.Middle
+			continue
+		case n == nil:
 			chain[i] = *cfg.Exit
 			continue
 		}
@@ -873,12 +909,12 @@ func startRelay(provider jcrypto.CryptoProvider, period time.Duration, deliver r
 }
 
 func startRelayAt(host string, provider jcrypto.CryptoProvider, period time.Duration, deliver relay.Deliver, observed bool, dial func(context.Context, string, string) (net.Conn, error)) (*node, error) {
-	return startRelayWith(host, provider, nodeTiming{period: period}, deliver, observed, dial)
+	return startRelayWith(host, provider, nodeTiming{period: period}, deliver, observed, dial, nil)
 }
 
 type nodeTiming struct{ period, delay time.Duration }
 
-func startRelayWith(host string, provider jcrypto.CryptoProvider, timing nodeTiming, deliver relay.Deliver, observed bool, dial func(context.Context, string, string) (net.Conn, error)) (*node, error) {
+func startRelayWith(host string, provider jcrypto.CryptoProvider, timing nodeTiming, deliver relay.Deliver, observed bool, dial func(context.Context, string, string) (net.Conn, error), wrap func(net.Listener) net.Listener) (*node, error) {
 	priv, pub, err := provider.GenerateEphemeral()
 	if err != nil {
 		return nil, err
@@ -911,6 +947,9 @@ func startRelayWith(host string, provider jcrypto.CryptoProvider, timing nodeTim
 		r.Close()
 		priv.Release()
 		return nil, err
+	}
+	if wrap != nil {
+		ln = wrap(ln)
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); _ = r.Serve(ln) }()
