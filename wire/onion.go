@@ -27,6 +27,9 @@ type Circuit struct {
 	before   []Offsets
 	total    Offsets
 	overhead int
+	// the zeroing of the policy at creation, so the path of a cell takes no
+	// lock of the policy
+	zero bool
 }
 
 // keys, offsets and links are ordered from the first hop to the exit; links[i]
@@ -39,7 +42,7 @@ func NewCircuit(p jcrypto.CryptoProvider, keys []*secmem.Buffer, offsets []Offse
 	if len(links) != len(keys) || len(offsets) != len(keys) {
 		return nil, fmt.Errorf("wire: %d keys against %d offsets and %d links", len(keys), len(offsets), len(links))
 	}
-	c := &Circuit{provider: p, hops: make([]jcrypto.AEAD, 0, len(keys)), links: links, before: make([]Offsets, len(keys))}
+	c := &Circuit{provider: p, hops: make([]jcrypto.AEAD, 0, len(keys)), links: links, before: make([]Offsets, len(keys)), zero: secmem.CurrentPolicy().Zero}
 	var sum Offsets
 	for i, k := range keys {
 		a, err := p.NewAEAD(k)
@@ -115,6 +118,9 @@ func (c *Circuit) seal(counter uint64, payload []byte, cover bool) (*Cell, error
 	// random padding to the full width the layers leave, so the wire length
 	// never depends on the message
 	inner := make([]byte, BodySize-len(c.hops)*c.overhead)
+	if c.zero {
+		defer clear(inner)
+	}
 	if err := frame(inner, payload, cover); err != nil {
 		return nil, err
 	}
@@ -177,6 +183,8 @@ type Hop struct {
 	index    int
 	overhead int
 	offset   Offsets
+	// as in Circuit
+	zero bool
 }
 
 // index must match the position the client used, or the associated data will
@@ -192,7 +200,7 @@ func NewHop(p jcrypto.CryptoProvider, key *secmem.Buffer, off Offsets, index int
 	if layerLen(index, a.Overhead()) <= a.Overhead() {
 		return nil, fmt.Errorf("wire: hop index %d leaves no room in a cell", index)
 	}
-	return &Hop{aead: a, index: index, overhead: a.Overhead(), offset: off}, nil
+	return &Hop{aead: a, index: index, overhead: a.Overhead(), offset: off, zero: secmem.CurrentPolicy().Zero}, nil
 }
 
 func (h *Hop) Close() {
@@ -206,23 +214,10 @@ func (h *Hop) Close() {
 // arrived; without it the position in the chain would be visible on the wire.
 // The cell leaves with the counter of the next link, this hop's offset added
 func (h *Hop) Peel(cell *Cell) (*Cell, error) {
-	if h.aead == nil {
-		return nil, fmt.Errorf("wire: hop closed")
-	}
-	hdr, err := cell.Header()
+	hdr, inner, err := h.open(cell)
 	if err != nil {
 		return nil, err
 	}
-	nonce, err := nonceFor(h.aead.NonceSize(), Forward, hdr.Circuit, hdr.Counter)
-	if err != nil {
-		return nil, err
-	}
-	// only the prefix belongs to this layer; the tail is padding from earlier hops
-	inner, err := h.aead.Open(nil, nonce, cell.Body()[:layerLen(h.index, h.overhead)], cell.aad(hdr.Counter, h.index))
-	if err != nil {
-		return nil, err
-	}
-
 	body := make([]byte, BodySize)
 	copy(body, inner)
 	if _, err := io.ReadFull(rand.Reader, body[len(inner):]); err != nil {
@@ -232,15 +227,39 @@ func (h *Hop) Peel(cell *Cell) (*Cell, error) {
 	return NewCell(hdr, body)
 }
 
-// cover tells the exit the cell carried nothing; no earlier hop could see that
+func (h *Hop) open(cell *Cell) (Header, []byte, error) {
+	if h.aead == nil {
+		return Header{}, nil, fmt.Errorf("wire: hop closed")
+	}
+	hdr, err := cell.Header()
+	if err != nil {
+		return Header{}, nil, err
+	}
+	nonce, err := nonceFor(h.aead.NonceSize(), Forward, hdr.Circuit, hdr.Counter)
+	if err != nil {
+		return Header{}, nil, err
+	}
+	// only the prefix belongs to this layer; the tail is padding from earlier hops
+	inner, err := h.aead.Open(nil, nonce, cell.Body()[:layerLen(h.index, h.overhead)], cell.aad(hdr.Counter, h.index))
+	if err != nil {
+		return Header{}, nil, err
+	}
+	return hdr, inner, nil
+}
+
+// cover tells the exit the cell carried nothing; no earlier hop could see that.
+// The exit reads the frame of the layer itself, with no refill, and clears the
+// opened frame, which holds the request and its fetch capability
 func (h *Hop) OpenLast(cell *Cell) (payload []byte, cover bool, err error) {
-	peeled, err := h.Peel(cell)
+	_, inner, err := h.open(cell)
 	if err != nil {
 		return nil, false, err
 	}
-	// the refill bytes at the tail are not plaintext: the length prefix says
-	// where the real data ends
-	return unframe(peeled.Body())
+	payload, cover, err = unframe(inner)
+	if h.zero {
+		clear(inner)
+	}
+	return payload, cover, err
 }
 
 // length prefix, data, random fill up to the width the layers leave, so the
@@ -255,10 +274,16 @@ func frame(inner, payload []byte, cover bool) error {
 	}
 	binary.BigEndian.PutUint16(inner[:lengthPrefix], n)
 	copy(inner[lengthPrefix:], payload)
-	if _, err := io.ReadFull(rand.Reader, inner[lengthPrefix+len(payload):]); err != nil {
+	if err := randRead(inner[lengthPrefix+len(payload):]); err != nil {
 		return fmt.Errorf("wire: pad: %w", err)
 	}
 	return nil
+}
+
+// a variable so an internal test can make the padding fail
+var randRead = func(b []byte) error {
+	_, err := io.ReadFull(rand.Reader, b)
+	return err
 }
 
 func unframe(inner []byte) (payload []byte, cover bool, err error) {

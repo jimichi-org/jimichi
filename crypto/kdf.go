@@ -97,6 +97,9 @@ func NewContext(p CryptoProvider, exchange string, parts ...[]byte) (Context, er
 	if err != nil {
 		return Context{}, err
 	}
+	// always: the transcript of a queue holds F, and no measure is measured
+	// by keeping it
+	defer clear(t)
 	sum := p.Hash(t)
 	if len(sum) != ContextSize {
 		return Context{}, ErrBadContext

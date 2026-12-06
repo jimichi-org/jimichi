@@ -81,6 +81,9 @@ type Client struct {
 	replies chan []byte
 	queue   chan []byte
 	dropped uint64
+	// the zeroing of the policy at Dial: the queued copies of a payload carry
+	// the fetch capability of a request
+	zero bool
 	// the circuit identifier on the entry link, which every reply must carry
 	inbound uint64
 	// fixed at Dial: Close empties the circuit, and Send must not read it then
@@ -200,6 +203,7 @@ func Dial(cfg Config) (*Client, error) {
 		inbound: links[0],
 		replies: make(chan []byte, 64),
 		queue:   make(chan []byte, 256),
+		zero:    secmem.CurrentPolicy().Zero,
 
 		maxPayload: circuit.MaxPayload(),
 	}
@@ -326,10 +330,10 @@ func (c *Client) Broken() bool { return c.Refused() != nil }
 
 func (c *Client) Send(payload []byte) error {
 	if c.cfg.Mode == ConstantRate && c.cfg.Rate > 0 {
+		// queued under mu, so Close empties a queue no Send fills after it
 		c.mu.Lock()
-		err := c.usable()
-		c.mu.Unlock()
-		if err != nil {
+		defer c.mu.Unlock()
+		if err := c.usable(); err != nil {
 			return err
 		}
 		// the schedule seals a message only at its tick, where no caller is left
@@ -337,21 +341,28 @@ func (c *Client) Send(payload []byte) error {
 		if len(payload) > c.maxPayload {
 			return fmt.Errorf("%w: %d > %d", wire.ErrPayloadSize, len(payload), c.maxPayload)
 		}
-		buf := make([]byte, len(payload))
-		copy(buf, payload)
+		buf := queued(payload)
 		select {
 		case c.queue <- buf:
 			return nil
 		default:
 			// the schedule is full: dropping keeps the link pattern constant,
 			// which is the property being measured
-			c.mu.Lock()
+			if c.zero {
+				clear(buf)
+			}
 			c.dropped++
-			c.mu.Unlock()
 			return nil
 		}
 	}
 	return c.send(false, payload)
+}
+
+// a variable so an internal test can see the copy the schedule queues
+var queued = func(payload []byte) []byte {
+	buf := make([]byte, len(payload))
+	copy(buf, payload)
+	return buf
 }
 
 // how many messages the fixed schedule could not take
@@ -378,6 +389,9 @@ func (c *Client) startSchedule() {
 				select {
 				case payload := <-c.queue:
 					err = c.send(false, payload)
+					if c.zero {
+						clear(payload)
+					}
 				default:
 					err = c.send(true, nil)
 				}
@@ -500,11 +514,26 @@ func (c *Client) Close() error {
 		c.coverDone.Wait()
 	}
 	c.busy.Wait()
+	c.drain()
 	c.circuit.Close()
 	for _, k := range c.keys {
 		k.Release()
 	}
 	return err
+}
+
+// the payloads the schedule never sent; no Send queues once closed is set
+func (c *Client) drain() {
+	for {
+		select {
+		case b := <-c.queue:
+			if c.zero {
+				clear(b)
+			}
+		default:
+			return
+		}
+	}
 }
 
 func randomCircuitID() (uint64, error) {

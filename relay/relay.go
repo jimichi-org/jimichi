@@ -446,6 +446,9 @@ func (r *Relay) handle(conn net.Conn, src netip.Addr) {
 
 var errFatal = errors.New("relay: connection unusable")
 
+// a variable so an internal test can see the payload the exit drops
+var discard = func(payload []byte) { clear(payload) }
+
 func (r *Relay) route(cell *wire.Cell, from *link.Conn, src netip.Addr) error {
 	hdr, err := cell.Header()
 	if err != nil {
@@ -473,6 +476,9 @@ func (r *Relay) route(cell *wire.Cell, from *link.Conn, src netip.Addr) error {
 			return err
 		}
 		if !c.fwdSeq.Next(hdr.Counter) {
+			// a middle relay that replays an old cell makes the exit open it
+			// again, so every copy of the request goes
+			discard(payload)
 			return errOutOfTurn
 		}
 		c.touch()
@@ -480,6 +486,8 @@ func (r *Relay) route(cell *wire.Cell, from *link.Conn, src netip.Addr) error {
 		var reply []byte
 		if !cover && r.cfg.Deliver != nil {
 			reply = r.cfg.Deliver(c.inbound, payload)
+		} else {
+			discard(payload)
 		}
 		// one backward cell for every data cell, cover for cover: replies only to
 		// messages would show every node on the way back which cells were real
