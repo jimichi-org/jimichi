@@ -21,7 +21,7 @@ func TestMailboxControlPinnedLayoutsAndOwnership(t *testing.T) {
 		{unsafe.Offsetof(settings.ControlProfile), 0}, {unsafe.Offsetof(settings.RateNS), 8}, {unsafe.Offsetof(settings.Window), 56}, {unsafe.Offsetof(settings.Dispatch), 152}, {unsafe.Offsetof(settings.CoverPuts), 160}, {unsafe.Offsetof(settings.Workload), 168}, {unsafe.Offsetof(settings.DurationNS), 184},
 		{unsafe.Offsetof(views.nodes), 0}, {unsafe.Offsetof(public.roster), 0}, {unsafe.Offsetof(public.suite), 10}, {unsafe.Offsetof(public.n), 16}, {unsafe.Offsetof(public.h), 24}, {unsafe.Offsetof(public.controlled), 32}, {unsafe.Offsetof(public.settings), 56}, {unsafe.Offsetof(public.binNS), 248}, {unsafe.Offsetof(public.windowsNS), 256}, {unsafe.Offsetof(public.population), 280}, {unsafe.Offsetof(public.epochNS), 296}, {unsafe.Offsetof(public.cutoffNS), 304},
 		{unsafe.Offsetof(input.queueFalsePairs), 0}, {unsafe.Offsetof(input.budget), 8}, {unsafe.Offsetof(input.resultCharge), 16}, {unsafe.Offsetof(input.nkEndpoints), 24}, {unsafe.Offsetof(input.views), 32}, {unsafe.Offsetof(input.truth), 56}, {unsafe.Offsetof(input.plans), 304}, {unsafe.Offsetof(input.public), 328}, {unsafe.Offsetof(input.portToRoster), 640}, {unsafe.Offsetof(input.fragmentSource), 648}, {unsafe.Offsetof(input.established), 672},
-		{unsafe.Sizeof(e2e.Card{}), 64}, {unsafe.Sizeof(conversation.Stats{}), 240}, {unsafe.Sizeof(time.Time{}), 24},
+		{unsafe.Sizeof(e2e.Card{}), 64}, {unsafe.Sizeof(conversation.Stats{}), 256}, {unsafe.Sizeof(time.Time{}), 24},
 	} {
 		if pair[0] != pair[1] {
 			t.Fatal("mailbox control target layout or aggregate copy changed")

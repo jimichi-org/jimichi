@@ -34,7 +34,10 @@ const (
 	dirI2R byte = 0x01
 	dirR2I byte = 0x02
 
-	flagDummy   byte = 0x01
+	flagDummy byte = 0x01
+	// on every dummy of a responder not yet confirmed: its confirming record
+	// may have been lost on fetch, and the initiator may answer with a record
+	flagAsk     byte = 0x02
 	dataHeader       = 5
 	innerHeader      = 3
 	// the receiver remembers which of the numbers below the next one opened
@@ -155,6 +158,9 @@ type Stats struct {
 	RefusedHandshakes            uint64
 	ReplayedHandshakes           uint64
 	Stale                        uint64
+	// asks of the responder that opened at the initiator, and numbers spent
+	// on drain slots without a record
+	AsksReceived, Spent uint64
 }
 
 type chain struct {
@@ -201,6 +207,7 @@ type Session struct {
 	confirmed   bool
 	stale       bool
 	needsRecord bool
+	asked       bool
 	sid         []byte
 	send, recv  chain
 	fetches     int
@@ -369,7 +376,7 @@ func (s *Session) drop() {
 	s.send.release()
 	s.recv.release()
 	s.hsRec, s.hsStored, s.accepted, s.sid = nil, false, nil, nil
-	s.established, s.confirmed, s.stale, s.needsRecord = false, false, false, false
+	s.established, s.confirmed, s.stale, s.needsRecord, s.asked = false, false, false, false, false
 	s.fetches = 0
 }
 
@@ -429,6 +436,13 @@ func (s *Session) NeedsRecord() bool {
 	return !s.closed && s.established && s.needsRecord
 }
 
+// an ask of the responder opened since the initiator last sealed
+func (s *Session) Asked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.closed && s.established && s.asked
+}
+
 func (s *Session) CanSealReal() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -461,7 +475,7 @@ func (s *Session) Seal(body []byte) ([]byte, error) {
 	return s.sealInner(func(inner []byte) {
 		binary.BigEndian.PutUint16(inner[1:innerHeader], uint16(len(body)))
 		copy(inner[innerHeader:], body)
-	})
+	}, false)
 }
 
 // the same work as Seal, so the cost of a record does not tell a dummy
@@ -471,7 +485,28 @@ func (s *Session) SealDummy() ([]byte, error) {
 	if err := s.canSeal(false); err != nil {
 		return nil, err
 	}
-	return s.sealInner(func(inner []byte) { inner[0] = flagDummy })
+	return s.sealInner(s.dummyFill(), false)
+}
+
+// Spend seals a dummy under the next number with the work of SealDummy and
+// throws it away: a drain slot costs what the tick would have, and the
+// receiver counts the number as lost. Whatever a seal settles stays open
+func (s *Session) Spend() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.canSeal(false); err != nil {
+		return err
+	}
+	_, err := s.sealInner(s.dummyFill(), true)
+	return err
+}
+
+func (s *Session) dummyFill() func(inner []byte) {
+	flags := flagDummy
+	if s.role == RoleResponder && !s.confirmed {
+		flags |= flagAsk
+	}
+	return func(inner []byte) { inner[0] = flags }
 }
 
 // a variable so an internal test can see where the plaintext is allocated
@@ -481,7 +516,7 @@ var newInner = func() []byte { return make([]byte, InnerSize) }
 // the whole seal; the plaintext fill writes, the step and the cipher live
 // inside it. The number is spent before the cipher runs, so no failure can
 // bring it back
-func (s *Session) sealInner(fill func(inner []byte)) ([]byte, error) {
+func (s *Session) sealInner(fill func(inner []byte), spend bool) ([]byte, error) {
 	rec := make([]byte, dataHeader, RecordSize)
 	var dummy bool
 	var err error
@@ -489,7 +524,12 @@ func (s *Session) sealInner(fill func(inner []byte)) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.needsRecord = false
+	if spend {
+		clear(rec)
+		s.stats.Spent++
+		return nil, nil
+	}
+	s.needsRecord, s.asked = false, false
 	if dummy {
 		s.stats.DummiesSent++
 	} else {
@@ -731,8 +771,8 @@ func (s *Session) receiveData(rec []byte) (Event, error) {
 		return Event{}, err
 	}
 	defer secmem.Zero(inner)
-	body, dummy, ok := parseInner(inner)
-	if !ok {
+	body, dummy, ask, ok := parseInner(inner)
+	if !ok || ask && s.role != RoleInitiator {
 		next.Release()
 		return Event{}, ErrBad
 	}
@@ -752,6 +792,10 @@ func (s *Session) receiveData(rec []byte) (Event, error) {
 		s.confirmed = true
 		// the initiator holds kk2 if it sealed under the session
 		s.hsStored = true
+	}
+	if ask {
+		s.asked = true
+		s.stats.AsksReceived++
 	}
 	if dummy {
 		s.stats.DummiesReceived++
@@ -775,18 +819,18 @@ func (s *Session) open(mk *secmem.Buffer, rec []byte) ([]byte, error) {
 	return inner, nil
 }
 
-// flags with bit 0 for a dummy and nothing else, the length, the body and
-// zeroes; a dummy is empty
-func parseInner(inner []byte) (body []byte, dummy bool, ok bool) {
-	if len(inner) != InnerSize || inner[0]&^flagDummy != 0 {
-		return nil, false, false
+// flags with bit 0 for a dummy and bit 1 for an ask, which only a dummy
+// carries, the length, the body and zeroes; a dummy is empty
+func parseInner(inner []byte) (body []byte, dummy, ask, ok bool) {
+	if len(inner) != InnerSize || inner[0]&^(flagDummy|flagAsk) != 0 || inner[0] == flagAsk {
+		return nil, false, false, false
 	}
-	dummy = inner[0] == flagDummy
+	dummy, ask = inner[0]&flagDummy != 0, inner[0]&flagAsk != 0
 	n := int(binary.BigEndian.Uint16(inner[1:innerHeader]))
 	if n > MaxBody || (dummy && n != 0) || !allZero(inner[innerHeader+n:]) {
-		return nil, false, false
+		return nil, false, false, false
 	}
-	return bytes.Clone(inner[innerHeader : innerHeader+n]), dummy, true
+	return bytes.Clone(inner[innerHeader : innerHeader+n]), dummy, ask, true
 }
 
 func (s *Session) Fetched() {
