@@ -68,14 +68,15 @@ func TestPerfRefusals(t *testing.T) {
 		{"flows", perfArgs("-flows", "65"), "-flows"},
 		{"duration", perfArgs("-duration", "500ms"), "-duration"},
 		{"parts twice", perfArgs("-perf-parts", "latency,latency"), "-perf-parts"},
-		{"parts unknown", perfArgs("-perf-parts", "middle"), "-perf-parts"},
+		{"parts unknown", perfArgs("-perf-parts", "exit"), "-perf-parts"},
 		{"bench with a run flag", []string{"-set", "bench", "-bench-in", ".", "-rev", testRev, "-duration", "1s"}, "-duration does not apply"},
 		{"bench without input", []string{"-set", "bench", "-rev", testRev}, "-bench-in"},
 		{"bench with perf flag", []string{"-set", "bench", "-perf-cores", "1"}, "requires -set perf"},
 	}
 	if runtime.GOOS != "linux" {
 		cases = append(cases,
-			perfCase{"node off linux", perfArgs("-perf-parts", "node"), "node part needs linux"},
+			perfCase{"node off linux", perfArgs("-perf-parts", "node"), "node and middle parts need linux"},
+			perfCase{"middle off linux", perfArgs("-perf-parts", "middle", "-perf-cores", "1", "-perf-circuits", "1,2"), "node and middle parts need linux"},
 			perfCase{"keymem off linux", perfArgs("-perf-keymem", "all"), "-perf-keymem needs linux"},
 		)
 	}
@@ -147,7 +148,7 @@ func synthRow(s rowSpec) perfRow {
 		r.Hops, r.Flows = intp(3), intp(s.a)
 		r.perfChain = &perfChain{Throughput: v}
 		r.perfGoodput = &perfGoodput{Mean: v}
-	case "node":
+	case "node", "middle":
 		r.perfNode = &perfNode{Cores: s.a, PerCore: s.b, NodeRate: v, CorePerCell: v, Bound: s.bound, AffinityOK: true}
 	}
 	return r

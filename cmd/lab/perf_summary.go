@@ -266,6 +266,7 @@ var perfLineMetrics = map[string][]string{
 	"latency": {"latency_p50_us", "latency_p95_us", "latency_p99_us"},
 	"chain":   {"throughput_msgs_per_s", "goodput_mean_bps", "goodput_min_bps", "process_utilisation"},
 	"node":    {"node_cells_per_s", "node_core_ns_per_cell", "node_busy_utilisation", "node_utilisation", "parent_utilisation", "goodput_mean_bps", "goodput_min_bps"},
+	"middle":  {"node_cells_per_s", "node_core_ns_per_cell", "node_busy_utilisation", "node_utilisation", "parent_utilisation", "goodput_mean_bps", "goodput_min_bps"},
 }
 
 func (c perfCell) holds(r perfRow) bool {
@@ -277,7 +278,7 @@ func (c perfCell) holds(r perfRow) bool {
 		return r.Hops != nil && *r.Hops == c.hops
 	case "chain":
 		return r.Flows != nil && *r.Flows == c.flows
-	case "node":
+	case "node", "middle":
 		return r.perfNode != nil && r.Cores == c.cores && r.PerCore == c.circuits
 	}
 	return false
@@ -357,7 +358,7 @@ func optMedian(v []float64) *float64 {
 	return opt(median(v))
 }
 
-var perfOutcomeMetric = map[string]string{"latency": "latency_p50_us", "chain": "throughput_msgs_per_s", "node": "node_cells_per_s"}
+var perfOutcomeMetric = map[string]string{"latency": "latency_p50_us", "chain": "throughput_msgs_per_s", "node": "node_cells_per_s", "middle": "node_cells_per_s"}
 
 // a run the noise rule judged: checked, not stalled, and clean but for noisy
 func (r perfRow) judged() bool {
@@ -466,7 +467,7 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 			line.Hops = intp(c.hops)
 		case "chain":
 			line.Hops, line.Flows = intp(c.hops), intp(c.flows)
-		case "node":
+		case "node", "middle":
 			line.Cores, line.PerCore = intp(c.cores), intp(c.circuits)
 		}
 		rs := c.rows(rows)
@@ -520,12 +521,13 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 		suite, keymem string
 		cores         int
 	}
-	chainSat := map[satKey]bool{}
-	nodeSat := map[satKey]bool{}
+	// by part: a middle and a node of the same cores saturate apart
+	sat := map[string]map[satKey]bool{"chain": {}, "node": {}, "middle": {}}
+	chainSat, nodeSat := sat["chain"], sat["node"]
 	ladderOf := func(part string, k satKey) []perfCell {
 		var out []perfCell
 		for _, c := range cells {
-			if c.part == part && c.suite.String() == k.suite && c.keymem == k.keymem && (part != "node" || c.cores == k.cores) {
+			if c.part == part && c.suite.String() == k.suite && c.keymem == k.keymem && (!nodeLike(part) || c.cores == k.cores) {
 				out = append(out, c)
 			}
 		}
@@ -556,14 +558,14 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 		for _, su := range perfSuites {
 			for _, level := range p.levels {
 				ns := []int{0}
-				if part == "node" {
+				if nodeLike(part) {
 					ns = p.cores
 				}
 				for _, n := range ns {
 					k := satKey{su.String(), level, n}
 					ladder := ladderOf(part, k)
 					metric := "throughput_msgs_per_s"
-					if part == "node" {
+					if nodeLike(part) {
 						metric = "node_cells_per_s"
 					}
 					medians := make([]float64, len(ladder))
@@ -581,7 +583,7 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 						out.Hops = intp(3)
 						if out.Plateau {
 							out.Sat, out.SatGoodput = opt(medians[len(medians)-1]), satGoodput
-							chainSat[k] = true
+							sat[part][k] = true
 						} else {
 							out.Reason = out.PlateauReason
 						}
@@ -607,7 +609,7 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 						case 2*votes.NodeCPU > clean:
 							if out.Plateau {
 								out.Sat, out.SatGoodput = opt(medians[len(medians)-1]), satGoodput
-								nodeSat[k] = true
+								sat[part][k] = true
 							} else {
 								out.Reason = out.PlateauReason
 							}
@@ -657,12 +659,12 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 					e.Ratio, e.Reason = perfCI{}, "unsaturated"
 				}
 				s.Suites = append(s.Suites, e)
-			case "node":
+			case "node", "middle":
 				for _, n := range p.cores {
 					g, c := lastStep(part, gost, level, n), lastStep(part, c25519, level, n)
 					ci, pairs, dropped := ratio(g.clean(rows), c.clean(rows), "node_cells_per_s", nil)
 					e := perfSuiteCmp{Part: part, Metric: "node_cells_per_s", Level: "cores=" + strconv.Itoa(n), KeyMem: level, Pairs: pairs, DroppedPairs: dropped, Ratio: ci}
-					saturated := nodeSat[satKey{gost, level, n}] && nodeSat[satKey{c25519, level, n}]
+					saturated := sat[part][satKey{gost, level, n}] && sat[part][satKey{c25519, level, n}]
 					if !saturated {
 						e.Ratio, e.Reason = perfCI{}, "unsaturated"
 					}
@@ -766,11 +768,11 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 					a, b := lastStep(part, name, "all", 0), lastStep(part, name, "nolock", 0)
 					claim(part, "throughput_msgs_per_s", "flows="+strconv.Itoa(a.flows), name, a, b,
 						chainSat[satKey{name, "all", 0}] && chainSat[satKey{name, "nolock", 0}])
-				case "node":
+				case "node", "middle":
 					for _, n := range p.cores {
 						a, b := lastStep(part, name, "all", n), lastStep(part, name, "nolock", n)
 						claim(part, "node_cells_per_s", "cores="+strconv.Itoa(n), name, a, b,
-							nodeSat[satKey{name, "all", n}] && nodeSat[satKey{name, "nolock", n}])
+							sat[part][satKey{name, "all", n}] && sat[part][satKey{name, "nolock", n}])
 					}
 				}
 			}

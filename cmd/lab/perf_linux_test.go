@@ -153,3 +153,54 @@ func TestPerfRowKeepsNoRun(t *testing.T) {
 	}
 	runtime.KeepAlive(rows)
 }
+
+// the middle part on the command line: a pinned child as node 1 of three, the
+// entry and exit in the parent. keys_locked stays null, since the generator's
+// relays run under nolock, and the middle reports what it forwarded
+func TestPerfMiddleFromTheCommandLine(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs a pinned child for seconds")
+	}
+	if _, err := perf.Topology(1); errors.Is(err, perf.ErrCoresUnavailable) {
+		t.Skipf("cores_unavailable: %v", err)
+	} else if err != nil {
+		t.Fatalf("Topology: %v", err)
+	}
+	var out, errOut bytes.Buffer
+	if code := command([]string{"-set", "perf", "-perf-parts", "middle", "-net", "wan30", "-rev", testRev}, &out, &errOut); code != 2 ||
+		!bytes.Contains(errOut.Bytes(), []byte("runs only with -perf-parts latency")) {
+		t.Fatalf("middle under wan30: exit %d, stderr %q", code, errOut.String())
+	}
+	dir := t.TempDir()
+	out.Reset()
+	errOut.Reset()
+	args := []string{"-set", "perf", "-perf-parts", "middle", "-perf-cores", "1", "-perf-circuits", "1,2", "-perf-keymem", "nolock",
+		"-duration", "1s", "-perf-warmup", "100ms", "-perf-inflight", "2", "-repeats", "1", "-perf-quiet", "200ms", "-rev", testRev, "-out", dir}
+	if code := command(args, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errOut.String())
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "perf-*.json"))
+	if len(files) != 1 {
+		t.Fatalf("reports %v", files)
+	}
+	b, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(b, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2*2+1 {
+		t.Fatalf("%d rows, want 4 and a warmup", len(rows))
+	}
+	for _, r := range rows {
+		if r["part"] != "middle" || r["keys_locked"] != nil || r["local_relays"] != 2.0 || r["affinity_ok"] != true {
+			t.Fatalf("row part %v, keys_locked %v, local_relays %v, affinity_ok %v", r["part"], r["keys_locked"], r["local_relays"], r["affinity_ok"])
+		}
+		fwd, ok := r["node_forwarded"].(float64)
+		if !ok || fwd <= 0 || r["node_delivered"] != 0.0 || r["node_cells_per_s"] == nil {
+			t.Fatalf("row node_forwarded %v, node_delivered %v, node_cells_per_s %v", r["node_forwarded"], r["node_delivered"], r["node_cells_per_s"])
+		}
+	}
+}
