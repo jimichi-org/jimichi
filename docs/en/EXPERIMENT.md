@@ -1538,9 +1538,9 @@ new `all`.
 | Component | Method |
 |---|---|
 | Workload | the controller (Protected) creates a container in tmpfs with the production vault.Create and the password P; the child reads P from a pipe into a harness buffer outside the heap (mmap, not secmem), copies it into secmem, zeroes and unmaps the harness buffer under any policy, calls the production vault.Open and releases the password |
-| Policies | `none`; Z = `offheap,lock,dontdump,zero`; S = `offheap,lock,dontdump,secret`; `all`. S and all without the experiment give `protection_unavailable` |
+| Policies | `none`; Z = `offheap,lock,dontdump,zero`; S = `offheap,lock,dontdump,secret`; `all`. S and all without the experiment give `protection_unavailable`; the controller checks the build before any trial, so without the experiment the whole run refuses, `none` and Z included |
 | Endpoints | `opened`: Open returned, the password released; `closed-now`: Volume.Close returned; `closed-1s`: no earlier than one monotonic second after that |
-| Unit | a new process per snapshot; R2 first, then R1 (WriteHeapDump allocates) |
+| Unit | a new process per trial; it takes both snapshots, R2 first, then R1 (WriteHeapDump allocates), so R1 and R2 of a trial are paired views of one run |
 | R1 | `go-exported-object-payloads-v1`, as in the cell target |
 | R2 | `self-resident-private-v1`: the private writable mappings of /proc/self/smaps (rw-p, anonymous and file-backed) without VmFlags dd, as a core dump takes them, less the mappings of the snapshot; only resident pages by mincore(2); every page is written by write(2) straight from its address, EFAULT skips the page and is counted; the smaps text and the mincore vector live in mmap outside the heap, made before the endpoint; at most 256 MiB per attempt |
 | Parsing | at the controller under Protected, streaming, exact contiguous occurrences; a match never spans a mapping boundary or a skipped page |
@@ -1817,7 +1817,9 @@ Changed after this series ([#139](https://github.com/jimichi-org/jimichi/issues/
 7435107 and its build:
 - OpenLast reads the frame of the layer without the random refill and zeroes it, the client's Seal
   zeroes its frame, and the exit zeroes a payload it does not deliver; the OpenLast row of the
-  results describes the exit with the refill.
+  results describes the exit with the refill. On the setup path NewAEAD of c25519 checks the shape
+  of the x/crypto struct and compares 32 bytes, and Destroy clears the key copy; the rows of setup
+  at a node do not include this.
 - New benchmarks: BenchmarkDeliver (mailbox), BenchmarkRecordSeal and BenchmarkRecordOpen (e2e),
   BenchmarkTick (conversation, a fake circuit), BenchmarkSecretDo (secmem), BenchmarkVaultOpen
   (vault). The cost of Secret on the tick of a client comes from a pair of builds without and with
@@ -1826,7 +1828,10 @@ Changed after this series ([#139](https://github.com/jimichi-org/jimichi/issues/
   in both. The manifest records the policy in force (secmem.Effective): on a build without the
   experiment all is named `offheap,lock,dontdump,zero`.
 - The lab of blocks 1-3 and 6 and nodeview is built without the experiment, like the relay image
-  and every published series; only the lab for keymem is built with it.
+  and every published series; only the lab for keymem is built with it. The round trip and chain
+  latency of block 6 therefore leave out the cost of Secret on the client tick, which the deployed
+  client image pays; that cost is given only by the benchmark pairs, as the median of paired ratios
+  with and without the experiment.
 
 go test -bench covers key generation, key agreement,
 signing, verification, one AEAD layer of a cell, the transcript hash, the derivation of the hop

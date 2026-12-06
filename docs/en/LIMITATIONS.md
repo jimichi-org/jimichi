@@ -94,8 +94,10 @@ English | [Русский](../ru/LIMITATIONS.md)
   key (ARCHITECTURE, "Client container").
 - Go runtime: libraries keep their own copies of keys on the heap. The AEAD working key in
   x/crypto stays there for the life of the circuit or link; Destroy clears it at close unless
-  zeroing is off, but until then it lies on the heap. secmem protects only its own buffers; CRYPTO
-  lists the copies.
+  zeroing is off, but until then it lies on the heap. Every Seal and Open of XChaCha20 also derives
+  an HChaCha20 subkey into a new heap struct that no Destroy wipes; it opens one layer of one cell
+  and lives until the heap memory is reused. secmem protects only its own buffers; CRYPTO lists the
+  copies.
   Building the AEAD state per call from the secmem key is planned
   ([#39](https://github.com/jimichi-org/jimichi/issues/39)).
 - The cooperative `keymem` assay (EXPERIMENT, block 4) matches only the three selected client
@@ -130,9 +132,10 @@ English | [Русский](../ru/LIMITATIONS.md)
   stored the record; bodies in the Messages channel unread when the conversation ends; the copy of F
   in the block buffer of the QueueID hash and stack copies of mailbox.Request; with -exit echo, the
   relay default, the delivered payload the exit sends back as its reply, the frame sealReply wraps
-  it in, and the plaintext reply OpenExit gives the client, which cmd/client does not zero; the
+  it in, and the plaintext reply OpenExit gives the client, which cmd/client does not zero, with the last
+  opened layer it was cut from; the
   ciphertext of replies and layers, which carries no secret. The body Receive returns is allocated
-  under secmem.Secret and erased once the receiver drops it; by contract the receiver zeroes it. The
+  under secmem.Secret and erased by the first collection after the receiver drops it; by contract the receiver zeroes it. The
   list and the reasons are in CRYPTO, "Known gaps".
 - Sending on a node's own clock requires the node's period to be shorter than the client's, with a
   margin of a few percent. The node does not know how fast a client sends: if the client sends more

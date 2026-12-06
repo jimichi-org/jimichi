@@ -55,7 +55,7 @@ func QueueID(p jcrypto.CryptoProvider, fetchCap []byte) ([IDSize]byte, error) {
 }
 
 // QueueID under secmem.Secret, for the client: the hash keeps F in its block
-// buffer, which Secret erases once freed. The exit stays on QueueID, since
+// buffer, on the stack on c25519 and on the heap on GOST, which Secret erases. The exit stays on QueueID, since
 // Secret on every request is a cost on the path of the cell
 func QueueIDSecret(p jcrypto.CryptoProvider, fetchCap []byte) ([IDSize]byte, error) {
 	var id [IDSize]byte
