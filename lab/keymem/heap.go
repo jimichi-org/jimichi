@@ -311,6 +311,21 @@ func (d *heapDecoder) blob(scored bool, address uint64) error {
 	return nil
 }
 
+// the version the dump names, one of the forms supportedRuntime takes; the
+// two differ in length, so the length picks the form
+func (d *heapDecoder) runtimeString() error {
+	n, err := d.length(heapStringLimit)
+	if err != nil {
+		return err
+	}
+	for _, v := range []string{"go1.27.4", "go1.27.4-X:runtimesecret"} {
+		if n == uint64(len(v)) {
+			return d.stringBody(n, v)
+		}
+	}
+	return errParseInvalid
+}
+
 func (d *heapDecoder) string(expected string) error {
 	n, err := d.length(heapStringLimit)
 	if err != nil {
@@ -319,6 +334,10 @@ func (d *heapDecoder) string(expected string) error {
 	if expected != "" && n != uint64(len(expected)) {
 		return errParseInvalid
 	}
+	return d.stringBody(n, expected)
+}
+
+func (d *heapDecoder) stringBody(n uint64, expected string) error {
 	d.result.UnscoredBlobBytes += n
 	for offset := uint64(0); offset < n; {
 		if err := d.fill(); err != nil {
@@ -430,7 +449,7 @@ func (d *heapDecoder) record(tag uint64) error {
 		if err := d.string("amd64"); err != nil {
 			return err
 		}
-		if err := d.string("go1.27.4"); err != nil {
+		if err := d.runtimeString(); err != nil {
 			return err
 		}
 		return d.uints(1)

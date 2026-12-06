@@ -15,6 +15,8 @@ type Protection struct {
 	Lock                       bool   `json:"lock"`
 	Dontdump                   bool   `json:"dontdump"`
 	Zero                       bool   `json:"zero"`
+	Secret                     bool   `json:"secret"`
+	RuntimeSecret              bool   `json:"runtime_secret"`
 	Dumpable                   uint64 `json:"dumpable"`
 	CoreSoft                   uint64 `json:"core_soft"`
 	CoreHard                   uint64 `json:"core_hard"`

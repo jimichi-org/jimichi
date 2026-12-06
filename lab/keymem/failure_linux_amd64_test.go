@@ -49,6 +49,8 @@ func syntheticChild(args []string) (bool, int) {
 		protection.Lock = true
 		protection.Dontdump = true
 		protection.Zero = true
+		protection.Secret = true
+		protection.RuntimeSecret = true
 		protection.ProtectedAllocationsLocked = pointer(true)
 	}
 	if w.send("configured", configuredData{GOOS: "linux", GOARCH: "amd64", Runtime: "go1.27.4", BinaryDigest: "synthetic-digest", BinaryDigestSuite: cfg.Suite, Protection: protection}) != nil {

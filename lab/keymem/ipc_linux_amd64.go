@@ -519,12 +519,17 @@ func failurePhase(class, last string) bool {
 	return false
 }
 
+// the measures the label names are the ones in force: a label with secret on a
+// build without runtime/secret is refused, so all means one thing
 func validProtection(p Protection, policy string, configured bool) bool {
-	all := policy == "all"
-	if p.RequestedPolicy != policy || p.EffectivePolicy != policy || p.Offheap != all || p.Lock != all || p.Dontdump != all || p.Zero != all || p.Dumpable != 0 || p.CoreSoft != 0 || p.CoreHard != 0 {
+	want, e := secmem.ParsePolicy(policy)
+	if e != nil {
 		return false
 	}
-	if !all {
+	if p.RequestedPolicy != policy || p.EffectivePolicy != policy || p.Offheap != want.OffHeap || p.Lock != want.Lock || p.Dontdump != want.DontDump || p.Zero != want.Zero || p.Secret != want.Secret || (want.Secret && !p.RuntimeSecret) || p.Dumpable != 0 || p.CoreSoft != 0 || p.CoreHard != 0 {
+		return false
+	}
+	if !want.Lock {
 		return p.ProtectedAllocationsLocked == nil
 	}
 	return p.ProtectedAllocationsLocked != nil && *p.ProtectedAllocationsLocked && configured
@@ -595,7 +600,7 @@ func readStatuses(r io.Reader, c childConfig, digest string, events chan<- statu
 		switch seq {
 		case 1:
 			var d configuredData
-			if s.Type != "configured" || decodeStrict(s.Data, &d) != nil || d.GOOS != "linux" || d.GOARCH != "amd64" || d.Runtime != "go1.27.4" || d.BinaryDigest != digest || d.BinaryDigestSuite != c.Suite || !validProtection(d.Protection, c.Policy, true) {
+			if s.Type != "configured" || decodeStrict(s.Data, &d) != nil || d.GOOS != "linux" || d.GOARCH != "amd64" || !supportedRuntime(d.Runtime) || d.BinaryDigest != digest || d.BinaryDigestSuite != c.Suite || !validProtection(d.Protection, c.Policy, true) {
 				bad()
 				return
 			}

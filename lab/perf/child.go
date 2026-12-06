@@ -30,7 +30,9 @@ func KeyMemPolicy(level string) (secmem.Policy, error) {
 	case "all":
 		return secmem.Protected, nil
 	case "nolock":
-		return secmem.Policy{OffHeap: true, DontDump: true, Zero: true}, nil
+		p := secmem.Protected
+		p.Lock = false
+		return p, nil
 	}
 	return secmem.Policy{}, fmt.Errorf("perf: keymem level %q", level)
 }
