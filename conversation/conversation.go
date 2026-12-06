@@ -55,10 +55,8 @@ var (
 
 // what the conversation needs of a circuit; client.Client has it. The driver
 // zeroes the payload once Send returns, so Send may keep only a copy, and a
-// copy holds F (client.Client queues one at a fixed rate). Replies is closed
-// when the circuit ends
-// Send copies the request it is given: the caller clears its own buffer, and a
-// circuit that queues the copy clears it once sealed and at Close
+// copy holds F: client.Client queues one at a fixed rate and, under zeroing,
+// clears it once sealed and at Close. Replies is closed when the circuit ends
 type Circuit interface {
 	Send([]byte) error
 	Replies() <-chan []byte

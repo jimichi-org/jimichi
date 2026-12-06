@@ -266,9 +266,15 @@ func (c *Client) receive() {
 		select {
 		case c.replies <- payload:
 		default:
+			if c.zero {
+				dropReply(payload)
+			}
 		}
 	}
 }
+
+// a variable so an internal test can see the reply a full channel drops
+var dropReply = func(payload []byte) { clear(payload) }
 
 // the end of the link, whichever side ended it, ends the circuit: a frame that
 // did not open is refused like a reply, and a link closed by the far side or

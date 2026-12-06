@@ -711,6 +711,7 @@ func (t *talk) send(paired, quit <-chan struct{}) {
 func (t *talk) receive() {
 	for m := range t.conv.Messages() {
 		if len(m) < bodyHeader {
+			clear(m)
 			continue
 		}
 		seq := binary.BigEndian.Uint32(m[1:bodyHeader])

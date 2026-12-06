@@ -146,3 +146,33 @@ func TestScheduleClearsQueuedRequests(t *testing.T) {
 		t.Fatal("Send changed the caller's request")
 	}
 }
+
+// the channel holds 64 replies, so the 65th of 65 unread is dropped; under
+// zeroing its 4 bytes are zeroes
+func TestDroppedReplyIsCleared(t *testing.T) {
+	if !secmem.CurrentPolicy().Zero {
+		t.Skip("zeroing is off")
+	}
+	orig := dropReply
+	t.Cleanup(func() { dropReply = orig })
+	got := make(chan []byte, 1)
+	dropReply = func(payload []byte) {
+		orig(payload)
+		got <- payload
+	}
+	cl, s := dialScripted(t, replyProvider(t, replySuites[0]))
+	write(t, cl, s, 65)
+	cells := make([]*wire.Cell, 65)
+	for i := range cells {
+		cells[i] = s.reply(t, uint64(i), "full")
+	}
+	s.send(t, -1, cells...)
+	select {
+	case b := <-got:
+		if len(b) != 4 || !zeroed(b) {
+			t.Fatalf("the dropped reply is %x", b)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no reply was dropped")
+	}
+}

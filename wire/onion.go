@@ -53,6 +53,7 @@ func NewCircuit(p jcrypto.CryptoProvider, keys []*secmem.Buffer, offsets []Offse
 		if c.overhead == 0 {
 			c.overhead = a.Overhead()
 		} else if a.Overhead() != c.overhead {
+			a.Destroy()
 			c.Close()
 			return nil, fmt.Errorf("wire: hops disagree on overhead")
 		}
@@ -198,6 +199,7 @@ func NewHop(p jcrypto.CryptoProvider, key *secmem.Buffer, off Offsets, index int
 		return nil, err
 	}
 	if layerLen(index, a.Overhead()) <= a.Overhead() {
+		a.Destroy()
 		return nil, fmt.Errorf("wire: hop index %d leaves no room in a cell", index)
 	}
 	return &Hop{aead: a, index: index, overhead: a.Overhead(), offset: off, zero: secmem.CurrentPolicy().Zero}, nil
