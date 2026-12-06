@@ -154,7 +154,7 @@ make sweep-profiles
 ```
 
 - `scripts/sweep.sh` builds the lab image, runs `cmd/lab` in it and records the revision in every row, marked `-dirty` when the tree differs from the commit.
-- Run from Git Bash on Windows, `scripts/sweep.sh` keeps a host load record `hostload-<stamp>.log` and its clock verdict `hostload-<stamp>.clock` next to the reports, and waits `SWEEP_SETTLE` seconds (60) after the image build before the first set; `HOSTLOAD=off` runs without the record. The main, rates, paced, cover and conversation sets mark runs with foreign load and print medians with and without them ([EXPERIMENT](docs/en/EXPERIMENT.md#host-load), "Host load").
+- Run from Git Bash on Windows, `scripts/sweep.sh` keeps a host load record `hostload-<stamp>.log` and its clock verdict `hostload-<stamp>.clock` next to the reports, and waits `SWEEP_SETTLE` seconds (60) after the image build before the first set; `HOSTLOAD=off` runs without the record. The main, rates, paced, cover, conversation and silent sets mark runs with foreign load and print medians with and without them ([EXPERIMENT](docs/en/EXPERIMENT.md#host-load), "Host load").
 - Reports are JSON files in `artifacts/`, which is not part of the repository: rows with the configuration, seeds and revision (`correlation-*`, `paths-*`), medians (`summary-*`), window counts (`detail-*`) and verdicts (`deny-*`). The figures above are drawn from the `summary-*` reports. Stop the kind cluster and run no build on the host while a series runs.
 
 ## Timing-mark results

@@ -75,6 +75,7 @@ English | [Русский](../ru/GLOSSARY.md)
 | Cooperative known-secret exposure assay | exact-byte matching of three known client cell keys in one evaluated runtime-export Object view; no unknown-key discovery, external acquisition or proof of erasure (EXPERIMENT, block 4) |
 | ROC, AUC | the error curve and the area under it, the measure of success of the correlation attack and of the cell distinguisher |
 | Discriminant | a linear rule that turns the features of a cell into one number, its score: w = S_t^-1 (mu1 - mu0), trained on the training runs (EXPERIMENT, "Traffic indistinguishability") |
+| Silent flow | a flow of the silent set that is open for the whole window and sends by the client mode, cover or slots, while the harness hands it no message; the silent flows are drawn at random from a seed stream of their own (EXPERIMENT, block 7) |
 | Cell labels | the truth "the cell carries a message" for every data cell of a client; a wrapper of the client's provider in the lab gives it, and the observer has no access to it (EXPERIMENT, block 7) |
 | Rank of the true sender | for an exit flow, the number of entry flows scoring no lower than the true one, averaged over the exit flows; 1 when the true one is the only best |
 | Degree of anonymity | the entropy of the adversary's distribution of the sender divided by log2 F, from 0 to 1; computed from ranks, an upper bound, and from the posterior distribution (EXPERIMENT, "Linking sender and recipient") |

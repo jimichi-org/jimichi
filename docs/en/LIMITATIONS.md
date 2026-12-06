@@ -761,8 +761,11 @@ English | [Русский](../ru/LIMITATIONS.md)
   - every client and relay runs in one process on loopback, without network noise (the set takes
     no network profile) and without connection signals
     ([#43](https://github.com/jimichi-org/jimichi/issues/43)).
-- The block 7 set runs relays without own-clock sending, so its result does not describe the testbed
-  relays, which send on their own clocks. Without it the exit answers a payload cell after handling
+- The levels add-1x and fixed-2x of the block 7 set run relays without own-clock sending and do not
+  describe the testbed relays, which send on their own clocks. The level both-2x
+  (`-cover-plan clock`) runs them with clocks, a period of 95 ms at a client slot of 100 ms: the
+  ratio of the testbed, the absolute values half its 190 and 200 ms; lan only, a client without
+  -peer, no numbers before the series. Without own-clock sending the exit answers a payload cell after handling
   it and a cover cell at once, and the features r_next and r_idx see that difference at a constant
   rate too. The feature r_idx exists only without relays sending on their own clocks: with it,
   padding frames travel back to the client too, and the k-th backward frame is no longer the reply
@@ -771,6 +774,13 @@ English | [Русский](../ru/LIMITATIONS.md)
   does not start when the monotonic clock of the host moves in steps above 10 µs: the reply would be
   marked at the reading of its cell. This happens on Windows, where the step is about 0.5 ms; on
   Linux it is below a microsecond.
+- The flow distinguisher (`cmd/lab -set silent`, EXPERIMENT, block 7) takes only the forward gaps
+  on the client-entry link, every client and relay in one process on loopback, clients without
+  -peer and two client modes (immediate with cover and constant rate); the null level is one draw
+  of a split per run, and no equivalence is claimed; no numbers before the series.
+- The middle part of the perf set (EXPERIMENT, block 6) runs the load generator in one process with
+  the entry and the exit of the chain; with the class generator or other the capacity of the middle
+  is not established.
 - The correlation series run with as many nodes as hops, in a fixed order, all in one process over
   the loopback interface: without certificates or onion key rotation, with anonymous links
   between nodes and with the per-address limits off. The choice of the chain is measured
