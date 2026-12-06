@@ -186,7 +186,7 @@ func sealRaw(t testing.TB, s *Session, inner []byte) []byte {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rec, err := s.sealInner(inner)
+	rec, err := s.sealInner(func(in []byte) { copy(in, inner) })
 	if err != nil {
 		t.Fatal(err)
 	}

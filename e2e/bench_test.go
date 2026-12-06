@@ -65,3 +65,46 @@ func BenchmarkRatchetStep(b *testing.B) {
 		}
 	})
 }
+
+func livePairB(b *testing.B, p jcrypto.CryptoProvider) *pair {
+	idI, idR := identities(b, p, p)
+	pr := &pair{idI: idI, idR: idR}
+	pr.ini = newSession(b, p, idI, idR.Card(), Options{})
+	pr.resp = newSession(b, p, idR, idI.Card(), Options{})
+	pr.handshake(b)
+	return pr
+}
+
+// the sender's half of a record on the tick of a client: the step and the
+// seal under the policy in force, Secret included where the build has it
+func BenchmarkRecordSeal(b *testing.B) {
+	eachSuiteB(b, func(b *testing.B, p jcrypto.CryptoProvider) {
+		pr := livePairB(b, p)
+		body := make([]byte, MaxBody)
+		for b.Loop() {
+			if _, err := pr.ini.Seal(body); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+// the receiver's half: the step and the open; the seal of each record is
+// left out of the time
+func BenchmarkRecordOpen(b *testing.B) {
+	eachSuiteB(b, func(b *testing.B, p jcrypto.CryptoProvider) {
+		pr := livePairB(b, p)
+		body := make([]byte, MaxBody)
+		for i := 0; i < b.N; i++ {
+			b.StopTimer()
+			rec, err := pr.ini.Seal(body)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.StartTimer()
+			if _, err := pr.resp.Receive(rec); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}

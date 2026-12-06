@@ -451,10 +451,10 @@ func (s *Session) Seal(body []byte) ([]byte, error) {
 	if err := s.canSeal(true); err != nil {
 		return nil, err
 	}
-	inner := make([]byte, InnerSize)
-	binary.BigEndian.PutUint16(inner[1:innerHeader], uint16(len(body)))
-	copy(inner[innerHeader:], body)
-	return s.sealInner(inner)
+	return s.sealInner(func(inner []byte) {
+		binary.BigEndian.PutUint16(inner[1:innerHeader], uint16(len(body)))
+		copy(inner[innerHeader:], body)
+	})
 }
 
 // the same work as Seal, so the cost of a record does not tell a dummy
@@ -464,39 +464,55 @@ func (s *Session) SealDummy() ([]byte, error) {
 	if err := s.canSeal(false); err != nil {
 		return nil, err
 	}
-	inner := make([]byte, InnerSize)
-	inner[0] = flagDummy
-	return s.sealInner(inner)
+	return s.sealInner(func(inner []byte) { inner[0] = flagDummy })
 }
 
-// the number is spent before the cipher runs, so no failure can bring it back
-func (s *Session) sealInner(inner []byte) ([]byte, error) {
+// a variable so an internal test can see where the plaintext is allocated
+var newInner = func() []byte { return make([]byte, InnerSize) }
+
+// the record leaves the call, so it is allocated before Secret with room for
+// the whole seal; the plaintext fill writes, the step and the cipher live
+// inside it. The number is spent before the cipher runs, so no failure can
+// bring it back
+func (s *Session) sealInner(fill func(inner []byte)) ([]byte, error) {
+	rec := make([]byte, dataHeader, RecordSize)
+	var dummy bool
+	var err error
+	secmem.Secret(func() { rec, dummy, err = s.sealRecord(rec, fill) })
+	if err != nil {
+		return nil, err
+	}
+	s.needsRecord = false
+	if dummy {
+		s.stats.DummiesSent++
+	} else {
+		s.stats.Sent++
+	}
+	return rec, nil
+}
+
+func (s *Session) sealRecord(rec []byte, fill func(inner []byte)) ([]byte, bool, error) {
+	inner := newInner()
 	defer secmem.Zero(inner)
+	fill(inner)
+	dummy := inner[0]&flagDummy != 0
 	c := &s.send
 	n := c.n
 	mk, next, err := s.step(c.ck, c.dir, n, true)
 	if err != nil {
-		return nil, err
+		return nil, dummy, err
 	}
 	c.ck.Release()
 	c.ck, c.n = next, n+1
 	defer mk.Release()
 	a, err := s.p.NewAEAD(mk)
 	if err != nil {
-		return nil, err
+		return nil, dummy, err
 	}
 	defer a.Destroy()
 	ad := dataAD(n)
-	rec := make([]byte, dataHeader, RecordSize)
 	copy(rec, ad)
-	rec = a.Seal(rec, s.nonce, inner, ad)
-	s.needsRecord = false
-	if inner[0]&flagDummy != 0 {
-		s.stats.DummiesSent++
-	} else {
-		s.stats.Sent++
-	}
-	return rec, nil
+	return a.Seal(rec, s.nonce, inner, ad), dummy, nil
 }
 
 func dataAD(n uint64) []byte {
@@ -535,7 +551,11 @@ func (s *Session) Receive(rec []byte) (Event, error) {
 	if s.closed {
 		return Event{}, ErrBad
 	}
-	ev, err := s.receive(rec)
+	// the handshake, the step, the plaintext and its clone for the caller are
+	// allocated under Secret: the clone is erased once the caller drops it
+	var ev Event
+	var err error
+	secmem.Secret(func() { ev, err = s.receive(rec) })
 	s.count(err)
 	return ev, err
 }
