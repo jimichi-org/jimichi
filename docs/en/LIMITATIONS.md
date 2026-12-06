@@ -390,12 +390,21 @@ English | [Русский](../ru/LIMITATIONS.md)
   off. The backlog is bounded by the queue depth (-mailbox-depth, 16 by default): puts past it are
   refused with 10 and the peer goes over to stall mode (a refused message is sent again, possibly
   out of order), so a record waits at most 16 ticks longer, 3.2 s at a rate of 200 ms. Without
-  cover puts the queue drains between messages.
+  cover puts the queue drains between messages. This holds with `-drain-every 0`, the default.
+  With `-drain-every D` (4, 8 or 16) every D-th request of a circuit goes without a put, and the
+  backlog is drained within D x B ticks (B at most the queue depth) at the price of (D - 1)/D of
+  the put throughput; with a -mailbox-depth above 16 the bound grows with the depth. A client with
+  D > 0 is told apart at the mailbox by its requests without a put (ARCHITECTURE, subsection
+  "Conversation", drain).
 - Without cover puts (-cover-puts=false) a tick that seals a record (a message, a keepalive dummy
-  or a record the session asks for) sends after the seal, while other ticks send at once: the lag
-  of the request after the tick can mark the ticks with a record, and among them the ticks with a
-  message, to an observer of the entry link. With cover puts, the default, a record is sealed on
-  every tick. The size of the lag is not measured, the
+  or a record the session asks for, the responder's ask and the initiator's answer to it
+  included) sends after the seal, while other ticks send at once: the lag of the request after the
+  tick can mark the ticks with a record, and among them the ticks with a message, to an observer
+  of the entry link. The mailbox can call for the initiator's answer by handing it an ask at a
+  moment it picks, and see the seal at the initiator's entry together with an observer of the
+  link: up to 2 active marks per epoch besides kk2. With cover puts, the default, a record is
+  sealed on every tick; a drain slot does the same work of sealing as an ordinary tick in the same
+  state, and the size of the send lag on a slot is not measured. The size of the lag is not measured, the
   conversation set records it only descriptively (EXPERIMENT, block 1). Sealing a dummy record on
   every tick or sending at a fixed offset after the tick would keep the switch a pure baseline;
   neither is done.
@@ -404,8 +413,11 @@ English | [Русский](../ru/LIMITATIONS.md)
   with the receiver's circuit is gone (ARCHITECTURE, subsection "Conversation", Rebuild). A real
   message is then lost; a lost kk1 or kk2 costs the 60 s wait for kk2 and a new handshake; after a
   lost confirming record (the initiator's first record after kk2) the responder sends no real
-  message until the initiator's next record opens, without cover puts until the initiator's next
-  message or its keepalive, up to 30 s. The responder has no way to ask for that record.
+  message until the initiator's next record opens. Without cover puts the responder asks for a
+  new record after a lost fetch, and the recovery takes a few ticks; if the ask or the answer is
+  lost too, the ask is repeated after 10 s, so a double loss costs up to 2 x 10 s. There are at
+  most 2 asks and 2 answers per epoch, after that the keepalive remains, up to 30 s. Until 01 the
+  ask is put as copies on every tick.
 - There are no guard nodes: a client without -peer draws a fresh entry for every circuit, a -peer
   client one for every process (its rebuilds go through the same entry). One chain has a rogue
   entry and a rogue exit with probability p = k(k-1)/(N(N-1)), 0.1 for two rogue nodes of five
@@ -746,7 +758,10 @@ English | [Русский](../ru/LIMITATIONS.md)
   - relay clocks are outside the set: a leak cell on top of the tick would load a relay with a
     clock above one cell per period, so the stand setting with `-period` is not measured by it;
   - with CoverPuts and equal periods the queue of the peer is fully loaded, the delay tail grows
-    on missed ticks and may leave the span of the correlator, and then the control weakens;
+    on missed ticks and may leave the span of the correlator, and then the control weakens; the
+    set runs with `-drain-every 0`, a level with the drain is not measured;
+  - the level without CoverPuts includes the responder's ask after a lost fetch and the
+    initiator's answer to it;
   - the correlator knows the tick period (on the wire it shows in the gaps between frames) and
     knows which entry belongs to side A and which to side B: this knowledge favours the observer,
     and nothing is claimed of an observer without it;
