@@ -114,11 +114,14 @@ func (w *statusWriter) send(kind string, data any) error {
 }
 
 func MaybeRunChild(args []string) (bool, int) {
-	if len(args) == 0 || args[0] != privateArg {
+	if len(args) == 0 || (args[0] != privateArg && args[0] != stretchArg) {
 		return false, 0
 	}
 	if len(args) != 1 {
 		return true, 2
+	}
+	if args[0] == stretchArg {
+		return true, runStretchChild()
 	}
 	return true, runChild()
 }

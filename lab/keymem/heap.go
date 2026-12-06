@@ -39,6 +39,8 @@ type heapDecoder struct {
 	consumed uint64
 	result   parseResult
 	matchers [5]streamMatcher
+	// patterns of other lengths, scored over the same object payloads
+	extra    *multiMatcher
 	marker   uint64
 	positive bool
 	params   bool
@@ -48,13 +50,17 @@ type heapDecoder struct {
 }
 
 func parseHeap(r io.Reader, patterns [5]*secmem.Buffer, markerAddress uint64) (result parseResult, err error) {
+	return parseHeapWith(r, patterns, markerAddress, nil)
+}
+
+func parseHeapWith(r io.Reader, patterns [5]*secmem.Buffer, markerAddress uint64, extra *multiMatcher) (result parseResult, err error) {
 	if secmem.CurrentPolicy() != secmem.Protected {
 		return result, errProtectionUnavailable
 	}
 	if markerAddress > math.MaxUint64-32 {
 		return result, errParseInvalid
 	}
-	d := heapDecoder{reader: r, marker: markerAddress}
+	d := heapDecoder{reader: r, marker: markerAddress, extra: extra}
 	for i, pattern := range patterns {
 		if pattern == nil || pattern.Len() != 32 {
 			return result, errParseInvalid
@@ -281,6 +287,9 @@ func (d *heapDecoder) blob(scored bool, address uint64) error {
 		for i := range d.matchers {
 			d.matchers[i].reset()
 		}
+		if d.extra != nil {
+			d.extra.reset()
+		}
 	} else {
 		d.result.UnscoredBlobBytes += n
 	}
@@ -302,6 +311,9 @@ func (d *heapDecoder) blob(scored bool, address uint64) error {
 				if d.matchers[i].consume(chunk, offset, wanted) && i == 3 {
 					d.positive = true
 				}
+			}
+			if d.extra != nil {
+				d.extra.consume(chunk)
 			}
 		}
 		d.position += int(count)

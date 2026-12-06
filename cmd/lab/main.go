@@ -231,6 +231,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	resamples := fs.Int("resamples", 10000, "vault set: bootstrap resamples of every interval")
 	perfParts := fs.String("perf-parts", "latency,chain,node", "perf set: parts to run; node needs linux")
 	perfKeymem := fs.String("perf-keymem", "all,nolock", "perf set: key memory levels, linux only")
+	keymemTarget := fs.String("target", "cell", "keymem set: cell, the keys of a circuit, or stretch, the password stretch of the vault in two representations; stretch needs a build with GOEXPERIMENT=runtimesecret")
 	perfCores := fs.String("perf-cores", "1,2,4", "perf set: node CPUs of the node part")
 	perfCircuits := fs.String("perf-circuits", "1,2,4,8,16", "perf set: circuits per node CPU, the ladder of the node part")
 	perfFlows := fs.String("perf-flows", "4,8,16,32,64", "perf set: flows, the ladder of the chain part")
@@ -318,7 +319,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	if *set == "keymem" {
 		explicit := make(map[string]bool)
 		fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
-		return keymemCommand(keymemFlags{suite: *suiteName, repeats: *repeats, seed: *seed, revision: *rev, out: *out, explicit: explicit, positional: fs.NArg()}, stdout, stderr)
+		return keymemCommand(keymemFlags{suite: *suiteName, repeats: *repeats, seed: *seed, revision: *rev, out: *out, target: *keymemTarget, explicit: explicit, positional: fs.NArg()}, stdout, stderr)
 	}
 	if *set == "mark" {
 		explicit := make(map[string]bool)
