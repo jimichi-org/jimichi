@@ -14,7 +14,6 @@ import (
 	"unsafe"
 
 	"github.com/jimichi-org/jimichi/client"
-	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/lab"
 )
 
@@ -92,7 +91,7 @@ func run(ctx context.Context, c Config) (Report, error) {
 	if !supportedRuntime(runtime.Version()) {
 		return Report{}, ErrUnsupported
 	}
-	report := Report{Schema: reportSchema, Plan: p, Manifest: Manifest{BaseSeed: c.Seed, Revision: c.Revision, Tree: tree, BinarySHA256: binary, Runtime: runtime.Version(), Kernel: kernelRelease(), Suite: c.Suite.String(), Protection: protectionLabel(), RuntimeSecret: secmem.SecretAvailable(), Clock: "CLOCK_MONOTONIC-same-kernel", LoadBefore: safeLoad(), LoopbackExemptions: [4]int{-1, -1, -1, -1}, ExemptionReason: p.ExemptionReason}}
+	report := Report{Schema: reportSchema, Plan: p, Manifest: Manifest{BaseSeed: c.Seed, Revision: c.Revision, Tree: tree, BinarySHA256: binary, Runtime: runtime.Version(), Kernel: kernelRelease(), Suite: c.Suite.String(), Protection: protectionLabel(), Clock: "CLOCK_MONOTONIC-same-kernel", LoadBefore: safeLoad(), LoopbackExemptions: [4]int{-1, -1, -1, -1}, ExemptionReason: p.ExemptionReason}}
 	inferenceReason := ReasonIncomplete
 	if c.Suite.String() == "gost" {
 		inferenceReason = ReasonUnsupported

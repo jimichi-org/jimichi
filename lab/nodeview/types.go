@@ -171,7 +171,6 @@ type Manifest struct {
 	Kernel             string        `json:"kernel"`
 	Suite              string        `json:"suite"`
 	Protection         string        `json:"protection"`
-	RuntimeSecret      bool          `json:"runtime_secret"`
 	Clock              string        `json:"clock"`
 	LoadBefore         string        `json:"load_before"`
 	LoadAfter          string        `json:"load_after"`

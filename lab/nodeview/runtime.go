@@ -9,7 +9,9 @@ func supportedRuntime(v string) bool {
 }
 
 // the policy in force as the build applies it: without runtime/secret all is
-// the four measures before secret and is named so
+// the four measures before secret and is named so, so the label alone says
+// whether the runtime erased under Secret; a field of its own would change
+// the byte-exact accounting of the report
 func protectionLabel() string {
 	return secmem.Effective(secmem.CurrentPolicy()).String()
 }
