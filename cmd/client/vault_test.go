@@ -277,6 +277,11 @@ type statusFields struct {
 	HeldDropped        uint64  `json:"held_dropped"`
 	InboxDropped       uint64  `json:"inbox_dropped"`
 	Unanswered         uint64  `json:"unanswered"`
+	DrainSlots         uint64  `json:"drain_slots"`
+	Asks               uint64  `json:"asks"`
+	Answers            uint64  `json:"answers"`
+	AsksReceived       uint64  `json:"asks_received"`
+	Spent              uint64  `json:"spent"`
 	RoundTrips         uint64  `json:"round_trips"`
 	LastRoundTripAt    *string `json:"last_round_trip_at"`
 	LastRoundTripMS    *int64  `json:"last_round_trip_ms"`

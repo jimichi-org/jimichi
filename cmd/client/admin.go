@@ -277,11 +277,13 @@ func (c *contact) report(st conversation.Stats) {
 	c.logger.Printf("e2e state=%s requests=%d puts=%d put_refused=%d window_full=%d hits=%d"+
 		" sent=%d received=%d dummies_sent=%d dummies_received=%d copies=%d late=%d lost=%d window=%d bad=%d"+
 		" bad_replies=%d handshakes=%d refused_handshakes=%d replayed_handshakes=%d stale=%d"+
-		" rebuilds=%d refusals=%d outbox_dropped=%d held_dropped=%d inbox_dropped=%d unanswered=%d",
+		" rebuilds=%d refusals=%d outbox_dropped=%d held_dropped=%d inbox_dropped=%d unanswered=%d"+
+		" drain_slots=%d asks=%d answers=%d asks_received=%d spent=%d",
 		state, st.Requests, st.Puts, st.PutRefused, st.WindowFull, st.Hits,
 		s.Sent, s.Received, s.DummiesSent, s.DummiesReceived, s.Copies, s.Late, s.Lost, s.Window, s.Bad,
 		st.BadReplies, s.Handshakes, s.RefusedHandshakes, s.ReplayedHandshakes, s.Stale,
-		st.Rebuilds, st.Refusals, st.OutboxDropped, st.HeldDropped, st.InboxDropped, st.Unanswered)
+		st.Rebuilds, st.Refusals, st.OutboxDropped, st.HeldDropped, st.InboxDropped, st.Unanswered,
+		st.DrainSlots, st.Asks, st.Answers, s.AsksReceived, s.Spent)
 	if c.stopped.Load() {
 		return
 	}
