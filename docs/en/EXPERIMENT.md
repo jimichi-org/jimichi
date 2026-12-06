@@ -2384,12 +2384,12 @@ Training, test and null levels:
   before the run ends and its traces are shorter. A flow whose circuit ended hands no more
   messages to its client, so messages, drop_rate and unanswered of a broken run count only up to
   its closure.
-- A report row carries relay_broken_circuits (the sum of the closures each relay noticed, so one
-  circuit can be counted by several relays), broken_flows (clients that refused a reply or a link
-  frame) and, per flow, flow_closed and flow_closed_after: whether the circuit closed before the
-  run was read, as the client saw it and whatever the cause, and how long after the flows started
-  ("" for one that stayed open). Of the client fields, a circuit ended by a relay or by the far
-  side shows in flow_closed and not in broken_flows.
+- A report row carries relay_broken_circuits (the sum of the closures each relay noticed: a relay
+  counts a circuit at most once, but one circuit can be counted by several relays), broken_flows
+  (clients that refused a reply or a link frame) and, per flow, flow_closed and flow_closed_after:
+  whether the circuit closed before the run was read, as the client saw it and whatever the cause,
+  and how long after the flows started ("" for one that stayed open). Of the client fields, a
+  circuit ended by a relay or by the far side shows in flow_closed and not in broken_flows.
 - A row also carries relay_timed_out (handshake, setup and write deadlines that ran out),
   relay_expired (circuits closed for idleness or age) and relay_refused (connections and setups
   the relays turned away), summed over the relays. A run is limited when any of them is non-zero:
@@ -2408,17 +2408,17 @@ Training, test and null levels:
   than 3 clean runs of 5 gives no median claim in the README; under wan100 both-35ms and
   both-70ms may stay so, as a link stalled by a loss builds a tail in the queue of the relay
   pacer. The rule applies by the field clean_runs, and the checklist of the numbers holds it too.
-- relay_dropped_cells counts cells the relays dropped: cells whose layer did not open, cells with
-  an unparseable header, cells for an unknown circuit, control cells of a failed or refused setup
-  (a layer that does not open, a copy of a setup seen before, a full tag cache, an identifier in
-  use, a link that already carries a circuit, an unreachable next node), replies too long for a
-  cell (a cover reply goes back under the same number), cells still waiting in the queue of a
-  circuit that closed and, when a node forwards at once, cells towards the next node and replies
-  of the exit whose write met a link that node had already closed itself. With -delay such a cell
-  of a delay stage is counted here in both directions (without the measure the middle and the
-  entry do not count such a backward cell), and so are cells that reach a stage already stopped
-  by a failed handoff. A write that fails for any other reason closes the circuit and is counted
-  in relay_broken_circuits, not here.
+- relay_dropped_cells counts cells the relays dropped: cells whose layer did not open, cells with an
+  unparseable header, cells for an unknown circuit, control cells of a failed or refused setup (a
+  layer that does not open, a copy of a setup seen before, a full tag cache, an identifier in use, a
+  link that already carries a circuit, an unreachable next node), replies too long for a cell (a
+  cover reply goes back under the same number), cells still waiting in the queue of a circuit that
+  closed and, when a node forwards at once, cells towards the next node and replies of the exit
+  whose write met a link that node had already closed itself. With -delay such a cell of a delay
+  stage is counted here in both directions (without the measure the middle and the entry do not
+  count such a backward cell), and so are cells that reach a stage or a clock queue already stopped
+  by a failed handoff or send. A write that fails for any other reason closes the circuit and is
+  counted in relay_broken_circuits, not here.
 - relay_delay is the mean of the node delay ("0s" without the measure), relay_delayed_cells the
   cells the delay stages of the relays passed on, relay_delay_held_cells those of them that waited
   for the cell ahead. At h = 3 every echo makes five delayed cells: relay_delayed_cells = 5 × echoes

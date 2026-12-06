@@ -371,6 +371,10 @@ clock.
   client sends faster than the node's period. A cell that arrives at a full queue closes the
   circuit: a node never loses a cell of a circuit, since a loss would break the counter order on
   the later links. Such a close is counted with the closed circuits.
+- A queue whose send on the node's clock fails closes its link; the circuit is counted with the
+  closed ones at most once, and cells that reach the stopped queue are counted as dropped. The
+  link is closed by then and carries nothing more, so such a loss leaves no trace in the counter
+  order.
 - There is no shuffling across circuits: every circuit runs over its own TCP connections, so
   there is nothing to mix on a link. A mixing mode with reordering across circuits is planned
   ([#82](https://github.com/jimichi-org/jimichi/issues/82)).
@@ -399,7 +403,7 @@ A node can also hold data cells back (node delay):
 - The stage queue is bounded by -queue; a cell arriving at a full one closes the circuit and is
   counted with the closed circuits. Cells left in the stage when the circuit is torn down are
   counted as dropped. A stage whose handoff fails closes its link; the circuit is counted with the
-  closed ones once, and cells that reach the stopped stage are counted as dropped.
+  closed ones at most once, and cells that reach the stopped stage are counted as dropped.
 - The draw comes from crypto/rand, 8 bytes per cell; the node takes no seed.
 - The setup control cell (the node writes it before the stages exist), padding, and the opening
   and closing of connections are not delayed.
@@ -1241,7 +1245,8 @@ Circuit teardown:
 - A node closes a circuit itself when a cell arrives out of turn, a cell of another kind or one
   it cannot wrap comes back, a cell finds no room in its queue, a cell cannot be written to either
   neighbour, or the exit cannot seal a reply. The close takes the same path as a closed link and
-  is counted with the closed circuits.
+  is counted with the closed circuits. A node counts a circuit with the closed ones at most once,
+  however many of its parts notice the break.
 - A link that has opened no circuit by the setup deadline after its handshake is closed.
 - A frame that cannot be written within the write deadline is such a failed write: the peer has
   stopped reading, and a node sending on its own clock would otherwise wait for it. It is counted
