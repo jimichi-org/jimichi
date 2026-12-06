@@ -264,6 +264,17 @@ jobs:
               done
             done
           done
+      - name: optimized key memory of the password stretch
+        env:
+          GOEXPERIMENT: runtimesecret
+        run: |
+          log="$RUNNER_TEMP/keymem-stretch.log"
+          go test -count=1 -timeout 30m -v -run '^TestKeymemStretchLive$' ./lab/keymem > "$log" || { cat "$log"; exit 1; }
+          cat "$log"
+          if grep -Fq -- '--- SKIP: TestKeymemStretchLive' "$log"; then
+            exit 1
+          fi
+          test "$(grep -c -- '--- PASS: TestKeymemStretchLive' "$log")" -eq 25
       # the threat model cites these as the check of key memory: the log must show
       # both as passed, and a rename that leaves the pattern matching nothing fails
       - name: key memory flags
