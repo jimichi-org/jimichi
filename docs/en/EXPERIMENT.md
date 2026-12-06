@@ -1501,8 +1501,8 @@ lab -set keymem -suite gost -repeats 30 -seed 1 -rev eddddb226e7224140f8655b1566
 Each invocation fixes both policies and all three endpoints; `-repeats` accepts 1..100.
 Only `-set`, `-suite`, `-repeats`, `-seed`, `-rev`, `-out`, `-target` and help apply; other experiment flags
 and positional arguments are rejected. No arbitrary target, snapshot or search-pattern input exists.
-The Go entry point is `keymem.Run(context.Context, keymem.Config)`, with Suite, Repeats, Seed and
-Revision fields ([lab/keymem](../../lab/keymem)).
+The Go entry point is `keymem.Run(context.Context, keymem.Config)`, with Suite, Repeats, Seed,
+Revision and Target fields, and `keymem.RunStretch` for the stretch target ([lab/keymem](../../lab/keymem)).
 
 A unique directory below `-out` holds only `manifest.json`, `trials.jsonl` and `summary.json`
 (schema `keymem-cooperative-v1`). Rows retain every planned attempt; the summary is recomputable

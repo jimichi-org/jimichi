@@ -1476,8 +1476,8 @@ lab -set keymem -suite gost -repeats 30 -seed 1 -rev eddddb226e7224140f8655b1566
 Каждый вызов фиксирует обе политики и все три точки; `-repeats` допускает 1..100.
 Применимы только `-set`, `-suite`, `-repeats`, `-seed`, `-rev`, `-out`, `-target` и справка; флаги других
 экспериментов и позиционные аргументы отклоняются. Ввода произвольной цели, снимка или образца
-поиска нет. Точка входа Go: `keymem.Run(context.Context, keymem.Config)`, поля Suite, Repeats, Seed
-и Revision ([lab/keymem](../../lab/keymem)).
+поиска нет. Точка входа Go: `keymem.Run(context.Context, keymem.Config)`, поля Suite, Repeats, Seed,
+Revision и Target, для цели stretch `keymem.RunStretch` ([lab/keymem](../../lab/keymem)).
 
 Уникальный каталог под `-out` содержит только `manifest.json`, `trials.jsonl` и `summary.json`
 (схема `keymem-cooperative-v1`). Строки сохраняют каждую запланированную попытку; сводка заново
