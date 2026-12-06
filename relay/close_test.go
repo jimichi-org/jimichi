@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -213,6 +214,8 @@ func tcpLinkPair(t *testing.T, p jcrypto.CryptoProvider) (dialled, accepted *lin
 	return dialled, accepted
 }
 
+func countBroken(s *Stats) func() { return func() { s.add(&s.Broken) } }
+
 // a paced link that breaks under the pacer counts as a circuit the node
 // closed; the pacer of a link the node closed itself counts nothing
 func TestFailedPacedWriteBreaksTheCircuit(t *testing.T) {
@@ -228,7 +231,7 @@ func TestFailedPacedWriteBreaksTheCircuit(t *testing.T) {
 			p := c25519.New()
 			out, peer := tcpLinkPair(t, p)
 			stats := &Stats{}
-			pc := newPacer(out, 5*time.Millisecond, 4, stats)
+			pc := newPacer(out, 5*time.Millisecond, 4, stats, countBroken(stats))
 			defer pc.close()
 			tc.closer(out, peer)
 			select {
@@ -282,5 +285,175 @@ func TestFailedReplyWriteBreaksTheCircuit(t *testing.T) {
 	c := &circuit{hop: hop, in: in, inbound: 7}
 	if err := r.reply(c, nil); !errors.Is(err, errBroken) {
 		t.Fatalf("reply on a link the previous node closed: %v, want the circuit counted as broken", err)
+	}
+}
+
+// a pacer stopped on a failed write takes every later cell as dropped and
+// never refuses one: a queue of 4 used to take cells 0-3 and refuse 4 and 5,
+// and the caller counted that refusal as a second break, so now all 6 go to
+// Dropped at once and close finds nothing left. The circuit counts once when
+// the neighbour closed the link and not at all when this node closed it
+func TestStoppedPacerTakesCellsAsDropped(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		closer func(out, peer *link.Conn)
+		broken uint64
+	}{
+		{"the neighbour closed the link", func(_, peer *link.Conn) { _ = peer.Close() }, 1},
+		{"this node closed the link", func(out, _ *link.Conn) { _ = out.Close() }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := c25519.New()
+			out, peer := tcpLinkPair(t, p)
+			stats := &Stats{}
+			pc := newPacer(out, 5*time.Millisecond, 4, stats, countBroken(stats))
+			tc.closer(out, peer)
+			select {
+			case <-pc.done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("the pacer kept writing on a closed link")
+			}
+			const after = 6
+			for i := range after {
+				if !pc.push(dataCell(t, uint64(i)), true) {
+					t.Fatalf("cell %d refused after the pacer stopped", i)
+				}
+			}
+			pc.close()
+			if s := stats.Snapshot(); s.Broken != tc.broken || s.Dropped != after || s.Forwarded != 0 {
+				t.Errorf("broken %d, dropped %d, forwarded %d; want %d, %d and 0", s.Broken, s.Dropped, s.Forwarded, tc.broken, after)
+			}
+		})
+	}
+}
+
+// the backward pacer whose client went away counts the circuit; the 5 cells
+// that come back after it are dropped. Before, cells 40 and 41 filled the
+// queue of 2, cell 42 was refused and backward counted a second break, and
+// close dropped the 2 queued: broken 2, dropped 2. Now broken 1, dropped 5
+func TestBackwardIntoAStoppedPacerCountsTheCircuitOnce(t *testing.T) {
+	p := c25519.New()
+	r := &Relay{}
+	hop, _ := oneHop(t, p, 7)
+	next, nextPeer := tcpLinkPair(t, p)
+	in, inPeer := tcpLinkPair(t, p)
+	c := &circuit{hop: hop, in: in, next: next, inbound: 7, done: make(chan struct{})}
+	c.bwd = newPacer(in, 5*time.Millisecond, 2, &r.stats, func() { r.broke(c) })
+	_ = inPeer.Close()
+	select {
+	case <-c.bwd.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the pacer kept writing to a client that went away")
+	}
+	go r.backward(c)
+
+	const cells = 5
+	for i := range uint64(cells) {
+		if err := nextPeer.WriteCell(dataCell(t, 40+i)); err != nil {
+			t.Fatalf("backward cell %d: %v", 40+i, err)
+		}
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for r.stats.Snapshot().Dropped < cells && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	_ = nextPeer.Close()
+	select {
+	case <-c.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("backward kept running after the next hop went away")
+	}
+	c.bwd.close()
+	if s := r.stats.Snapshot(); s.Broken != 1 || s.Dropped != cells {
+		t.Errorf("broken %d, dropped %d; want 1 and %d", s.Broken, s.Dropped, cells)
+	}
+}
+
+// the pacer counts the circuit when its write fails; a control cell from the
+// next hop then breaks it again in backward, which finds the circuit already
+// counted: 1 + 0, where two counters of their own would give 2
+func TestPacerFailureAndBadBackwardCellCountOnce(t *testing.T) {
+	p := c25519.New()
+	r := &Relay{}
+	hop, _ := oneHop(t, p, 7)
+	next, nextPeer := linkPair(t, p)
+	in, inPeer := tcpLinkPair(t, p)
+	c := &circuit{hop: hop, in: in, next: next, inbound: 7, done: make(chan struct{})}
+	c.bwd = newPacer(in, 5*time.Millisecond, 2, &r.stats, func() { r.broke(c) })
+	defer c.bwd.close()
+	_ = inPeer.Close()
+	select {
+	case <-c.bwd.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the pacer kept writing to a client that went away")
+	}
+	go r.backward(c)
+
+	cell, err := wire.NewCell(wire.Header{Kind: wire.KindControl, Counter: 40}, make([]byte, wire.BodySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nextPeer.WriteCell(cell); err != nil {
+		t.Fatalf("backward cell: %v", err)
+	}
+	select {
+	case <-c.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("backward kept a circuit with a control cell in it")
+	}
+	if b := r.stats.Snapshot().Broken; b != 1 {
+		t.Errorf("%d broken circuits counted, want 1", b)
+	}
+}
+
+// handle finds the circuit by its link: a clean flag counts 1 and raises it, a
+// raised flag counts 0, and a link without a circuit still counts 1 so the
+// break is not lost
+func TestBrokeOnCountsACircuitOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		owned   bool
+		flagged bool
+		want    uint64
+	}{
+		{"a circuit not counted yet", true, false, 1},
+		{"a circuit already counted", true, true, 0},
+		{"a link without a circuit", false, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lc := new(link.Conn)
+			c := &circuit{}
+			c.broken.Store(tc.flagged)
+			r := &Relay{circuits: map[uint64]*circuit{}, owners: map[*link.Conn]uint64{}}
+			if tc.owned {
+				r.circuits[7] = c
+				r.owners[lc] = 7
+			}
+			r.brokeOn(lc)
+			if b := r.stats.Snapshot().Broken; b != tc.want {
+				t.Errorf("%d broken circuits counted, want %d", b, tc.want)
+			}
+			if tc.owned && !c.broken.Load() {
+				t.Error("the circuit is not marked as counted")
+			}
+		})
+	}
+}
+
+// 16 parts of the node finding each of two circuits broken at once count 2,
+// one per circuit, where a counter without the flag would give 16 x 2 = 32
+func TestBrokeCountsEachCircuitOnce(t *testing.T) {
+	r := &Relay{}
+	a, b := &circuit{}, &circuit{}
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			r.broke(a)
+			r.broke(b)
+		})
+	}
+	wg.Wait()
+	if n := r.stats.Snapshot().Broken; n != 2 {
+		t.Errorf("%d broken circuits counted, want 2", n)
 	}
 }
