@@ -36,3 +36,25 @@ func TestReturnFreedOnlyUnderZeroing(t *testing.T) {
 		}
 	}
 }
+
+// the fixed cost of Secret around nothing, with the measure on and off
+func BenchmarkSecretDo(b *testing.B) {
+	defer func() { _ = secmem.SetPolicy(secmem.Protected) }()
+	for _, on := range []bool{true, false} {
+		p := secmem.Protected
+		p.Secret = on
+		if err := secmem.SetPolicy(p); err != nil {
+			b.Fatal(err)
+		}
+		name := "off"
+		if on {
+			name = "on"
+		}
+		b.Run(name, func(b *testing.B) {
+			var buf [64]byte
+			for b.Loop() {
+				secmem.Secret(func() { buf[0]++ })
+			}
+		})
+	}
+}
