@@ -47,12 +47,14 @@ jobs:
           GOEXPERIMENT: runtimesecret
         run: |
           sudo prlimit --pid "$$" --memlock=536870912:536870912
-          go test -race -count=1 -timeout=20m ./...
-      # the fallback: Secret calls f as it is, and the binaries with work under
-      # Secret refuse the measure
+          go test -race -count=1 -timeout=20m $(go list ./... | grep -v -e /lab/nodeview -e /cmd/lab$)
+      # nodeview and cmd/lab account memory to the byte on the plain runtime of
+      # the published series; the fallback: Secret calls f as it is, and the
+      # binaries with work under Secret refuse the measure
       - name: unit tests without runtimesecret
         run: |
           sudo prlimit --pid "$$" --memlock=536870912:536870912
+          go test -race -count=1 -timeout=20m ./lab/nodeview/... ./cmd/lab
           go test -race -short -count=1 ./crypto/...
           go test -short -count=1 -run 'Secret' ./cmd/...
       # reading freed memory is out of reach of the race detector

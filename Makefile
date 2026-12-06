@@ -6,20 +6,22 @@ export CLUSTER NAMESPACE SUITE NET_PROFILE
 
 .PHONY: check test lint images kind-up kind-load deploy enroll introduce up redeploy start stop down logs stats sweep vault-demo netem-image netem netem-check netem-clear netem-lab-up netem-lab-down sweep-profiles
 
-# the client runs its secrets under runtime/secret; the step without the
-# experiment keeps the fallback compiling
+# the client runs its secrets under runtime/secret; nodeview and cmd/lab, whose
+# accounting is exact to the plain runtime of the published series, and the
+# fallback of secmem run without the experiment
 check test: export GOEXPERIMENT := runtimesecret
+PLAIN := ./crypto/secmem ./lab/nodeview/... ./cmd/lab
 
 check:
 	@test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
 	go vet ./...
-	go test -short ./...
-	GOEXPERIMENT= go vet ./... && GOEXPERIMENT= go test -short ./crypto/secmem
+	go test -short $$(go list ./... | grep -v -e /lab/nodeview -e /cmd/lab$$)
+	GOEXPERIMENT= go vet ./... && GOEXPERIMENT= go test -short $(PLAIN)
 
 test:
 	go vet ./...
-	go test -count=1 ./...
-	GOEXPERIMENT= go vet ./... && GOEXPERIMENT= go test -count=1 ./crypto/secmem
+	go test -count=1 $$(go list ./... | grep -v -e /lab/nodeview -e /cmd/lab$$)
+	GOEXPERIMENT= go vet ./... && GOEXPERIMENT= go test -count=1 $(PLAIN)
 
 lint:
 	gofmt -l .
