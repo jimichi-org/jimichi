@@ -262,9 +262,6 @@ func hexU64(b []byte) (uint64, bool) {
 	return v, true
 }
 
-// one region page by page: mincore over vec tells the resident pages, write
-// exports each with its trailer; a page write refuses with EFAULT is skipped
-// and counted. limit is what the attempt may still export
 type exportCounts struct {
 	Pages   uint64 `json:"pages"`
 	Bytes   uint64 `json:"bytes"`
@@ -272,6 +269,9 @@ type exportCounts struct {
 	Faults  uint64 `json:"faults"`
 }
 
+// one region page by page: mincore over vec tells the resident pages, write
+// exports each and trailer follows it; a page whose write faults is skipped
+// and counted. limit is what the attempt may still export
 func exportRegion(r region, page uint64, vec []byte, limit uint64, mincore func(addr, length uint64, vec []byte) error, write func(addr uint64) (fault bool, err error), trailer func(addr uint64) error) (c exportCounts, err error) {
 	for addr := r.Start; addr < r.End; {
 		n := min((r.End-addr)/page, uint64(len(vec)))
