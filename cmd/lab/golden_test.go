@@ -85,8 +85,9 @@ func TestModesPlanSummaryBytes(t *testing.T) {
 	}
 }
 
-// the tags of the cover reports as cae1ad0 wrote them: a tag added to a row
-// would change the bytes of every report without a word
+// the tags of the cover reports as cae1ad0 wrote them, and plan, omitted under
+// modes: a tag added to a row would change the bytes of every report without a
+// word
 var coverKeys = map[string]string{
 	"coverRow": `role traffic repeat base_seed seed suite mode rate cover_every relay_period jitter send_mean_gap
 payload_bytes duration flows hops rev goos num_cpu gomaxprocs loadavg_before,omitempty
@@ -108,7 +109,7 @@ load_guest_status load_guest_pre_cores load_guest_post_cores load_guest_cores lo
 load_guest_busy_cores load_guest_bound_cores load_host_status load_host_peak_cores
 load_host_mean_cores load_host_b_cores load_host_max_interval_s load_host_intervals load_flagged
 load_flagged_by load_checked`,
-	"coverSummary": `set suite hops flows clock_step corridor_s claims levels levels.traffic levels.mode levels.rate
+	"coverSummary": `set plan,omitempty suite hops flows clock_step corridor_s claims levels levels.traffic levels.mode levels.rate
 levels.cover_every levels.equivalence_claim levels.training_runs levels.training_runs_used
 levels.no_direction levels.unused_features levels.runs levels.broken_runs levels.limited_runs
 levels.label_mismatch_runs levels.net_mismatch_runs levels.net_setup_failed_runs levels.clean_runs

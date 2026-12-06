@@ -383,3 +383,89 @@ func TestSilentSetFromTheCommandLine(t *testing.T) {
 		t.Errorf("summary %s", encode(t, sum))
 	}
 }
+
+// the clock plan from the command line: two training runs of each level in the
+// order of the plan, then two repeats with the levels in the order drawn for
+// each. both-2x carries its relay period and no r_idx, the summary names its
+// plan and pairs the levels in the clock family
+func TestCoverClockPlanFromTheCommandLine(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs a live chain for every run of the set")
+	}
+	start := time.Now()
+	if step := clockStep(func() time.Duration { return time.Since(start) }, 20); step > coverClockLimit {
+		t.Skipf("the monotonic clock moves in steps of %v, above %v", step, coverClockLimit)
+	}
+	dir := t.TempDir()
+	var out, errOut bytes.Buffer
+	status := command([]string{"-set", "cover", "-cover-plan", "clock", "-flows", "3", "-hops", "3", "-duration", "1s",
+		"-send", "200ms", "-train", "2", "-repeats", "2", "-seed", "3", "-rev", "abc", "-out", dir}, &out, &errOut)
+	if status != 0 || errOut.Len() != 0 {
+		t.Fatalf("status %d, stderr %q", status, errOut.String())
+	}
+	files := map[string]string{}
+	for _, n := range reports(t, dir) {
+		m := regexp.MustCompile(`^(cells|summary)-cover-\d{8}-\d{6}\.json$`).FindStringSubmatch(n)
+		if m == nil {
+			t.Fatalf("report %s", n)
+		}
+		files[m[1]] = filepath.Join(dir, n)
+	}
+	read := func(kind string, v any) {
+		t.Helper()
+		raw, err := os.ReadFile(files[kind])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, v); err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+	}
+	var rows []coverRow
+	read("cells", &rows)
+	if len(rows) != 8 {
+		t.Fatalf("%d rows, want 8", len(rows))
+	}
+	var want []string
+	for _, l := range []string{"fixed-2x", "both-2x"} {
+		want = append(want, "training "+l+" 0", "training "+l+" 1")
+	}
+	levels := []string{"fixed-2x", "both-2x"}
+	for r := range 2 {
+		for _, i := range levelOrder(3, r, 2) {
+			want = append(want, "claim "+levels[i]+" "+strconv.Itoa(r))
+		}
+	}
+	for i, r := range rows {
+		if got := r.Role + " " + r.Traffic + " " + strconv.Itoa(r.Repeat); got != want[i] || r.OrderIndex != i {
+			t.Errorf("row %d: %s at %d, want %s at %d", i, got, r.OrderIndex, want[i], i)
+		}
+		period := "0s"
+		if r.Traffic == "both-2x" {
+			period = "95ms"
+		}
+		if r.RelayPeriod != period || r.Traffic == "both-2x" && (r.FeatureAUC.RIdx != nil || strings.Contains(strings.Join(r.Unused, ","), "r_idx")) {
+			t.Errorf("row %d: relay period %s, r_idx %s, unused %v", i, r.RelayPeriod, dash(r.FeatureAUC.RIdx), r.Unused)
+		}
+		if r.broken() || r.limited() || r.LabelMismatch {
+			t.Fatalf("row %d is not clean: %s", i, encode(t, r))
+		}
+	}
+	var sum coverSummary
+	read("summary", &sum)
+	families := map[string]int{}
+	for _, c := range sum.Tests {
+		families[c.Family]++
+	}
+	if sum.Plan != "clock" || len(sum.Levels) != 2 || families["null"] != 4 || families["clock"] != 2 || len(sum.Tests) != 6 {
+		t.Fatalf("summary %s", encode(t, sum))
+	}
+	for i, l := range sum.Levels {
+		if l.Traffic != levels[i] || l.EquivalenceClaim != (i == 1) || i == 1 && l.FeatureAUC.RIdx != nil {
+			t.Errorf("level %d: %s", i, encode(t, l))
+		}
+	}
+	if !strings.Contains(out.String(), ", plan clock") {
+		t.Errorf("the plan is not printed:\n%s", out.String())
+	}
+}
