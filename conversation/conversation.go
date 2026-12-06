@@ -75,6 +75,10 @@ type Config struct {
 	Dial      func() (Circuit, error)
 	Rate      time.Duration
 	CoverPuts bool
+	// with CoverPuts a request whose tag is DrainEvery-1 modulo DrainEvery
+	// carries no put, so a backlog in the peer's queue drains; 0 turns it
+	// off, else 4, 8 or 16
+	DrainEvery int
 	// zero picks the default for each of these
 	Window       int
 	Keepalive    time.Duration
@@ -113,6 +117,9 @@ type Stats struct {
 	// window kept a put back, replies with a record
 	Requests, Puts, PutRefused, WindowFull, Hits uint64
 	BadReplies                                   uint64
+	// requests the drain schedule sent without a put, asks of an unconfirmed
+	// responder the mailbox stored, records the initiator sealed to an ask
+	DrainSlots, Asks, Answers uint64
 	// requests whose circuit ended before their reply
 	Unanswered uint64
 	// circuits rebuilt, and circuits that ended in a refused reply
@@ -127,6 +134,7 @@ type counters struct {
 	requests, puts, putRefused, windowFull, hits atomic.Uint64
 	badReplies, unanswered, rebuilds, refusals   atomic.Uint64
 	outboxDropped, heldDropped, inboxDropped     atomic.Uint64
+	drainSlots, asks, answers                    atomic.Uint64
 }
 
 type item struct {
@@ -148,6 +156,7 @@ type put struct {
 type sticky struct {
 	rec       []byte
 	handshake bool
+	ask       bool
 	body      *item
 }
 
@@ -181,26 +190,33 @@ type Conversation struct {
 	firstPause time.Duration
 
 	// owned by the loop
-	session      *e2e.Session
-	peer         e2e.Card
-	epoch        uint64
-	circ         Circuit
-	gen          uint64
-	quit         chan struct{}
-	tag          uint16
-	pending      []*request
-	inflight     int
-	sticky       *sticky
-	stall        bool
-	lastSealed   time.Time
-	held         [][]byte
-	refusedAt    []time.Time
-	rebuildSince time.Time
-	pause        time.Duration
-	nextDial     time.Time
-	dialing      bool
-	finished     bool
-	tornDown     bool
+	session  *e2e.Session
+	peer     e2e.Card
+	epoch    uint64
+	circ     Circuit
+	gen      uint64
+	quit     chan struct{}
+	tag      uint16
+	pending  []*request
+	inflight int
+	sticky   *sticky
+	stall    bool
+	// the responder's ask after a lost fetch and when the mailbox stored the
+	// last one, the initiator's last answer, and how many of each this epoch
+	ask            bool
+	askedAt        time.Time
+	answeredAt     time.Time
+	asksInEpoch    int
+	answersInEpoch int
+	lastSealed     time.Time
+	held           [][]byte
+	refusedAt      []time.Time
+	rebuildSince   time.Time
+	pause          time.Duration
+	nextDial       time.Time
+	dialing        bool
+	finished       bool
+	tornDown       bool
 
 	events   chan circuitEvent
 	dialed   chan dialResult
@@ -275,6 +291,9 @@ func newConversation(cfg Config) (*Conversation, error) {
 	// an idle honest session must hear from its peer before it goes stale
 	if cfg.Keepalive >= cfg.StaleAfter {
 		return nil, fmt.Errorf("conversation: keepalive %v not below the stale bound %v", cfg.Keepalive, cfg.StaleAfter)
+	}
+	if d := cfg.DrainEvery; d != 0 && d != 4 && d != 8 && d != 16 {
+		return nil, fmt.Errorf("conversation: a drain slot every %d requests, want 0, 4, 8 or 16", d)
 	}
 	if cfg.Rate < MinRate(cfg.ReplyTimeout) {
 		return nil, fmt.Errorf("conversation: a reply timeout of %v holds more than %d requests in flight", cfg.ReplyTimeout, replyBuffer-1)
@@ -415,6 +434,9 @@ func (c *Conversation) Stats() Stats {
 		OutboxDropped: c.n.outboxDropped.Load(),
 		HeldDropped:   c.n.heldDropped.Load(),
 		InboxDropped:  c.n.inboxDropped.Load(),
+		DrainSlots:    c.n.drainSlots.Load(),
+		Asks:          c.n.asks.Load(),
+		Answers:       c.n.answers.Load(),
 		LastOpened:    last,
 	}
 	if s != nil {
@@ -568,6 +590,9 @@ func (c *Conversation) endCircuit(now time.Time, cause error) {
 		cause = refused
 	}
 	c.detach()
+	if len(c.pending) > 0 {
+		c.lostFetch(now)
+	}
 	for _, r := range c.pending {
 		c.unknown(r.put)
 	}

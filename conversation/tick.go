@@ -26,15 +26,44 @@ func (c *Conversation) onTick() {
 	if c.session != nil {
 		c.session.Tick()
 		c.syncEpoch(now)
-		p = c.choosePut(now)
+		if c.drainSlot() {
+			c.n.drainSlots.Add(1)
+			// the number the tick would have sealed under is spent with the
+			// same work, so a slot costs what the tick would have
+			if c.decide() == sealNew {
+				_ = c.session.Spend()
+			}
+		} else {
+			p = c.choosePut(now)
+		}
 	}
 	c.send(p, now)
 }
 
-func (c *Conversation) choosePut(now time.Time) *put {
+const (
+	maxAsks    = 2
+	maxAnswers = 2
+)
+
+type choice uint8
+
+const (
+	windowFull choice = iota + 1
+	copySticky
+	sealNew
+)
+
+// the tag reaches the mailbox in clear, so a slot without a put tells it
+// nothing the tag did not; without cover puts the queue drains between
+// messages anyway
+func (c *Conversation) drainSlot() bool {
+	d := c.cfg.DrainEvery
+	return c.cfg.CoverPuts && d > 0 && int(c.tag)%d == d-1
+}
+
+func (c *Conversation) decide() choice {
 	if c.inflight >= c.cfg.Window {
-		c.n.windowFull.Add(1)
-		return nil
+		return windowFull
 	}
 	// the session stops offering kk2 once the initiator's first record opened:
 	// the initiator holds it, whatever the mailbox said
@@ -48,20 +77,73 @@ func (c *Conversation) choosePut(now time.Time) *put {
 			c.sticky = &sticky{rec: rec, handshake: true}
 		}
 	}
-	if c.sticky == nil {
-		// the initiator's first record after kk2 is what lets the responder
-		// seal, and without cover puts nothing else would follow it soon
-		confirming := c.session.NeedsRecord()
-		p := c.fresh(now)
-		if p == nil || !c.stall && !confirming {
-			return p
-		}
-		c.sticky = &sticky{rec: p.rec, body: p.body}
+	if c.sticky != nil {
+		return copySticky
 	}
+	return sealNew
+}
+
+func (c *Conversation) choosePut(now time.Time) *put {
+	switch c.decide() {
+	case windowFull:
+		c.n.windowFull.Add(1)
+		return nil
+	case copySticky:
+		return &put{rec: c.sticky.rec, epoch: c.epoch, sticky: c.sticky}
+	}
+	need, ask, answer := c.wanted(now)
+	p := c.fresh(now, need)
+	if p == nil || !c.stall && !need {
+		return p
+	}
+	if answer {
+		c.answeredAt = now
+		c.answersInEpoch++
+		c.n.answers.Add(1)
+	}
+	c.sticky = &sticky{rec: p.rec, body: p.body, ask: ask}
 	return &put{rec: c.sticky.rec, epoch: c.epoch, sticky: c.sticky}
 }
 
-func (c *Conversation) fresh(now time.Time) *put {
+func (c *Conversation) unconfirmed() bool {
+	return c.session != nil && c.session.Role() == e2e.RoleResponder && c.session.State() == e2e.StateEstablished
+}
+
+// a reply lost with its circuit or unparsed may have held the confirming
+// record, which the mailbox removed when it handed it out. Asks are few, so a
+// mailbox that spoils replies buys few puts
+func (c *Conversation) lostFetch(now time.Time) {
+	if !c.cfg.CoverPuts && c.unconfirmed() && c.asksInEpoch < maxAsks && (c.askedAt.IsZero() || now.Sub(c.askedAt) >= c.cfg.ReplyTimeout) {
+		c.ask = true
+	}
+}
+
+// the record a tick must seal and put as copies until stored: the confirming
+// record, the responder's ask, or the initiator's answer to one. With cover
+// puts the next put brings a record anyway. An answer is a seal the mailbox
+// can call for by handing out an ask, so it is rare
+func (c *Conversation) wanted(now time.Time) (need, ask, answer bool) {
+	if c.session.NeedsRecord() {
+		return true, false, false
+	}
+	if c.cfg.CoverPuts {
+		return false, false, false
+	}
+	if c.unconfirmed() {
+		// an ask stored a reply timeout ago and still no record: the answer
+		// or the ask was lost on fetch
+		if !c.ask && !c.askedAt.IsZero() && now.Sub(c.askedAt) >= c.cfg.ReplyTimeout && c.asksInEpoch < maxAsks {
+			c.ask = true
+		}
+		return c.ask, c.ask, false
+	}
+	if c.session.Asked() && c.answersInEpoch < maxAnswers && (c.answeredAt.IsZero() || now.Sub(c.answeredAt) >= c.cfg.ReplyTimeout) {
+		return true, false, true
+	}
+	return false, false, false
+}
+
+func (c *Conversation) fresh(now time.Time, need bool) *put {
 	s := c.session
 	if s.CanSealReal() {
 		if it := c.takeBody(); it != nil {
@@ -73,7 +155,7 @@ func (c *Conversation) fresh(now time.Time) *put {
 			c.giveBack(it)
 		}
 	}
-	if !c.cfg.CoverPuts && !s.NeedsRecord() && now.Sub(c.lastSealed) < c.cfg.Keepalive {
+	if !c.cfg.CoverPuts && !need && now.Sub(c.lastSealed) < c.cfg.Keepalive {
 		return nil
 	}
 	rec, err := s.SealDummy()
@@ -132,7 +214,9 @@ func (c *Conversation) onReply(b []byte) {
 		c.inflight--
 	}
 	rep, err := mailbox.ParseReply(b)
-	if err == nil {
+	if err != nil {
+		c.lostFetch(now)
+	} else {
 		err = rep.Answers(r.asked(c.peer.Queue))
 	}
 	switch {
@@ -185,6 +269,9 @@ func (c *Conversation) take(rec []byte, now time.Time) bool {
 	c.mu.Lock()
 	c.lastOpened = now
 	c.mu.Unlock()
+	if !c.unconfirmed() {
+		c.ask, c.askedAt, c.asksInEpoch = false, time.Time{}, 0
+	}
 	if ev.Kind == e2e.EventMessage {
 		c.deliver(ev.Body)
 	}
@@ -220,6 +307,11 @@ func (c *Conversation) outcome(p *put, status byte) {
 		}
 	case p.sticky != nil:
 		c.sticky = nil
+		if p.sticky.ask {
+			c.ask, c.askedAt = false, c.now()
+			c.asksInEpoch++
+			c.n.asks.Add(1)
+		}
 		if p.sticky.handshake {
 			c.session.Stored(p.rec)
 		} else {
@@ -252,6 +344,8 @@ func (c *Conversation) syncEpoch(now time.Time) {
 		return
 	}
 	c.epoch = epoch
+	c.ask, c.askedAt, c.asksInEpoch = false, time.Time{}, 0
+	c.answeredAt, c.answersInEpoch = time.Time{}, 0
 	if c.sticky != nil && c.sticky.body != nil {
 		c.giveBack(c.sticky.body)
 	}
