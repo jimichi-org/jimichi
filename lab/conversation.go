@@ -58,7 +58,10 @@ type ConversationRun struct {
 	RebuiltAt                                                           [][]time.Duration
 	Rebuilds, Refusals, BadReplies, PutRefused, WindowFull              uint64
 	OutboxDropped, HeldDropped, InboxDropped, Stale, ConversationErrors uint64
-	Mailbox                                                             mailbox.Counters
+	// asks of unconfirmed responders the mailbox stored, the initiators'
+	// answers, and the asks that opened at the initiators
+	Asks, Answers, AsksReceived uint64
+	Mailbox                     mailbox.Counters
 	// store.Stats().Records after the conversations close, before store.Close
 	RecordsLeft int
 	FetchLocked bool
@@ -653,6 +656,9 @@ func executeConversation(cfg Config) (*Run, error) {
 		cr.HeldDropped += st.HeldDropped
 		cr.InboxDropped += st.InboxDropped
 		cr.Stale += st.Session.Stale
+		cr.Asks += st.Asks
+		cr.Answers += st.Answers
+		cr.AsksReceived += st.Session.AsksReceived
 		if s.conv.Err() != nil {
 			cr.ConversationErrors++
 		}

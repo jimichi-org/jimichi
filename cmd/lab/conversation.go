@@ -330,6 +330,9 @@ type conversationRow struct {
 	HeldDropped         uint64   `json:"held_dropped"`
 	InboxDropped        uint64   `json:"inbox_dropped"`
 	Stale               uint64   `json:"stale"`
+	Asks                uint64   `json:"asks"`
+	Answers             uint64   `json:"answers"`
+	AsksReceived        uint64   `json:"asks_received"`
 	MailboxPutFull      uint64   `json:"mailbox_put_full"`
 	MailboxPutRefused   uint64   `json:"mailbox_put_refused"`
 	MailboxBad          uint64   `json:"mailbox_bad"`
@@ -555,7 +558,7 @@ func analyseConversation(run *lab.Run, level conversationLevel, bin time.Duratio
 		ClientClosed: make([]bool, len(cr.Closures)), ClientClosedAfter: make([]string, len(cr.Closures)),
 		Rebuilds: cr.Rebuilds, Refusals: cr.Refusals, BadReplies: cr.BadReplies, ConversationErrors: cr.ConversationErrors,
 		PutRefused: cr.PutRefused, WindowFull: cr.WindowFull, OutboxDropped: cr.OutboxDropped, HeldDropped: cr.HeldDropped,
-		InboxDropped: cr.InboxDropped, Stale: cr.Stale,
+		InboxDropped: cr.InboxDropped, Stale: cr.Stale, Asks: cr.Asks, Answers: cr.Answers, AsksReceived: cr.AsksReceived,
 		MailboxPutFull: cr.Mailbox.PutFull, MailboxPutRefused: cr.Mailbox.PutRefused, MailboxBad: cr.Mailbox.Bad,
 		MailboxExpired: cr.Mailbox.Expired, MailboxEvicted: cr.Mailbox.Evicted, MailboxRecordsLeft: cr.RecordsLeft,
 		KeysLocked: run.KeysLocked, FetchLocked: cr.FetchLocked,
