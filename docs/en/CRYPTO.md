@@ -1159,6 +1159,11 @@ jimichi card compute QueueID under secmem.Secret (mailbox.QueueIDSecret), and th
 at the next collection. The exit computes QueueID on every request without Secret: that is the
 cell path ([#37](https://github.com/jimichi-org/jimichi/issues/37)).
 
+The `-message` text of the client (with -peer and without) is a string in argv: it shows in
+/proc/pid/cmdline and is never zeroed; it is the text of the testbed. Copies of plaintext on
+stacks and in registers outside the end-to-end layer (conversation, cmd/client) live until
+overwritten.
+
 runtime/secret is experimental and outside the Go 1 compatibility promise; the toolchain is
 pinned at 1.27.4. The heap is erased only when the collector frees it: while an object is
 reachable or not yet swept, it stays as it is. A panic value from inside Secret and globals are
