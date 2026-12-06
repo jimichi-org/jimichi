@@ -1519,6 +1519,10 @@ erasure, erasure time or resistance to root follows. Exporter-induced/compiler c
 distinguished from library copies; transformed state and runtime-export omissions are not detected
 ([LIMITATIONS](LIMITATIONS.md), [CRYPTO](CRYPTO.md), "Known gaps").
 
+Under every policy, `none` included, two copies of F are zeroed: the QueueID transcript in
+crypto.NewContext and a payload the exit does not deliver. No feature of block 4 searches for
+them, and the baseline `none` otherwise stays the unprotected behaviour.
+
 #### The stretch target: the password stretch and the container open
 
 `lab -set keymem -target stretch` ([#158](https://github.com/jimichi-org/jimichi/issues/158))
@@ -1527,7 +1531,9 @@ The target `cell` above stays the default with the schema `keymem-cooperative-v1
 schema `keymem-stretch-v1`. The lab binary for keymem is built with GOEXPERIMENT=runtimesecret;
 `all` in block 4 always means five measures, and on a build without the experiment `all` of either
 target gives `protection_unavailable`. A repeat of the `cell` target at a new revision runs on a
-build with the experiment; the eddddb2 numbers keep their revision label.
+build with the experiment; the eddddb2 numbers keep their revision label. `all` in the eddddb2
+series is today's `offheap,lock,dontdump,zero`, and its rows are not compared with rows of the
+new `all`.
 
 | Component | Method |
 |---|---|
@@ -1538,7 +1544,7 @@ build with the experiment; the eddddb2 numbers keep their revision label.
 | R1 | `go-exported-object-payloads-v1`, as in the cell target |
 | R2 | `self-resident-private-v1`: the private writable mappings of /proc/self/smaps (rw-p, anonymous and file-backed) without VmFlags dd, as a core dump takes them, less the mappings of the snapshot; only resident pages by mincore(2); every page is written by write(2) straight from its address, EFAULT skips the page and is counted; the smaps text and the mincore vector live in mmap outside the heap, made before the endpoint; at most 256 MiB per attempt |
 | Parsing | at the controller under Protected, streaming, exact contiguous occurrences; a match never spans a mapping boundary or a skipped page |
-| Manifest | the natural and forced collections at three moments, runtime_secret, /proc/swaps |
+| Records | the trials (trials.jsonl) record the natural and forced collections at three moments: opened, before R2, before R1; the manifest records runtime_secret and /proc/swaps |
 
 R1 dumps every object not marked free: it does not see freed objects and does see unreachable
 unswept ones. Erasure on free is indistinguishable there from its absence, hence R2.
@@ -1563,7 +1569,10 @@ Bounds of the features:
   \|P\| <= 27; with \|P\| = 32 the input is 133 bytes and the first 5 bytes of the pattern are
   lost. `blake2b_h0` describes passwords of up to 27 bytes only, while PasswordMax = 256;
 - under `none` the child's secmem copy of the password lies on the heap, and Release does not wipe
-  it: `password` under none at opened is the libraries or the caller's buffer;
+  it: `password` under none at opened is the libraries or the caller's buffer. Likewise `w` under
+  none at opened is the provider's unzeroed output (secmem.Zero in PasswordKey does nothing under
+  none) or vault.open's secmem copy of W, which Release does not wipe, and cannot be told apart
+  from the library;
 - the Argon2id matrix, the U blocks and T_1 are not searched by exact pattern: a pattern needs
   BLAKE2b or Streebog in the lab, and there are no implementations of our own. The secmem tests
   show the runtime erasing heap and stack on an object of their own; only the series shows the
@@ -1839,7 +1848,7 @@ more than three layers into a setup cell, so the block has no level above three 
 | Key agreement | go test -bench, nanoseconds per operation, GOST against X25519 |
 | Setup at a node | BenchmarkSetupAtNode (relay), `<suite>/keys=1/keymem=<level>`, `keys=2/layer=current` and `keys=2/layer=previous`: nanoseconds, bytes and allocations of one setup s_k with k live onion keys, that is the ring opening the layer under every live key, the hop key and the release of the cell key, with no link, extension or network; with an identity key; the cell of a one-node setup, the longest layer. With two keys the ring tries both to the end, and a wrong key fails only at the AEAD. Bytes and allocations count the Go heap only: secmem buffers off the heap are not in them |
 | Setup during the grace period | a model, not a measurement: s̄ = (1 - d) s_1 + d s_2, d = (TTL + Skew)/R, s_2 the mean of the setup medians under the current and under the previous key, that is the setups of the grace period split evenly between the keys; on the testbed TTL is 20 minutes, Skew 2 minutes, R 1 hour, d = 22/60. It holds when setups arrive evenly, and `-set bench` writes it with the label model_uniform_arrivals. The testbed clients build their circuits at start, so s̄ describes a node with even setups, not the testbed |
-| Layer operations | nanoseconds, bytes and allocations per cell, by position: the client BenchmarkSeal `hops=1, 2, 3` with the full payload MaxPayload(h) and BenchmarkOpenExit `hops=3`; the entry and the middle BenchmarkPeel `pos=entry, middle`; the exit BenchmarkOpenLast and BenchmarkSealReply with a reply of 128 bytes; the middle and the entry on the way back BenchmarkWrap `pos=middle, entry`. Link encryption, system calls and node mutexes are not in it; the random refill inside Peel and Wrap is |
+| Layer operations | nanoseconds, bytes and allocations per cell, by position: the client BenchmarkSeal `hops=1, 2, 3` with the full payload MaxPayload(h) and BenchmarkOpenExit `hops=3`; the entry and the middle BenchmarkPeel `pos=entry, middle`; the exit BenchmarkOpenLast and BenchmarkSealReply with a reply of 128 bytes; the middle and the entry on the way back BenchmarkWrap `pos=middle, entry`. Link encryption, system calls and node mutexes are not in it; the random refill inside Peel and Wrap is; in this series (revision 7435107) OpenLast went through Peel with the refill, the current code has none in OpenLast |
 | Latency by hop count | the latency part: 1, 2 and 3 nodes, immediate sending, nodes forwarding at once, `-flows` flows with exponential gaps of mean `-send`, every echo of the run; p50, p95, p99 of the run with the tail rule; the increment per hop Δ_r(h) = L_r(h) - L_r(h - 1) within the pair of one repeat, the median of the differences |
 | Chain throughput | the chain part: a chain of three nodes, every node and client in one process, a closed loop, no cover; the process is pinned to the allowed mask without the reserved core, GOMAXPROCS the number of its CPUs; X = N/(D - w) messages per second from the echoes that arrived in the window, on a ladder of the number of flows F; U_proc = ΔCPU of the process / ((D - w) GOMAXPROCS). It is the capacity of the whole testbed process on the host, not a figure of a node |
 | Goodput | in the chain and node parts: G_mean = Σ_f N_f P / ((D - w) F) and G_min = min_f N_f P / (D - w) bytes per second per client, P = MaxPayload(h) bytes one way, an echo not counted a second time |
@@ -2186,12 +2195,12 @@ interval].
 
 | Layer operation | c25519, ns | GOST, ns | GOST / c25519 |
 |---|---|---|---|
-| Seal, client, 1 hop | 515 | 7 835 | 15.18 [15.16, 15.25] |
-| Seal, 2 hops | 919 | 15 269 | 16.7 [16.6, 16.8] |
-| Seal, 3 hops | 1 315 | 22 481 | 17.2 [17.1, 17.3] |
+| Seal, client, 1 hop (revision 7435107, frame not zeroed) | 515 | 7 835 | 15.18 [15.16, 15.25] |
+| Seal, 2 hops (revision 7435107, frame not zeroed) | 919 | 15 269 | 16.7 [16.6, 16.8] |
+| Seal, 3 hops (revision 7435107, frame not zeroed) | 1 315 | 22 481 | 17.2 [17.1, 17.3] |
 | Peel, entry | 740 | 8 011 | 10.8 [10.7, 10.9] |
 | Peel, middle | 742 | 7 752 | 10.5 [10.4, 10.5] |
-| OpenLast, exit | 868 | 7 681 | 8.83 [8.81, 8.89] |
+| OpenLast, exit (revision 7435107, with the refill) | 868 | 7 681 | 8.83 [8.81, 8.89] |
 | SealReply, exit, 128-byte reply | 1 384 | 8 247 | 5.96 [5.92, 5.99] |
 | Wrap, middle | 650 | 7 772 | 11.9 [11.9, 12.0] |
 | Wrap, entry | 467 | 7 744 | 16.7 [16.7, 16.8] |

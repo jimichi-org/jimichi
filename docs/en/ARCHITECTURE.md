@@ -575,8 +575,11 @@ Handling one request:
 - A reply carries only the tag, the status and the record: no queue depth, no time, no
   identifiers.
 - The array of a record is zeroed when it is fetched, when it expires, when its queue is evicted
-  and when the node stops. Copies of the request remain in the cell body, in the link buffer and
-  in the hash transcript on the heap, and nobody zeroes them.
+  and when the node stops. The request the mailbox is given and the hash transcript are zeroed,
+  the opened frame of the exit layer under zeroing; the copy of F in the block buffer of the hash,
+  stack copies of the parsed request and, on GOST, the MGM working buffers of the exit layer
+  remain on the heap. The cell and the link buffer hold only the
+  ciphertext of the exit layer.
 - Work per request is bounded, not constant: one hash, operations on maps and lists, a copy of one
   record for a put or a fetched head, and at most -mailbox-depth removals of expired records at
   the head of the fetched queue. No request walks the queues; only the timed sweep does. The

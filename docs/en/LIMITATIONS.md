@@ -120,18 +120,20 @@ English | [Русский](../ru/LIMITATIONS.md)
   ([#36](https://github.com/jimichi-org/jimichi/issues/36)). mlock does not stop reading by a
   process with sufficient privileges either. Against root on the machine hosting a node,
   process-level measures do not work; that is the expected result.
-- Plaintext and the fetch capability F are not wiped everywhere. Under zeroing these are zeroed:
-  a body the full inbox of a conversation does not take; the copies of a request in the
-  fixed-schedule queue of the client (after the seal, when a full queue drops one, at Close); the
-  frame wire.Circuit.Seal wraps in the layers, on an error too; the opened frame of the exit in
-  OpenLast. Always zeroed are the QueueID transcript with F in crypto.NewContext and a payload the
-  exit does not deliver (a cell replayed by a middle node, an exit without Deliver). Not zeroed:
-  the copy of a body in the outbox until the mailbox has stored the record; bodies in the Messages
-  channel unread when the conversation ends; the copy of F in the block buffer of the QueueID hash
-  and stack copies of mailbox.Request; the ciphertext of replies and layers, which carries no
-  secret. The body Receive returns is allocated under secmem.Secret and erased once the receiver
-  drops it; by contract the receiver zeroes it. The list and the reasons are in CRYPTO, "Known
-  gaps".
+- Plaintext and the fetch capability F are not wiped everywhere. Under zeroing these are zeroed: a
+  body the full inbox of a conversation does not take; the copies of a request in the fixed-schedule
+  queue of the client (after the seal, when a full queue drops one, at Close); the frame
+  wire.Circuit.Seal wraps in the layers, on an error too; the opened frame of the exit in OpenLast;
+  a reply the full reply channel of client.Client drops. Always zeroed are the QueueID transcript
+  with F in crypto.NewContext and a payload the exit does not deliver (a cell replayed by a middle
+  node, an exit without Deliver). Not zeroed: the copy of a body in the outbox until the mailbox has
+  stored the record; bodies in the Messages channel unread when the conversation ends; the copy of F
+  in the block buffer of the QueueID hash and stack copies of mailbox.Request; with -exit echo, the
+  relay default, the delivered payload the exit sends back as its reply, the frame sealReply wraps
+  it in, and the plaintext reply OpenExit gives the client, which cmd/client does not zero; the
+  ciphertext of replies and layers, which carries no secret. The body Receive returns is allocated
+  under secmem.Secret and erased once the receiver drops it; by contract the receiver zeroes it. The
+  list and the reasons are in CRYPTO, "Known gaps".
 - Sending on a node's own clock requires the node's period to be shorter than the client's, with a
   margin of a few percent. The node does not know how fast a client sends: if the client sends more
   often, the node's queue fills up and the circuit closes, since the node cannot lose a cell of a
@@ -835,12 +837,15 @@ English | [Русский](../ru/LIMITATIONS.md)
   before they return; copies of the password, the Argon2id matrix and the PBKDF2 state on the heap
   during the stretch, k_s in HMAC buffers and the identity key in library copies (on c25519 the
   unclamped key in the hkdf reader and the scalar in crypto/ecdh, on GOST the candidate in the
-  Streebog buffers and the math/big scalar) live until that collection and can reach swap, the
-  page file and the hibernation file ([#36](https://github.com/jimichi-org/jimichi/issues/36)).
-  Without the measure secret, in a build without GOEXPERIMENT=runtimesecret and on Windows they
-  stay until the memory is reused. The stretch target of the `keymem` assay (EXPERIMENT, block 4)
-  will show what of this is visible after an open; it has no series yet, and external memory
-  acquisition remains unmeasured ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
+  Streebog buffers and the math/big scalar) live until that collection and can reach swap, the page
+  file and the hibernation file ([#36](https://github.com/jimichi-org/jimichi/issues/36)). The
+  end-to-end layer, the handshake and every record, also runs under secmem.Secret, with no forced
+  collection: the copies of the identity key and the handshake ck made there are erased at the next
+  natural collection. Without the measure secret, in a build without GOEXPERIMENT=runtimesecret and
+  on Windows they stay until the memory is reused. The stretch target of the `keymem` assay
+  (EXPERIMENT, block 4) will show what of this is visible after an open; it has no series yet, and
+  external memory acquisition remains unmeasured
+  ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
 - The measure secret rests on the experimental runtime/secret: the client and jimichi vault are
   built with GOEXPERIMENT=runtimesecret on Go 1.27.4, the package is outside the Go 1 compatibility
   promise and erases only on linux/amd64 and linux/arm64. A build without the experiment refuses

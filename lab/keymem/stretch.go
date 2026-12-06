@@ -509,6 +509,7 @@ func newStretchReport(c Config) StretchReport {
 			"exact copies only: no Argon2id matrix block, PBKDF2 U block or T_1 is searched, a pattern for them needs BLAKE2b or Streebog in the lab",
 			"blake2b_h0 describes passwords of at most 27 bytes; the password of the run has 24",
 			"under none the caller's secmem copy of the password lies on the heap and Release does not wipe it: password at opened is the libraries or that buffer",
+			"under none w at opened is the provider's unzeroed output or vault.open's secmem copy of W, which Release does not wipe, and cannot be told apart from the library",
 			"go-exported-object-payloads-v1 dumps objects not yet swept, so a heap erased when it is freed looks the same there as one never erased",
 			"self-resident-private-v1 reads resident private writable pages without dd at one moment; swap, hiberfil, kernel buffers and other processes are outside it",
 			"contributions are conditional: all - S with secret on, all - Z with zero on; offheap, lock and dontdump are not separated",
