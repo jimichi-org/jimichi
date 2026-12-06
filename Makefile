@@ -56,7 +56,7 @@ up:
 	$(MAKE) deploy
 
 redeploy:
-	bash scripts/redeploy.sh
+	MAKE="$(MAKE)" bash scripts/redeploy.sh
 
 start:
 	docker start $(CLUSTER)-control-plane $(CLUSTER)-worker $(CLUSTER)-worker2
