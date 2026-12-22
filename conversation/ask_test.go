@@ -288,3 +288,133 @@ func TestTheInitiatorAnswersRarely(t *testing.T) {
 		}
 	})
 }
+
+// an initiator without cover puts and a responder with them, nothing lost:
+// the responder's dummies ask until the confirming record opens, and those on
+// their way when the initiator sealed it open after. The first record without
+// the ask withdraws them, so the initiator answers none
+func TestAsksInFlightBuyNoAnswer(t *testing.T) {
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		for _, way := range []int{1, 2} {
+			n := newNet(t, p, nil)
+			pi, pr := parties(t, p)
+			ini := n.join("initiator", pi, way, way, coverPuts(false))
+			resp := n.join("responder", pr, way, way, nil)
+			n.start(t, ini, resp)
+			late := ini.session().AsksReceived
+			n.run(100)
+			sti, si := ini.c.Stats(), ini.session()
+			if sti.Answers != 0 || si.AsksReceived <= late || si.DummiesSent != 1 {
+				t.Fatalf("%d ticks each way: %d asks before the confirmation, initiator %+v", way, late, sti)
+			}
+		}
+	})
+}
+
+// from the reply that carries the confirming record on, the circuit of pr
+// stays open and brings nothing more; the tick of that reply is in the result
+func (n *testNet) silence(pr *testPeer) *int {
+	const never = 1 << 30
+	silentAt := 0
+	n.wrap(func(next deliverFunc) deliverFunc {
+		return func(circuit uint64, payload []byte) []byte {
+			reply := next(circuit, payload)
+			f := pr.circ()
+			if f == nil || circuit != f.id || silentAt > 0 {
+				return reply
+			}
+			if rep, err := mailbox.ParseReply(reply); err == nil && rep.Status&mailbox.StatusRecord != 0 && rep.Record[0] == 0x03 {
+				silentAt = n.tick
+				f.down = never
+				for _, fl := range f.flights {
+					// the replies before this one still come
+					if fl.back > n.tick {
+						fl.back = never
+					}
+				}
+			}
+			return reply
+		}
+	})
+	return &silentAt
+}
+
+// a circuit that goes silent is noticed only by the reply timeout. Hand
+// trace: the confirming record is handed out on step 6 in the reply to the
+// request of step 5, which has waited 50 ticks on 55; the rebuild waits 5
+// ticks, step 60, and from the first tick on the new circuit, 61, the trace
+// is the one of TestALostConfirmingRecordIsAskedFor from its step 13: ping on
+// 67, 61 ticks or 12.2 s after the loss. With the first ask hidden from the
+// initiator the trace is the one of TestALostAskIsAskedAgain: ping on 119,
+// 113 ticks or 22.6 s after the loss
+func TestASilentCircuitAddsTheReplyTimeout(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		twice bool
+		ping  int
+		asks  uint64
+	}{{"one loss", false, 67, 1}, {"the ask lost too", true, 119, 2}} {
+		t.Run(c.name, func(t *testing.T) {
+			eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+				n := newNet(t, p, nil)
+				pi, pr := parties(t, p)
+				ini := n.join("initiator", pi, 1, 0, coverPuts(false))
+				resp := n.join("responder", pr, 1, 1, coverPuts(false))
+				silentAt := n.silence(resp)
+				if c.twice {
+					n.hide(ini, func(rec []byte) bool { return rec[0] == 0x03 && number(rec) == 0 })
+				}
+				pair(t, ini, resp)
+				resp.send(t, "ping")
+				n.until("ping at the initiator", 150, func() bool { return ini.count("ping") == 1 })
+				if *silentAt != 6 || len(resp.dials) != 1 || resp.dials[0] != 60 || n.tick != c.ping {
+					t.Fatalf("silent from %d, rebuilt on %v, ping on %d", *silentAt, resp.dials, n.tick)
+				}
+				if st := resp.c.Stats(); st.Asks != c.asks || ini.c.Stats().Answers != 1 {
+					t.Fatalf("initiator %+v, responder %+v", ini.c.Stats(), st)
+				}
+			})
+		})
+	}
+}
+
+// the limits of asks and answers are per epoch: a mailbox that spoils every
+// reply with a data record to the responder uses up both, the initiator goes
+// stale 40 s after the second ask and starts a new handshake, and the
+// confirming record of the new epoch, spoiled too, is asked for and answered
+// again
+func TestAnotherEpochAsksAndAnswersAgain(t *testing.T) {
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		n := newNet(t, p, nil)
+		pi, pr := parties(t, p)
+		ini := n.join("initiator", pi, 1, 1, func(c *Config) {
+			c.CoverPuts, c.StaleAfter = false, 40*time.Second
+		})
+		resp := n.join("responder", pr, 1, 1, func(c *Config) {
+			c.CoverPuts = false
+			// the asks are its only records within an epoch
+			c.Keepalive = 85 * time.Second
+		})
+		n.wrap(func(next deliverFunc) deliverFunc {
+			return func(circuit uint64, payload []byte) []byte {
+				reply := next(circuit, payload)
+				rep, err := mailbox.ParseReply(reply)
+				if f := resp.circ(); err == nil && f != nil && circuit == f.id && rep.Status&mailbox.StatusRecord != 0 && rep.Record[0] == 0x03 {
+					reply[0] = 0
+				}
+				return reply
+			}
+		})
+		pair(t, ini, resp)
+		n.run(200)
+		if a, b := resp.c.Stats().Asks, ini.c.Stats().Answers; a != 2 || b != 2 || resp.session().Handshakes != 1 {
+			t.Fatalf("%d asks and %d answers in %d epochs, want 2 and 2 in one", a, b, resp.session().Handshakes)
+		}
+		n.until("an ask and an answer of the next epoch", 200, func() bool {
+			return resp.c.Stats().Asks == 3 && ini.c.Stats().Answers == 3
+		})
+		if hs := resp.session().Handshakes; hs != 2 {
+			t.Fatalf("%d handshakes", hs)
+		}
+	})
+}

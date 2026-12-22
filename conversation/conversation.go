@@ -77,7 +77,7 @@ type Config struct {
 	CoverPuts bool
 	// with CoverPuts a request whose tag is DrainEvery-1 modulo DrainEvery
 	// carries no put, so a backlog in the peer's queue drains; 0 turns it
-	// off, else 4, 8 or 16
+	// off, else 4, 8 or 16, and only with CoverPuts
 	DrainEvery int
 	// zero picks the default for each of these
 	Window       int
@@ -294,6 +294,11 @@ func newConversation(cfg Config) (*Conversation, error) {
 	}
 	if d := cfg.DrainEvery; d != 0 && d != 4 && d != 8 && d != 16 {
 		return nil, fmt.Errorf("conversation: a drain slot every %d requests, want 0, 4, 8 or 16", d)
+	}
+	// without cover puts the queue drains between messages, and a slot would
+	// hold a message back
+	if cfg.DrainEvery != 0 && !cfg.CoverPuts {
+		return nil, errors.New("conversation: drain slots need cover puts")
 	}
 	if cfg.Rate < MinRate(cfg.ReplyTimeout) {
 		return nil, fmt.Errorf("conversation: a reply timeout of %v holds more than %d requests in flight", cfg.ReplyTimeout, replyBuffer-1)

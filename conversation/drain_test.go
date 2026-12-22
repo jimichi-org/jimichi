@@ -1,10 +1,12 @@
 package conversation
 
 import (
+	"encoding/binary"
 	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
@@ -271,8 +273,9 @@ func (p *sealCounter) calls() [3]int64 {
 
 // an observer of a's entry sees the work of a tick: a slot does the work of
 // the tick it replaces. A tick that seals a new record, on a slot or not,
-// calls NewAEAD once, DeriveKey twice and Hash once; a copy, a full window and
-// a slot on such a tick call nothing. A round trip of 23 ticks fills a's
+// calls NewAEAD once, DeriveKey twice and Hash once, and so does a slot too
+// soon after the last spent number, which throws its record away; a copy, a
+// full window and a slot on such a tick call nothing. A round trip of 23 ticks fills a's
 // window, and since 23 is not a multiple of 4 the put a reply frees falls on
 // a slot now and then; a pause of b fills its queue, so every class comes up
 func TestASlotSealsAsTheTickWouldHave(t *testing.T) {
@@ -297,6 +300,8 @@ func TestASlotSealsAsTheTickWouldHave(t *testing.T) {
 			sealed := after.Sent + after.DummiesSent + after.Spent - before.Sent - before.DummiesSent - before.Spent
 			class := ""
 			switch {
+			case sealed == 0 && slot && got != [3]int64{}:
+				class = "slot that throws away"
 			case sealed == 1 && slot:
 				class = "slot that spends"
 			case sealed == 1:
@@ -310,7 +315,7 @@ func TestASlotSealsAsTheTickWouldHave(t *testing.T) {
 			}
 			classes[class]++
 			want := [3]int64{}
-			if sealed == 1 {
+			if sealed == 1 || class == "slot that throws away" {
 				want = [3]int64{1, 2, 1}
 			}
 			if sealed > 1 || got != want {
@@ -322,7 +327,7 @@ func TestASlotSealsAsTheTickWouldHave(t *testing.T) {
 		n.run(80)
 		b.paused = false
 		n.run(80)
-		for _, class := range []string{"slot that spends", "new record", "slot that does not spend", "full window", "copy"} {
+		for _, class := range []string{"slot that spends", "slot that throws away", "new record", "slot that does not spend", "full window", "copy"} {
 			if classes[class] == 0 {
 				t.Fatalf("no tick of class %q: %v", class, classes)
 			}
@@ -389,6 +394,67 @@ func TestAnAbsentPeerDoesNotWidenTheGap(t *testing.T) {
 		sb := b.session()
 		if sb.Window != 0 || sb.Lost > 43 || during > 7 {
 			t.Fatalf("b's session %+v, a spent %d numbers while b was away", sb, during)
+		}
+	})
+}
+
+// a round trip that fills a's window: a put goes only when a reply frees a
+// place, so slots can come with fewer than D - 1 new records between them,
+// and there a slot throws its record away and spends nothing. The mailbox
+// drops records after 20 s and b is away for 130 ticks, 26 s: b loses the 16
+// records its queue held and the 16 in flight that were refused, 32 in all,
+// and k spent numbers among them take (k - 1)(D - 1) of the 32, so the widest
+// gap is 32 + 32/(D - 1) + 1: 43, 37 and 35 for D of 4, 8 and 16, and 32 with
+// the schedule off. The round trip grows a tick at a time, which spreads the
+// puts in flight, and the round trip and the tick b goes away on are chosen to
+// reach the bound; at 63 ticks the window is full most of the time
+func TestALongRoundTripDoesNotWidenTheGap(t *testing.T) {
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		for _, c := range []struct{ every, trip, settle, want int }{{0, 23, 200, 32}, {4, 23, 200, 43}, {8, 31, 204, 37}, {16, 31, 200, 35}} {
+			t.Run(fmt.Sprintf("every %d", c.every), func(t *testing.T) {
+				widest := 0
+				for _, trip := range []int{c.trip, 63} {
+					n := newNet(t, p, func(l *mailbox.Limits) { l.TTL = 20 * time.Second })
+					pi, pr := parties(t, p)
+					slow := func(cfg *Config) { cfg.DrainEvery, cfg.ReplyTimeout = c.every, 40*time.Second }
+					a := n.join("a", pi, 1, 1, slow)
+					b := n.join("b", pr, 1, 1, slow)
+					expected, gap := uint32(0), uint32(0)
+					n.wrap(func(next deliverFunc) deliverFunc {
+						return func(circuit uint64, payload []byte) []byte {
+							reply := next(circuit, payload)
+							rep, err := mailbox.ParseReply(reply)
+							if err != nil || circuit != b.circ().id || rep.Status&mailbox.StatusRecord == 0 || rep.Record[0] != 0x03 {
+								return reply
+							}
+							if k := binary.BigEndian.Uint32(rep.Record[1:5]); k >= expected {
+								gap, expected = max(gap, k-expected), k+1
+							}
+							return reply
+						}
+					})
+					n.start(t, a, b)
+					for down := 1; down < trip; down++ {
+						a.circ().down = down
+						n.run(2)
+					}
+					n.run(c.settle)
+					b.paused = true
+					n.run(130)
+					b.paused = false
+					n.run(300)
+					if st := b.session(); st.Window+st.Bad != 0 || st.Handshakes != 1 {
+						t.Fatalf("a round trip of %d ticks: b's session %+v", trip, st)
+					}
+					if a.c.Stats().WindowFull == 0 {
+						t.Fatalf("a round trip of %d ticks does not fill the window", trip)
+					}
+					widest = max(widest, int(gap))
+				}
+				if widest != c.want {
+					t.Fatalf("widest gap %d, want %d", widest, c.want)
+				}
+			})
 		}
 	})
 }

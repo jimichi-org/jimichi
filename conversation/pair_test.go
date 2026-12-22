@@ -412,12 +412,13 @@ func TestStartRefusesABadConfig(t *testing.T) {
 		{"an identity of another suite", func(c *Config) { c.Self = gostSelf.id }},
 		{"a keepalive as long as the stale bound", func(c *Config) { c.Keepalive, c.StaleAfter = time.Minute, time.Minute }},
 		{"a reply timeout past the reply buffer", func(c *Config) { c.ReplyTimeout = 255 * testRate }},
-		{"a drain slot every request", func(c *Config) { c.DrainEvery = 1 }},
-		{"a drain slot every 2 requests", func(c *Config) { c.DrainEvery = 2 }},
-		{"a drain slot every 3 requests", func(c *Config) { c.DrainEvery = 3 }},
-		{"a drain slot every 6 requests", func(c *Config) { c.DrainEvery = 6 }},
-		{"a drain slot every 32 requests", func(c *Config) { c.DrainEvery = 32 }},
-		{"a negative drain period", func(c *Config) { c.DrainEvery = -1 }},
+		{"a drain slot every request", func(c *Config) { c.CoverPuts, c.DrainEvery = true, 1 }},
+		{"a drain slot every 2 requests", func(c *Config) { c.CoverPuts, c.DrainEvery = true, 2 }},
+		{"a drain slot every 3 requests", func(c *Config) { c.CoverPuts, c.DrainEvery = true, 3 }},
+		{"a drain slot every 6 requests", func(c *Config) { c.CoverPuts, c.DrainEvery = true, 6 }},
+		{"a drain slot every 32 requests", func(c *Config) { c.CoverPuts, c.DrainEvery = true, 32 }},
+		{"drain slots without cover puts", func(c *Config) { c.CoverPuts, c.DrainEvery = false, 4 }},
+		{"a negative drain period", func(c *Config) { c.CoverPuts, c.DrainEvery = true, -1 }},
 	} {
 		cfg := good()
 		c.change(&cfg)
@@ -439,7 +440,7 @@ func TestStartRefusesABadConfig(t *testing.T) {
 
 	for _, d := range []int{0, 4, 8, 16} {
 		cfg := good()
-		cfg.DrainEvery = d
+		cfg.CoverPuts, cfg.DrainEvery = true, d
 		conv, err := Start(cfg)
 		if err != nil {
 			t.Fatalf("a drain slot every %d requests: %v", d, err)

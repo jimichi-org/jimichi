@@ -736,6 +736,11 @@ inner   = flags (bit 0: dummy, bit 1: ask, the rest 0) | u16be(length) | body | 
   record and erases it without sending it (a drain slot of the conversation). A confirming record
   still due and an open ask stay as they were. The receiver counts a spent number as lost, so its
   loss counter includes the sender's spent numbers; the sender counts them apart.
+- Spent numbers keep apart: if fewer records than the caller asks for (D - 1 for the drain) were
+  sealed since the last spent one, the same work is done under a key off the chain, from the same
+  ck_n with the direction d | 0x80 and, for n, a counter of such seals. ck_n and n stay, the
+  direction gives this key to no record, the counter gives it to one seal, and the output is
+  erased. The receiver sees nothing of it.
 - Mixed versions are not supported: a side that knows only bit 0 refuses an ask as a record that
   does not open.
 - Forward secrecy per record. There is no post-compromise recovery (no DH ratchet); a new

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"reflect"
 	"testing"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
@@ -60,6 +61,32 @@ func TestTheUnconfirmedResponderAsks(t *testing.T) {
 	})
 }
 
+// an ask still on its way when the initiator sealed the confirming record
+// stands only until a record of the confirmed responder opens
+func TestARecordWithoutTheAskWithdrawsIt(t *testing.T) {
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		pr := newPair(t, p, Options{})
+		pr.handshake(t)
+		ask, err := pr.resp.SealDummy()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pr.confirm(t)
+		mustReceive(t, pr.ini, ask, EventDummy)
+		if !pr.ini.Asked() {
+			t.Fatal("the late ask does not stand")
+		}
+		rec, err := pr.resp.SealDummy()
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustReceive(t, pr.ini, rec, EventDummy)
+		if pr.ini.Asked() || pr.ini.Stats().AsksReceived != 1 {
+			t.Fatalf("asked %v after a record of a confirmed responder, %+v", pr.ini.Asked(), pr.ini.Stats())
+		}
+	})
+}
+
 // an ask in a record of the initiator opens but is refused as bad, and the
 // responder stays as it was
 func TestAnAskFromTheInitiatorIsBad(t *testing.T) {
@@ -90,7 +117,7 @@ func TestSpendKeepsTheFlags(t *testing.T) {
 		pr.ini.mu.Lock()
 		n := pr.ini.send.n
 		pr.ini.mu.Unlock()
-		if err := pr.ini.Spend(); err != nil {
+		if err := pr.ini.Spend(3); err != nil {
 			t.Fatal(err)
 		}
 		pr.ini.mu.Lock()
@@ -110,11 +137,79 @@ func TestSpendKeepsTheFlags(t *testing.T) {
 	})
 }
 
+// spent numbers keep apart: a slot too soon after the last one does the same
+// work under a key of its own and leaves the chain where it was. With apart 3
+// the first slot takes number 1 (0 confirmed), the next two and the one after
+// two records take none, and the one after a third record takes number 5
+func TestSpentNumbersKeepApart(t *testing.T) {
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		pr := newPair(t, p, Options{})
+		pr.handshake(t)
+		pr.confirm(t)
+		next := func() uint64 {
+			pr.ini.mu.Lock()
+			defer pr.ini.mu.Unlock()
+			return pr.ini.send.n
+		}
+		var cost map[string]int
+		keys := len(pr.trackI.keys)
+		spend := func(want, spent uint64) {
+			t.Helper()
+			before := pr.trackI.snapshot()
+			if err := pr.ini.Spend(3); err != nil {
+				t.Fatal(err)
+			}
+			after := pr.trackI.snapshot()
+			calls := map[string]int{}
+			for k, v := range after {
+				if v != before[k] {
+					calls[k] = v - before[k]
+				}
+			}
+			if cost == nil {
+				cost = calls
+			}
+			if !reflect.DeepEqual(calls, cost) {
+				t.Fatalf("calls %v, the first slot %v", calls, cost)
+			}
+			// the record key and the next chain key, never seen before
+			if keys += 2; len(pr.trackI.keys) != keys {
+				t.Fatalf("%d keys, want %d", len(pr.trackI.keys), keys)
+			}
+			if got := next(); got != want || pr.ini.Stats().Spent != spent {
+				t.Fatalf("next number %d with %d spent, want %d with %d", got, pr.ini.Stats().Spent, want, spent)
+			}
+		}
+		seal := func() {
+			t.Helper()
+			rec, err := pr.ini.SealDummy()
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustReceive(t, pr.resp, rec, EventDummy)
+			keys += 2
+		}
+		spend(2, 1)
+		spend(2, 1)
+		spend(2, 1)
+		seal()
+		seal()
+		spend(4, 1)
+		seal()
+		spend(6, 2)
+		seal()
+		if st := pr.resp.Stats(); st.Lost != 2 || st.Bad+st.Window != 0 {
+			t.Fatalf("responder %+v, want two spent numbers lost", st)
+		}
+		wantHeld(t, "the initiator", pr.trackI, 3)
+	})
+}
+
 // Spend refuses where SealDummy would and spends nothing
 func TestSpendRefusesWithoutASession(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := newPair(t, p, Options{})
-		wantErr(t, "Spend before the handshake", pr.ini.Spend(), ErrNotReady)
+		wantErr(t, "Spend before the handshake", pr.ini.Spend(3), ErrNotReady)
 		if st := pr.ini.Stats(); st.Spent != 0 {
 			t.Fatalf("%+v", st)
 		}

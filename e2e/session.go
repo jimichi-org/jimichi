@@ -33,6 +33,9 @@ const (
 
 	dirI2R byte = 0x01
 	dirR2I byte = 0x02
+	// set in the direction of a key whose record is thrown away: the step of
+	// a real record never takes it
+	dirThrown byte = 0x80
 
 	flagDummy byte = 0x01
 	// on every dummy of a responder not yet confirmed: its confirming record
@@ -170,6 +173,9 @@ type chain struct {
 	n uint64
 	// bit i: number n-1-i opened
 	opened uint64
+	// one past the last number spent, and the records thrown away; on the
+	// sending chain only
+	spentTo, thrown uint64
 }
 
 func (c *chain) release() {
@@ -436,7 +442,7 @@ func (s *Session) NeedsRecord() bool {
 	return !s.closed && s.established && s.needsRecord
 }
 
-// an ask of the responder opened since the initiator last sealed
+// the last record of the responder asked, and the initiator has not sealed since
 func (s *Session) Asked() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -475,7 +481,7 @@ func (s *Session) Seal(body []byte) ([]byte, error) {
 	return s.sealInner(func(inner []byte) {
 		binary.BigEndian.PutUint16(inner[1:innerHeader], uint16(len(body)))
 		copy(inner[innerHeader:], body)
-	}, false)
+	}, sealPut)
 }
 
 // the same work as Seal, so the cost of a record does not tell a dummy
@@ -485,19 +491,26 @@ func (s *Session) SealDummy() ([]byte, error) {
 	if err := s.canSeal(false); err != nil {
 		return nil, err
 	}
-	return s.sealInner(s.dummyFill(), false)
+	return s.sealInner(s.dummyFill(), sealPut)
 }
 
-// Spend seals a dummy under the next number with the work of SealDummy and
-// throws it away: a drain slot costs what the tick would have, and the
-// receiver counts the number as lost. Whatever a seal settles stays open
-func (s *Session) Spend() error {
+// Spend seals a dummy with the work of SealDummy and throws it away, so a
+// drain slot costs what the tick would have. It takes the next number, which
+// the receiver counts as lost, if apart records were sealed since the last
+// number spent; sooner it seals under a key off the chain and spends nothing,
+// so spent numbers cannot run the receiver out of its window. Whatever a seal
+// settles stays open
+func (s *Session) Spend(apart int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.canSeal(false); err != nil {
 		return err
 	}
-	_, err := s.sealInner(s.dummyFill(), true)
+	mode := sealSpend
+	if c := &s.send; c.spentTo > 0 && c.n-c.spentTo < uint64(apart) {
+		mode = sealThrow
+	}
+	_, err := s.sealInner(s.dummyFill(), mode)
 	return err
 }
 
@@ -509,6 +522,14 @@ func (s *Session) dummyFill() func(inner []byte) {
 	return func(inner []byte) { inner[0] = flags }
 }
 
+type sealMode uint8
+
+const (
+	sealPut sealMode = iota + 1
+	sealSpend
+	sealThrow
+)
+
 // a variable so an internal test can see where the plaintext is allocated
 var newInner = func() []byte { return make([]byte, InnerSize) }
 
@@ -516,17 +537,16 @@ var newInner = func() []byte { return make([]byte, InnerSize) }
 // the whole seal; the plaintext fill writes, the step and the cipher live
 // inside it. The number is spent before the cipher runs, so no failure can
 // bring it back
-func (s *Session) sealInner(fill func(inner []byte), spend bool) ([]byte, error) {
+func (s *Session) sealInner(fill func(inner []byte), mode sealMode) ([]byte, error) {
 	rec := make([]byte, dataHeader, RecordSize)
 	var dummy bool
 	var err error
-	secmem.Secret(func() { rec, dummy, err = s.sealRecord(rec, fill) })
+	secmem.Secret(func() { rec, dummy, err = s.sealRecord(rec, fill, mode) })
 	if err != nil {
 		return nil, err
 	}
-	if spend {
+	if mode != sealPut {
 		clear(rec)
-		s.stats.Spent++
 		return nil, nil
 	}
 	s.needsRecord, s.asked = false, false
@@ -538,20 +558,32 @@ func (s *Session) sealInner(fill func(inner []byte), spend bool) ([]byte, error)
 	return rec, nil
 }
 
-func (s *Session) sealRecord(rec []byte, fill func(inner []byte)) ([]byte, bool, error) {
+func (s *Session) sealRecord(rec []byte, fill func(inner []byte), mode sealMode) ([]byte, bool, error) {
 	inner := newInner()
 	defer secmem.Zero(inner)
 	fill(inner)
 	dummy := inner[0]&flagDummy != 0
 	c := &s.send
-	n := c.n
-	mk, next, err := s.step(c.ck, c.dir, n, true)
+	dir, n := c.dir, c.n
+	if mode == sealThrow {
+		dir, n = dir|dirThrown, c.thrown
+		c.thrown++
+	}
+	mk, next, err := s.step(c.ck, dir, n, true)
 	if err != nil {
 		return nil, dummy, err
 	}
-	c.ck.Release()
-	c.ck, c.n = next, n+1
 	defer mk.Release()
+	if mode == sealThrow {
+		next.Release()
+	} else {
+		c.ck.Release()
+		c.ck, c.n = next, n+1
+	}
+	if mode == sealSpend {
+		c.spentTo = c.n
+		s.stats.Spent++
+	}
 	a, err := s.p.NewAEAD(mk)
 	if err != nil {
 		return nil, dummy, err
@@ -793,8 +825,9 @@ func (s *Session) receiveData(rec []byte) (Event, error) {
 		// the initiator holds kk2 if it sealed under the session
 		s.hsStored = true
 	}
+	// a record without the ask shows that the responder is confirmed
+	s.asked = ask
 	if ask {
-		s.asked = true
 		s.stats.AsksReceived++
 	}
 	if dummy {

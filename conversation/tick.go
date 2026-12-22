@@ -28,10 +28,10 @@ func (c *Conversation) onTick() {
 		c.syncEpoch(now)
 		if c.drainSlot() {
 			c.n.drainSlots.Add(1)
-			// the number the tick would have sealed under is spent with the
-			// same work, so a slot costs what the tick would have
+			// the work of the record the tick would have sealed, so a slot
+			// costs what the tick would have
 			if c.decide() == sealNew {
-				_ = c.session.Spend()
+				_ = c.session.Spend(c.cfg.DrainEvery - 1)
 			}
 		} else {
 			p = c.choosePut(now)
@@ -43,6 +43,9 @@ func (c *Conversation) onTick() {
 const (
 	maxAsks    = 2
 	maxAnswers = 2
+	// an ask that opens sooner after a seal of the initiator was most likely
+	// sealed before that record reached the responder
+	answerAfter = 2 * time.Second
 )
 
 type choice uint8
@@ -54,11 +57,10 @@ const (
 )
 
 // the tag reaches the mailbox in clear, so a slot without a put tells it
-// nothing the tag did not; without cover puts the queue drains between
-// messages anyway
+// nothing the tag did not
 func (c *Conversation) drainSlot() bool {
 	d := c.cfg.DrainEvery
-	return c.cfg.CoverPuts && d > 0 && int(c.tag)%d == d-1
+	return d > 0 && int(c.tag)%d == d-1
 }
 
 func (c *Conversation) decide() choice {
@@ -137,7 +139,7 @@ func (c *Conversation) wanted(now time.Time) (need, ask, answer bool) {
 		}
 		return c.ask, c.ask, false
 	}
-	if c.session.Asked() && c.answersInEpoch < maxAnswers && (c.answeredAt.IsZero() || now.Sub(c.answeredAt) >= c.cfg.ReplyTimeout) {
+	if c.session.Asked() && now.Sub(c.lastSealed) >= answerAfter && c.answersInEpoch < maxAnswers && (c.answeredAt.IsZero() || now.Sub(c.answeredAt) >= c.cfg.ReplyTimeout) {
 		return true, false, true
 	}
 	return false, false, false
