@@ -713,7 +713,7 @@ removal, the sums S and the K x K score matrix).
 | load | messages_a, messages_b, delivered_a2b, delivered_b2a, undelivered_a2b, undelivered_b2a, leak_a, leak_b, their shares in the window, leak_failed |
 | cost | frames_a, frames_a_back, frames_b, frames_b_back, entry_multiplier_a, entry_multiplier_b, delivery latency A->B and B->A (p50, p95, p99) |
 | noise | tick_lag_p99_a, tick_lag_p99_b: the 99th percentile of the tick lag over the forward frames of the traces of a side; tick_lag_p50_message_a, tick_lag_p50_empty_a and the same for B: the median offset of a frame from the tick grid of its trace for the first frames after a send and for the other frames; the client ticks on a timer with a fixed grid, which is placed at the median offset of the trace, so a late frame does not move the next one as a gap would; all null on leak levels, where a leak cell is not a tick |
-| health | circuits closed and broken by relays and clients, rebuilds, refusals, bad replies, conversation errors, refused and full puts, client queues dropped, stale sessions, the mailbox counters and the records left in it, keys_locked, fetch_locked |
+| health | circuits closed and broken by relays and clients, rebuilds, refusals, bad replies, conversation errors, refused and full puts, client queues dropped, stale sessions, asks, answers, asks_received (asks the mailbox stored, answers sealed to them, asks that opened at the initiators), the mailbox counters and the records left in it, keys_locked, fetch_locked |
 | window and host load | started_at, ended_at, load_guest_*, load_host_*, load_flagged, load_flagged_by, load_checked (section "Host load") |
 
 | Run class | Condition |
@@ -725,10 +725,10 @@ removal, the sums S and the K x K score matrix).
 | clean | none of the classes above |
 
 The classes are taken from the traces and counters without the truth, so the exclusions do not
-bias the AUC. Tick lag, window_full and mailbox_records_left are descriptive, without a threshold.
-loadavg_before and loadavg_after are written and are no class either. Nor is the load mark: a
-run with load_flagged stays in the medians, and the summary gives the median without the marked
-runs next to them (section "Host load").
+bias the AUC. Tick lag, window_full, mailbox_records_left, asks, answers and asks_received are
+descriptive, without a threshold. loadavg_before and loadavg_after are written and are no class
+either. Nor is the load mark: a run with load_flagged stays in the medians, and the summary gives
+the median without the marked runs next to them (section "Host load").
 
 Summary by key (topology, level, bin): the number of runs of every class and of clean ones; over
 clean runs the median AUC with the interval of the median at level 0.95, minimum and maximum, the

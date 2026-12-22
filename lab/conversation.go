@@ -67,6 +67,21 @@ type ConversationRun struct {
 	FetchLocked bool
 }
 
+func (cr *ConversationRun) addClient(st conversation.Stats) {
+	cr.Rebuilds += st.Rebuilds
+	cr.Refusals += st.Refusals
+	cr.BadReplies += st.BadReplies
+	cr.PutRefused += st.PutRefused
+	cr.WindowFull += st.WindowFull
+	cr.OutboxDropped += st.OutboxDropped
+	cr.HeldDropped += st.HeldDropped
+	cr.InboxDropped += st.InboxDropped
+	cr.Stale += st.Session.Stale
+	cr.Asks += st.Asks
+	cr.Answers += st.Answers
+	cr.AsksReceived += st.Session.AsksReceived
+}
+
 const (
 	maxConversationDuration = 4 * time.Minute
 	// below the default e2e handshake timeout of 60 s
@@ -646,19 +661,7 @@ func executeConversation(cfg Config) (*Run, error) {
 	}
 
 	for i, s := range sides {
-		st := s.conv.Stats()
-		cr.Rebuilds += st.Rebuilds
-		cr.Refusals += st.Refusals
-		cr.BadReplies += st.BadReplies
-		cr.PutRefused += st.PutRefused
-		cr.WindowFull += st.WindowFull
-		cr.OutboxDropped += st.OutboxDropped
-		cr.HeldDropped += st.HeldDropped
-		cr.InboxDropped += st.InboxDropped
-		cr.Stale += st.Session.Stale
-		cr.Asks += st.Asks
-		cr.Answers += st.Answers
-		cr.AsksReceived += st.Session.AsksReceived
+		cr.addClient(s.conv.Stats())
 		if s.conv.Err() != nil {
 			cr.ConversationErrors++
 		}
