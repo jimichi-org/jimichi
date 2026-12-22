@@ -2416,9 +2416,10 @@ Training, test and null levels:
   closed and, when a node forwards at once, cells towards the next node and replies of the exit
   whose write met a link that node had already closed itself. With -delay such a cell of a delay
   stage is counted here in both directions (without the measure the middle and the entry do not
-  count such a backward cell), and so are cells that reach a stage or a clock queue already stopped
-  by a failed handoff or send. A write that fails for any other reason closes the circuit and is
-  counted in relay_broken_circuits, not here.
+  count such a backward cell). Cells that reach a delay stage or a clock queue already stopped by a
+  failed handoff or send are counted here too, those of a clock queue with or without -delay. A
+  write that fails for any other reason closes the circuit and is counted in relay_broken_circuits,
+  not here.
 - relay_delay is the mean of the node delay ("0s" without the measure), relay_delayed_cells the
   cells the delay stages of the relays passed on, relay_delay_held_cells those of them that waited
   for the cell ahead. At h = 3 every echo makes five delayed cells: relay_delayed_cells = 5 × echoes
