@@ -333,12 +333,12 @@ func TestStoppedPacerTakesCellsAsDropped(t *testing.T) {
 // close dropped the 2 queued: broken 2, dropped 2. Now broken 1, dropped 5
 func TestBackwardIntoAStoppedPacerCountsTheCircuitOnce(t *testing.T) {
 	p := c25519.New()
-	r := &Relay{}
+	r := &Relay{cfg: Config{Period: 5 * time.Millisecond, QueueCells: 2}}
 	hop, _ := oneHop(t, p, 7)
 	next, nextPeer := tcpLinkPair(t, p)
 	in, inPeer := tcpLinkPair(t, p)
 	c := &circuit{hop: hop, in: in, next: next, inbound: 7, done: make(chan struct{})}
-	c.bwd = newPacer(in, 5*time.Millisecond, 2, &r.stats, func() { r.broke(c) })
+	c.bwd = r.newPacer(c, in)
 	_ = inPeer.Close()
 	select {
 	case <-c.bwd.done:
@@ -369,40 +369,130 @@ func TestBackwardIntoAStoppedPacerCountsTheCircuitOnce(t *testing.T) {
 	}
 }
 
-// the pacer counts the circuit when its write fails; a control cell from the
-// next hop then breaks it again in backward, which finds the circuit already
-// counted: 1 + 0, where two counters of their own would give 2
-func TestPacerFailureAndBadBackwardCellCountOnce(t *testing.T) {
-	p := c25519.New()
-	r := &Relay{}
-	hop, _ := oneHop(t, p, 7)
-	next, nextPeer := linkPair(t, p)
-	in, inPeer := tcpLinkPair(t, p)
-	c := &circuit{hop: hop, in: in, next: next, inbound: 7, done: make(chan struct{})}
-	c.bwd = newPacer(in, 5*time.Millisecond, 2, &r.stats, func() { r.broke(c) })
-	defer c.bwd.close()
-	_ = inPeer.Close()
-	select {
-	case <-c.bwd.done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the pacer kept writing to a client that went away")
-	}
-	go r.backward(c)
+// the clock queue or the delay stage counts the circuit when its write fails; a
+// control cell from the next hop then breaks it again in backward, which finds
+// the circuit already counted: 1 + 0, where two counters of their own would
+// give 2 and a stage that counts nothing would leave the flag down
+func TestStoppedSenderAndBadBackwardCellCountOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cfg   Config
+		start func(t *testing.T, r *Relay, c *circuit) (stopped chan struct{})
+	}{
+		{"clock queue", Config{Period: 5 * time.Millisecond, QueueCells: 2}, func(_ *testing.T, r *Relay, c *circuit) chan struct{} {
+			c.bwd = r.newPacer(c, c.in)
+			return c.bwd.done
+		}},
+		{"delay stage", Config{Delay: time.Nanosecond, QueueCells: 2}, func(t *testing.T, r *Relay, c *circuit) chan struct{} {
+			c.bwdDelay = r.newDelayer(c, c.in, nil, c.writeBack)
+			if !c.bwdDelay.push(dataCell(t, 39), true) {
+				t.Fatal("the stage refused its first cell")
+			}
+			return c.bwdDelay.done
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := c25519.New()
+			r := &Relay{cfg: tc.cfg}
+			hop, _ := oneHop(t, p, 7)
+			next, nextPeer := linkPair(t, p)
+			in, inPeer := linkPair(t, p)
+			_ = inPeer.Close()
+			c := &circuit{hop: hop, in: in, next: next, inbound: 7, done: make(chan struct{})}
+			stopped := tc.start(t, r, c)
+			defer c.bwd.close()
+			defer c.bwdDelay.close()
+			select {
+			case <-stopped:
+			case <-time.After(3 * time.Second):
+				t.Fatal("the node kept writing to a client that went away")
+			}
+			if b := r.stats.Snapshot().Broken; b != 1 || !c.broken.Load() {
+				t.Fatalf("after the failed write: broken %d, circuit marked %v; want 1 and true", b, c.broken.Load())
+			}
+			go r.backward(c)
 
-	cell, err := wire.NewCell(wire.Header{Kind: wire.KindControl, Counter: 40}, make([]byte, wire.BodySize))
-	if err != nil {
-		t.Fatal(err)
+			cell, err := wire.NewCell(wire.Header{Kind: wire.KindControl, Counter: 40}, make([]byte, wire.BodySize))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := nextPeer.WriteCell(cell); err != nil {
+				t.Fatalf("backward cell: %v", err)
+			}
+			select {
+			case <-c.done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("backward kept a circuit with a control cell in it")
+			}
+			if b := r.stats.Snapshot().Broken; b != 1 {
+				t.Errorf("%d broken circuits counted, want 1", b)
+			}
+		})
 	}
-	if err := nextPeer.WriteCell(cell); err != nil {
-		t.Fatalf("backward cell: %v", err)
-	}
-	select {
-	case <-c.done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("backward kept a circuit with a control cell in it")
-	}
-	if b := r.stats.Snapshot().Broken; b != 1 {
-		t.Errorf("%d broken circuits counted, want 1", b)
+}
+
+// cell 5 arrives where cell 0 is due and handle closes the circuit: counted
+// here if nothing counted it before, 0 + 1, and not again if another part of
+// the node had, 1 + 0
+func TestHandleCountsABrokenCircuitOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		counted bool
+	}{
+		{"a circuit not counted yet", false},
+		{"a circuit already counted", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := c25519.New()
+			s := serveRelay(t, Config{})
+			setup, err := wire.BuildSetup(p, []wire.SetupHop{{StaticPub: s.pub, Link: 81}})
+			if err != nil {
+				t.Fatalf("BuildSetup: %v", err)
+			}
+			defer func() {
+				for _, k := range setup.CellKeys {
+					k.Release()
+				}
+			}()
+			onwards, err := wire.NewCircuit(p, setup.CellKeys, setup.Offsets, []uint64{81})
+			if err != nil {
+				t.Fatalf("NewCircuit: %v", err)
+			}
+			defer onwards.Close()
+
+			raw, err := net.Dial("tcp", s.addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Close()
+			conn, err := link.Dial(raw, p, s.pub, nil)
+			if err != nil {
+				t.Fatalf("link: %v", err)
+			}
+			defer conn.Close()
+			if err := conn.WriteCell(setup.Cell); err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			waitUntil(t, "circuit set up", 3*time.Second, func() bool {
+				c := s.r.onlyCircuit()
+				return c != nil && c.watched()
+			})
+			if tc.counted {
+				s.r.broke(s.r.onlyCircuit())
+			}
+
+			early, err := onwards.Seal(5, []byte("out of turn"))
+			if err != nil {
+				t.Fatalf("Seal: %v", err)
+			}
+			if err := conn.WriteCell(early); err != nil {
+				t.Fatalf("cell out of turn: %v", err)
+			}
+			waitUntil(t, "circuit torn down", 3*time.Second, func() bool { return s.r.onlyCircuit() == nil })
+			if b := s.r.stats.Snapshot().Broken; b != 1 {
+				t.Errorf("%d broken circuits counted, want 1", b)
+			}
+		})
 	}
 }
 

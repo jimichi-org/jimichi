@@ -137,8 +137,8 @@ type Counters struct {
 	// kind or one it could not wrap, a cell with no room in its queue, a cell it
 	// could not write to either neighbour, or a reply the exit could not seal.
 	// a write that ran into its deadline is such a failed write and is counted
-	// here and in TimedOut; a circuit closed for idleness or age is not, each
-	// circuit at most once whichever part of the node finds it broken
+	// here and in TimedOut; a circuit closed for idleness or age is not. each
+	// circuit counts at most once, whichever part of the node finds it broken
 	Broken uint64
 
 	AcceptRetries uint64
