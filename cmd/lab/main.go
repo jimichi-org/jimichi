@@ -201,7 +201,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("lab", flag.ContinueOnError)
 	var parseOutput bytes.Buffer
 	fs.SetOutput(&parseOutput)
-	flows := fs.Int("flows", 6, "concurrent flows")
+	flows := fs.Int("flows", 6, "concurrent flows; the silent set takes 10 when the flag is not given")
 	hops := fs.Int("hops", 3, "relays in the chain")
 	duration := fs.Duration("duration", 20*time.Second, "length of one run")
 	send := fs.Duration("send", 200*time.Millisecond, "mean gap between messages of one flow")
@@ -222,7 +222,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	withhold := fs.Int("withhold", 0, "paths set: rogue nodes that keep their descriptors from the honest nodes")
 	train := fs.Int("train", 5, "cover set: training runs per level, run before the claim runs; at least 1")
 	corridorS := fs.Float64("corridor", 0.2, "cover set: s of the AUC corridor rule, set before the series from the pilot")
-	silentFlows := fs.Int("silent", 2, "silent set: flows that get no message, 1..flows-1, drawn per run")
+	silentFlows := fs.Int("silent", 2, "silent set: flows that get no message, 1..flows-1 and at most 10000 partitions of -flows, drawn per run")
 	coverPlanName := fs.String("cover-plan", "modes", "cover set: modes, add-1x against fixed-2x with the claim at fixed-2x, or clock, fixed-2x against both-2x with relays on their own clocks and the claim at both-2x; clock runs on lan only")
 	claims := fs.Int("claims", 1, "cover set: equivalence claims of block 7 over its whole series, one per invocation of the set, the m of 1 - 0.05/m")
 	base := fs.Float64("base", 0.001, "correlation sets: base rate of the precision in the summary, fixed before the series, in (0, 1)")
@@ -231,11 +231,11 @@ func command(args []string, stdout, stderr io.Writer) int {
 	peer := fs.Bool("peer", false, "compromise structural only: validate its peer subset")
 	containers := fs.Int("containers", 300, "vault set: one-volume and as many two-volume containers")
 	resamples := fs.Int("resamples", 10000, "vault set: bootstrap resamples of every interval")
-	perfParts := fs.String("perf-parts", "latency,chain,node", "perf set: parts to run; node needs linux")
+	perfParts := fs.String("perf-parts", "latency,chain,node", "perf set: parts to run out of latency, chain, node, middle; node and middle need linux")
 	perfKeymem := fs.String("perf-keymem", "all,nolock", "perf set: key memory levels, linux only")
 	keymemTarget := fs.String("target", "cell", "keymem set: cell, the keys of a circuit, or stretch, the password stretch of the vault in two representations; stretch needs a build with GOEXPERIMENT=runtimesecret")
-	perfCores := fs.String("perf-cores", "1,2,4", "perf set: node CPUs of the node part")
-	perfCircuits := fs.String("perf-circuits", "1,2,4,8,16", "perf set: circuits per node CPU, the ladder of the node part")
+	perfCores := fs.String("perf-cores", "1,2,4", "perf set: node CPUs of the node and middle parts")
+	perfCircuits := fs.String("perf-circuits", "1,2,4,8,16", "perf set: circuits per node CPU, the ladder of the node and middle parts")
 	perfFlows := fs.String("perf-flows", "4,8,16,32,64", "perf set: flows, the ladder of the chain part")
 	perfInflight := fs.Int("perf-inflight", 8, "perf set: messages a flow keeps without an echo, 1..64")
 	perfWarmup := fs.Duration("perf-warmup", 2*time.Second, "perf set: start of the measured window after it opens")
@@ -905,7 +905,7 @@ func printSummary(w io.Writer, sum []summary, explicit bool) {
 	if explicit {
 		fmt.Fprintln(w, "off: runs the profile did not act on, set up: runs whose flows the profile kept from being set up, counted in brk; both are left out as well")
 	}
-	printLoadFooter(w, load)
+	printLoadFooter(w, load, "auc unflagged")
 }
 
 func unflaggedAUC(u *summary) string {

@@ -59,10 +59,10 @@ func tagKeys(t reflect.Type, prefix string, seen map[reflect.Type]bool) []string
 	return out
 }
 
-// the summary of the modes plan as a function of its rows, byte for byte as
-// cae1ad0 wrote and printed it for the rows of TestCoverSummaryKnownAnswer.
-// Go may fuse a multiply and an add on other architectures, so the bytes are
-// held on amd64 only
+// the summary of the modes plan as a function of its rows, in the bytes of the
+// published reports, for the rows of TestCoverSummaryKnownAnswer. Go may fuse a
+// multiply and an add on other architectures, so the bytes are held on amd64
+// only
 func TestModesPlanSummaryBytes(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
 		t.Skip("the bytes are those of amd64")
@@ -85,9 +85,8 @@ func TestModesPlanSummaryBytes(t *testing.T) {
 	}
 }
 
-// the tags of the cover reports as cae1ad0 wrote them, and plan, omitted under
-// modes: a tag added to a row would change the bytes of every report without a
-// word
+// the tags of the published cover reports, and plan, omitted under modes: a tag
+// added to a row would change the bytes of every report without a word
 var coverKeys = map[string]string{
 	"coverRow": `role traffic repeat base_seed seed suite mode rate cover_every relay_period jitter send_mean_gap
 payload_bytes duration flows hops rev goos num_cpu gomaxprocs loadavg_before,omitempty

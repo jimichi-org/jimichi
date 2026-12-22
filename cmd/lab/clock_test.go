@@ -22,8 +22,7 @@ import (
 // of a third frame back, is now a cell: g_prev 50 - 30 = 20, g_next 70 - 50 =
 // 20, dev |20 - 17| = 3 against the median 17 of its gaps 14 and 20 in the
 // window, r_next 55 - 50 = 5 ms; 16 stays undefined for want of g_prev. Six
-// frames in the window, 3 + 2 + 1. This holds the behaviour of cae1ad0 under
-// clocks: it passes before the plan and proves nothing new
+// frames in the window, 3 + 2 + 1. The claim of both-2x rests on these cells
 func TestLabelledCellsUnderRelayClocks(t *testing.T) {
 	run := labelledRunOfSection4()
 	run.Config.RelayPeriod = 95 * time.Millisecond

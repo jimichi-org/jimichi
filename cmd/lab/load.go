@@ -486,9 +486,9 @@ func printLoadHeader(w io.Writer, s *loadSetup) {
 
 var loadMetricNames = map[string]string{"auc": "auc", "latency_p50": "p50", "lda_auc": "auc", "ks_distance": "ks"}
 
-func printLoadFooter(w io.Writer, s *loadSetup) {
+func printLoadFooter(w io.Writer, s *loadSetup, unflagged string) {
 	fmt.Fprintln(w, "flg: clean runs with foreign work over a limit, guest in the quiet windows or host over any interval, or a host record gap")
-	fmt.Fprintln(w, "unc: clean runs without a checked guest or host measure; auc unflagged leaves the flagged runs out, the other columns keep them")
+	fmt.Fprintf(w, "unc: clean runs without a checked guest or host measure; %s leaves the flagged runs out, the other columns keep them\n", unflagged)
 	if s == nil {
 		return
 	}

@@ -104,6 +104,22 @@ func (r silentRow) limited() bool {
 
 func (r silentRow) clean() bool { return !r.broken() && !r.limited() }
 
+// the exact p lists every partition in memory and scores it twice per run
+const maxPartitions = 10000
+
+// the partial results C(n-k+i, i) never fall as i grows, so the loop stops
+// before a product can overflow
+func partitionsWithin(n, k, limit int) bool {
+	k = min(k, n-k)
+	c := 1
+	for i := 1; i <= k; i++ {
+		if c = c * (n - k + i) / i; c > limit {
+			return false
+		}
+	}
+	return true
+}
+
 func binomial(n, k int) int {
 	if k < 0 || k > n {
 		return 0
@@ -129,6 +145,9 @@ func silent(cfg silentFlags, stdout, stderr io.Writer) int {
 	switch {
 	case cfg.silent < 1 || cfg.silent > cfg.flows-1:
 		fmt.Fprintf(stderr, "-silent %d: between 1 and %d, one flow less than -flows\n", cfg.silent, cfg.flows-1)
+		return 2
+	case !partitionsWithin(cfg.flows, cfg.silent, maxPartitions):
+		fmt.Fprintf(stderr, "-silent %d of -flows %d: more than %d partitions, and the exact p scores each of them\n", cfg.silent, cfg.flows, maxPartitions)
 		return 2
 	case cfg.repeats < 1:
 		fmt.Fprintf(stderr, "-repeats %d: the silent set needs at least 1 run per level\n", cfg.repeats)
@@ -535,5 +554,5 @@ func printSilentSummary(w io.Writer, sum silentSummary) {
 	}
 	fmt.Fprintln(w, "clean: runs where no circuit closed and no relay limit acted; the others stay out of every value")
 	fmt.Fprintln(w, "hits: clean runs whose exact partition p is at most perm alpha; no equivalence is claimed")
-	printLoadFooter(w, sum.Load)
+	printLoadFooter(w, sum.Load, "unflagged ks")
 }

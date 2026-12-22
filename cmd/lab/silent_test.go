@@ -28,7 +28,7 @@ func silentRowOf(traffic string, repeat int, ks, ks0, tv, tv0, ksP, tvP float64)
 // = 0.0234375, and 0.9453125. At 10 flows and 2 silent C = 45, alpha 2/45:
 // add-1x has p 1/45 in four runs and 3/45 in four, 4 hits of 8, median 2/45,
 // Wilson at 0.95 with z = 1.959964: centre (1/2 + z^2/16)/(1 + z^2/8) = 1/2,
-// half z/(1 + z^2/8) sqrt(1/32 + z^2/256) = 1.324138 * 0.215072 = 0.284786
+// half z/(1 + z^2/8) sqrt(1/32 + z^2/256) = 1.324137 * 0.215071 = 0.284784
 func TestSilentSummaryKnownAnswer(t *testing.T) {
 	var rows []silentRow
 	for r := 0; r < 8; r++ {
@@ -54,7 +54,7 @@ func TestSilentSummaryKnownAnswer(t *testing.T) {
 		t.Errorf("add-1x: %s", encode(t, add))
 	}
 	if add.KSPermHits == nil || *add.KSPermHits != 4 || !is(add.KSPermPMedian, 2.0/45) || add.KSPermWilson == nil ||
-		!is(add.KSPermWilson.Share, 0.5) || math.Abs(*add.KSPermWilson.Low-0.215214) > 1e-5 || math.Abs(*add.KSPermWilson.High-0.784786) > 1e-5 {
+		!is(add.KSPermWilson.Share, 0.5) || math.Abs(*add.KSPermWilson.Low-0.215216) > 1e-6 || math.Abs(*add.KSPermWilson.High-0.784784) > 1e-6 {
 		t.Errorf("add-1x perm: %s", encode(t, add))
 	}
 	if fixed.CleanRuns != 8 || !is(fixed.KS.Median, 0.105) || !is(fixed.KS.Low, 0.02) || !is(fixed.KS.High, 0.17) ||
@@ -91,6 +91,9 @@ func TestSilentSummaryKnownAnswer(t *testing.T) {
 	}
 	if strings.Contains(lines["add-1x"], "degenerate") || !strings.Contains(lines["fixed-2x"], "degenerate") {
 		t.Errorf("degenerate marks:\n%s", out.String())
+	}
+	if s := out.String(); !strings.Contains(s, "; unflagged ks leaves the flagged runs out") || strings.Contains(s, "auc") {
+		t.Errorf("the footer names a column the set does not print:\n%s", s)
 	}
 
 	one := summariseSilent([]silentRow{silentRowOf("add-1x", 0, 0.2, 0.1, 0.3, 0.2, 1, 1)}, 4, 1)
@@ -140,6 +143,21 @@ func TestScoreSilentOfARun(t *testing.T) {
 	}
 }
 
+// C(10, 2) = 45; C(23, 4) = 23*22*21*20/24 = 8855 and C(24, 4) =
+// 24*23*22*21/24 = 10626 on the two sides of 10000, C(24, 20) the same by
+// symmetry; C(10000, 1) = 10000 is the limit itself; the product for
+// C(64, 32) passes the range of int64
+func TestPartitionsWithin(t *testing.T) {
+	for _, c := range []struct {
+		n, k int
+		want bool
+	}{{10, 2, true}, {23, 4, true}, {23, 19, true}, {24, 4, false}, {24, 20, false}, {10000, 1, true}, {10001, 1, false}, {64, 32, false}} {
+		if got := partitionsWithin(c.n, c.k, maxPartitions); got != c.want {
+			t.Errorf("C(%d, %d) within %d: %v, want %v", c.n, c.k, maxPartitions, got, c.want)
+		}
+	}
+}
+
 func TestSilentRefusesFlagsAndACoarseClock(t *testing.T) {
 	for _, c := range []struct {
 		want string
@@ -149,6 +167,8 @@ func TestSilentRefusesFlagsAndACoarseClock(t *testing.T) {
 		{"-silent 0", []string{"-set", "silent", "-silent", "0"}},
 		{"-silent 10", []string{"-set", "silent", "-silent", "10"}},
 		{"-silent 4", []string{"-set", "silent", "-flows", "4", "-silent", "4"}},
+		{"-silent 15 of -flows 30: more than 10000 partitions", []string{"-set", "silent", "-flows", "30", "-silent", "15"}},
+		{"-silent 32 of -flows 64: more than 10000 partitions", []string{"-set", "silent", "-flows", "64", "-silent", "32"}},
 		{"-train does not apply", []string{"-set", "silent", "-train", "3"}},
 		{"-corridor does not apply", []string{"-set", "silent", "-corridor", "0.2"}},
 		{"-claims does not apply", []string{"-set", "silent", "-claims", "2"}},

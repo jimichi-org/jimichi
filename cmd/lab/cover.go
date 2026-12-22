@@ -1207,7 +1207,7 @@ func printCoverSummary(w io.Writer, sum coverSummary) {
 			t.Family, t.Name, t.Pairs, t.DroppedPairs, dash(t.Statistic), dash(t.P), dash(t.Effect), dash(t.Holm))
 	}
 	fmt.Fprintln(w, "lab: runs whose labels disagree with the frames or the messages; they, broken and limited runs stay out of every value")
-	printLoadFooter(w, sum.Load)
+	printLoadFooter(w, sum.Load, "auc unflagged")
 }
 
 func verdictOr(p *string) string {

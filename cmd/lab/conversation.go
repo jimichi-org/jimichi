@@ -999,7 +999,7 @@ func printConversationSummary(w io.Writer, sum conversationSummary) {
 			t.Name, t.Pairs, t.DroppedPairs, dash(t.Statistic), dash(t.P), dash(t.Effect), dash(t.Holm))
 	}
 	fmt.Fprintln(w, "brk, lim, unr, deg: broken, limited, unready and degenerate runs; only the clean runs enter a value")
-	printLoadFooter(w, sum.Load)
+	printLoadFooter(w, sum.Load, "auc unflagged")
 }
 
 // every repeat runs the six levels in an order of its own, all on the seed of
