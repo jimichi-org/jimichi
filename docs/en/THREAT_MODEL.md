@@ -170,10 +170,11 @@ gets such a method later.
 ## Deniability: what is claimed and what is not
 
 Three properties are claimed, all within the limits named below. Deniability of sending and having
-nothing to surrender after a session are not measured: for the first the distinguisher is in place,
-but it measures relays without own-clock sending, not the setting the property is claimed for, for
-the second the measurement is planned. Deniable authentication follows from the design of the
-handshake and is shown by forging a conversation, not measured:
+nothing to surrender after a session are not measured: for the first the distinguisher and its level
+with relays on their own clocks (both-2x, `-cover-plan clock`), for a client without -peer, are
+implemented, the series is planned and there are no numbers yet, for the second the measurement is
+planned. Deniable authentication follows from the design of the handshake and is shown by forging a
+conversation, not measured:
 
 - Deniability of sending: while the elliptic curves hold, an observer cannot tell a cell carrying a
   message from a cover cell, so it cannot prove that the user sent anything at that moment. This

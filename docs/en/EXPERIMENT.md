@@ -479,7 +479,8 @@ The values of K1-K4 and the distribution of H_peak from K1 are written here befo
   rows, marked or not, together. rows counts line rows, not runs: a main run enters once per bin.
 - Printing: a `load:` line before the table, flg, unc and the AUC median without the marked runs
   with its minimum and maximum in each line; for cover and conversation the median without the
-  marked runs with its 95% interval and the corridor verdict; a `load outcome rho` line at the end.
+  marked runs with its 95% interval and the corridor verdict; for silent the median of D without the
+  marked runs with its 95% interval, no corridor; a `load outcome rho` line at the end.
 
 The README rule. The code computes the first three rows; the last is applied at review from
 load_unchecked_runs, virtualized and clock_after of the summary and from the `.clock` file, whose
@@ -1906,6 +1907,9 @@ run.
 
 #### Method of the perf set and the benchmarks
 
+- Every rule below for the node part (the closed loop, goodput, the ladder in k, the bottleneck
+  class and T_sat, the quiet windows with their CPUs, the host stop, pinning, order) holds for the
+  middle part too, unless said otherwise.
 - The load of the chain and node parts is a closed loop: every flow keeps at most W messages
   without an echo (`-perf-inflight`) and sends the next on an echo. W is at most 64: the client
   holds at most 64 unread replies and drops one more, and a reply in its queue still counts as
@@ -2058,10 +2062,13 @@ run.
   clients for three layers and runs the entry and the exit: by the benchmarks of this block on
   c25519 about 6.2 µs per cell (1315 + 1402 + 740 + 467 + 868 + 1384 ns) against 1.4 µs at the
   middle (742 + 650 ns), and the round trip over three hops is longer at the same window. The
-  topology guarantees the load only at least n CPUs, and the node series at n 2 and 4 with k = 16
-  already gave the class other without T_sat. So at n of 2 and more the class other or generator
-  without T_sat is expected, and it is written as the result, without tuning the limits; at n = 1
-  the outcome is unknown before the pilot.
+  topology guarantees the load only at least n CPUs, and the node series with k = 16 already gave
+  the class other without T_sat for c25519 at n 2 and 4 and for GOST at n 4. So on these lines the
+  class other or generator without T_sat is expected, and it is written as the result, without
+  tuning the limits. GOST at n 2 saturated in the node series (node_cpu, T_sat 43 906), and there, as
+  at n = 1 on both suites, the outcome is unknown before the pilot, though the generator encrypts
+  more than the middle on GOST as well: about 76.7 µs per cell (22 481 + 22 498 + 8 011 + 7 744 +
+  7 681 + 8 247 ns) against 15.5 µs (7 752 + 7 772 ns).
 - Goodput at a constant client rate: the ceiling MaxPayload(h)/Rate by construction of the
   schedule, one cell per tick. This is a formula, not a measurement.
 - Values set before the series: the equivalence margin δ 0.05, tol 0.05, the class threshold 0.9,
@@ -2354,7 +2361,7 @@ Training, test and null levels:
 | Where | What |
 |---|---|
 | run row, cells-cover-*.json | role (training or claim); configuration (relay_period 95ms at both-2x), seeds, revision, loadavg and the load mark (started_at, ended_at, load_*) as in block 1, and the clock step (clock_step); messages, dropped, cells, bandwidth_multiplier, payload_labels, label_mismatch; payload_cells, cover_cells, undefined_cells; lda_auc with the BCa interval over flows, feature_auc for every feature, unused_features, degenerate (missing_class for a run lacking one class, training_missing_class, training_no_feature, training_equal_means for a run without a training direction); ci_degenerate: the lower and upper BCa bounds coincide (lda_auc_ci_low == lda_auc_ci_high), which happens when every resample gave one AUC or both quantiles fell in one group of equal values; the flag is descriptive and excludes nothing; ks_distance, ks_null, ks_permuted, tv, tv_null, tv_permuted; circuit closures and node limits as in block 1. The BCa interval is descriptive: its coverage on null runs is not checked and no conclusion rests on it; the conclusions rest on the distribution of the per-run AUC and on the corridor |
-| summary, summary-cover-*.json | for the set the clock step, s and m, and in the clock plan plan: "clock" (the modes plan has no such field); for each level: whether it claims equivalence (equivalence_claim); training runs, run and used, the reason for no direction and the features left out; runs, broken_runs, limited_runs, label_mismatch_runs, clean_runs, degenerate_runs, ci_degenerate_runs (clean series runs with ci_degenerate); medians over the clean runs of the series: lda_auc, ks_distance, ks_null, tv and tv_null with the interval by order statistics at level 0.95, the AUC minimum and maximum, medians of the per-feature AUCs; the number of runs behind the AUC median and the D and TV medians (lda_auc_runs, ks_runs), the per-feature AUC medians (feature_auc_runs, per feature) and the bandwidth multiplier median (bandwidth_multiplier_runs): a degenerate run gives no AUC, a run without one of the classes no D or TV either; ks_runs covers ks_null, tv and tv_null as well, which are defined on the same runs; the corridor and the precision at the base rate rest on the lda_auc_runs runs, and the printed summary marks a median of one run, the unflagged one too when the level has flagged runs, and the number of runs with ci_degenerate; at the constant-rate level the lower bound of the s-quantile and the upper bound of the (1 - s)-quantile of the per-run AUC of the series at level 1 - 0.05/m (auc_corridor_low, auc_corridor_high) at s (-corridor, 0.2 by default) and m (-claims, 1 by default), and the verdict whether they lie in the corridor [0.45, 0.55] (section "Comparisons"); the precision at the base rate with the TPR and the number of cover cells; the median bandwidth multiplier; for the load mark load_flagged_runs, load_unchecked_runs and load_native_runs over the clean series runs, training_runs_flagged, unflagged (the level without the marked series runs and with the same training runs: the AUC median with its 95% interval and the corridor verdict; the tests and Holm are not computed again) and load_note; the load object of the summary (section "Host load") |
+| summary, summary-cover-*.json | for the set the clock step, s and m, and in the clock plan plan: "clock" (the modes plan has no such field); for each level: whether it claims equivalence (equivalence_claim); training runs, run and used, the reason for no direction and the features left out; runs, broken_runs, limited_runs, label_mismatch_runs, clean_runs, degenerate_runs, ci_degenerate_runs (clean series runs with ci_degenerate); medians over the clean runs of the series: lda_auc, ks_distance, ks_null, tv and tv_null with the interval by order statistics at level 0.95, the AUC minimum and maximum, medians of the per-feature AUCs; the number of runs behind the AUC median and the D and TV medians (lda_auc_runs, ks_runs), the per-feature AUC medians (feature_auc_runs, per feature) and the bandwidth multiplier median (bandwidth_multiplier_runs): a degenerate run gives no AUC, a run without one of the classes no D or TV either; ks_runs covers ks_null, tv and tv_null as well, which are defined on the same runs; the corridor and the precision at the base rate rest on the lda_auc_runs runs, and the printed summary marks a median of one run, the unflagged one too when the level has flagged runs, and the number of runs with ci_degenerate; at the claim level of the plan (fixed-2x in modes, both-2x in clock) the lower bound of the s-quantile and the upper bound of the (1 - s)-quantile of the per-run AUC of the series at level 1 - 0.05/m (auc_corridor_low, auc_corridor_high) at s (-corridor, 0.2 by default) and m (-claims, 1 by default), and the verdict whether they lie in the corridor [0.45, 0.55] (section "Comparisons"); the precision at the base rate with the TPR and the number of cover cells; the median bandwidth multiplier; for the load mark load_flagged_runs, load_unchecked_runs and load_native_runs over the clean series runs, training_runs_flagged, unflagged (the level without the marked series runs and with the same training runs: the AUC median with its 95% interval and the corridor verdict; the tests and Holm are not computed again) and load_note; the load object of the summary (section "Host load") |
 | comparisons in the summary | the family against the null level: Wilcoxon of D against D_0 and of TV against TV_0 at each level; the family of modes (the modes plan): Wilcoxon by repeat number of AUC, D - D_0 and TV - TV_0 of the two levels; the family clock (the clock plan): Wilcoxon by repeat number of lda_auc and feature_auc_r_next of fixed-2x against both-2x, without D and TV: they are taken on g_prev, which the same schedule sets at the client's tap on both levels; a pair is the first and the second level of the plan when both are in the rows; Holm within each family over the comparisons that are neither degenerate nor undefined, with the numbers of pairs and of dropped pairs |
 
 #### Flow distinguisher
@@ -2367,7 +2374,7 @@ client-entry link of flows the harness hands no message differ from the gaps of 
 | Parameter | Value |
 |---|---|
 | Levels | add-1x (a cover cell every 200 ms): the positive control, a silent flow sends cover alone; fixed-2x (a slot every 100 ms). No cell labels |
-| Silent | `-silent` flows (2 by default, 1 to F - 1) of `-flows` (10 by default), drawn at random from a seed stream of the run; the null split from another stream |
+| Silent | `-silent` flows (2 by default, 1 to F - 1) of `-flows` (10 by default), drawn at random from a seed stream of the run; more than 10 000 partitions C(F, k) are refused with code 2, since the permutation p lists them all; the null split from another stream |
 | No level with relay clocks | the client sets the forward gaps at the client's tap: the entry's clock acts on the entry-middle link, so a third level would only lengthen the series |
 | No immediate mode without cover | a silent flow sends nothing, and D is undefined |
 | No network profile | a profile shifts only what lies behind the client's tap; the set takes no `-net` |
@@ -2641,7 +2648,7 @@ Rules:
   the margin and the number of runs, given the step of the quantity itself, before the series; the
   share of runs that separate is bounded by the intervals of quantiles (procedures above); the
   summary of block 7 gives these quantile bounds at the s and m set by its flags and the verdict for
-  the constant-rate level; in the summaries of the other blocks they are planned with the series
+  the claim level of the plan; in the summaries of the other blocks they are planned with the series
   ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
 - The degrees of anonymity and the effective set size are reported descriptively: no difference
   or equality is claimed for them until an interval for them is defined. The degree by rank is
