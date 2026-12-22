@@ -1,4 +1,4 @@
-FROM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS build
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
@@ -12,7 +12,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 # tc, ip and ethtool for the netns holder of scripts/netem.sh; never the image
 # of a relay or a client, and the final stage stays last for --build-arg TARGET
-FROM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS netem
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS netem
 # every package exact, dependencies included: a new build in the repository
 # fails the build instead of entering an image that holds NET_ADMIN
 RUN apk add --no-cache \

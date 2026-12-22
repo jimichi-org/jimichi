@@ -8,8 +8,8 @@ import (
 
 func TestSupportedRuntime(t *testing.T) {
 	for v, want := range map[string]bool{
-		"go1.27.4": true, "go1.27.4-X:runtimesecret": true,
-		"go1.27.3": false, "go1.27.4-X:other": false, "go1.27.4-X:runtimesecret,foo": false, "": false,
+		"go1.27.5": true, "go1.27.5-X:runtimesecret": true,
+		"go1.27.4": false, "go1.27.5-X:other": false, "go1.27.5-X:runtimesecret,foo": false, "": false,
 	} {
 		if supportedRuntime(v) != want {
 			t.Fatalf("supportedRuntime(%q) = %v", v, !want)

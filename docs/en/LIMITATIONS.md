@@ -101,7 +101,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   Building the AEAD state per call from the secmem key is planned
   ([#39](https://github.com/jimichi-org/jimichi/issues/39)).
 - The cooperative `keymem` assay (EXPERIMENT, block 4) matches only the three selected client
-  cell keys as exact contiguous bytes in parsed Object payloads of one voluntary Go 1.27.4 export
+  cell keys as exact contiguous bytes in parsed Object payloads of one voluntary Go 1.27.5 export
   (`go-exported-object-payloads-v1`). It excludes stacks, globals, runtime/system regions and mmap
   payloads; the protected primary buffers lie outside this view even while live. A complete parse
   is not complete heap or process coverage. The runtime ignores some export-write results, so even
@@ -850,7 +850,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   external memory acquisition remains unmeasured
   ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
 - The measure secret rests on the experimental runtime/secret: the client and jimichi vault are
-  built with GOEXPERIMENT=runtimesecret on Go 1.27.4, the package is outside the Go 1 compatibility
+  built with GOEXPERIMENT=runtimesecret on Go 1.27.5, the package is outside the Go 1 compatibility
   promise and erases only on linux/amd64 and linux/arm64. A build without the experiment refuses
   `-keymem all` in the client and jimichi vault. The relay is built without the experiment: its
   path has no work under Secret, it takes the flag and its start line says `secret=n/a`. The heap

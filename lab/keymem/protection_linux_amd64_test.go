@@ -60,7 +60,7 @@ func TestStatusTakesTheSecretRuntime(t *testing.T) {
 	c := ipcTestConfig()
 	data := statusTestData(c)
 	body := ipcJSON(t, statusEnvelope{Version: 1, Nonce: &c.Nonce, Seq: 1, Type: "configured", Data: ipcJSON(t, data[0])})
-	raw := ipcRawFrame(bytes.Replace(body, []byte(`"runtime":"go1.27.4"`), []byte(`"runtime":"go1.27.4-X:runtimesecret"`), 1))
+	raw := ipcRawFrame(bytes.Replace(body, []byte(`"runtime":"go1.27.5"`), []byte(`"runtime":"go1.27.5-X:runtimesecret"`), 1))
 	if out := readTestStatuses(raw, c); out.Independent || out.Configured == nil {
 		t.Fatalf("the suffixed runtime was refused: %+v", out)
 	}

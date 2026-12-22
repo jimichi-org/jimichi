@@ -487,7 +487,7 @@ func fitV2ColdDecoderType(typ reflect.Type) bool {
 		return false
 	}
 	backend := field.Type.Elem()
-	return backend.Kind() == reflect.Struct && backend.Name() == "Decoder" && backend.PkgPath() == "encoding/json/jsontext" && backend.Size() == 312
+	return backend.Kind() == reflect.Struct && backend.Name() == "Decoder" && backend.PkgPath() == "encoding/json/jsontext" && backend.Size() == 320
 }
 
 func fitV2ColdCacheBudget(types, fallbacks uint64, a *outputArithmetic) uint64 {

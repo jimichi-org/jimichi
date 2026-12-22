@@ -1167,7 +1167,7 @@ stacks and in registers outside the end-to-end layer (conversation, cmd/client) 
 overwritten.
 
 runtime/secret is experimental and outside the Go 1 compatibility promise; the toolchain is
-pinned at 1.27.4. The heap is erased only when the collector frees it: while an object is
+pinned at 1.27.5. The heap is erased only when the collector frees it: while an object is
 reachable or not yet swept, it stays as it is. A panic value from inside Secret and globals are
 not erased. The cost of Secret on the tick of a client (the end-to-end record and QueueID) is
 measured by BenchmarkRecordSeal, BenchmarkRecordOpen and BenchmarkTick; numbers follow the block 6
@@ -1205,7 +1205,7 @@ the BLAKE2b block H0, the HMAC-Streebog blocks with ipad and opad and the stretc
 vault.Open in two representations; it has no series yet.
 
 The cooperative `lab -set keymem` assay (EXPERIMENT, block 4) counts only exact representations
-of three client circuit cell keys in parsed Object payloads of a voluntary Go 1.27.4 export.
+of three client circuit cell keys in parsed Object payloads of a voluntary Go 1.27.5 export.
 It compares `none`/`all` during the circuit and after Close in independent fresh processes; its
 registered Go 1.27.3 series is complete ([README](../../README.md#cooperative-key-memory-results)). The copy register above remains applicable: transformed state,
 other key classes and regions outside the view are not tested. Protected primary mmap buffers
