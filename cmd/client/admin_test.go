@@ -433,7 +433,7 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 		return peerFlags{
 			nodes: strings.Join(nodes, ","), mailbox: nodes[4], admin: "127.0.0.1:9201", infoPort: "9100",
 			mode: "fixed", message: "hi", hops: 3, missing: 1, count: 0, rate: 200 * time.Millisecond,
-			jitter: 0, interval: 2 * time.Second, handshakeTimeout: time.Minute,
+			jitter: 0, interval: 2 * time.Second, handshakeTimeout: time.Minute, coverPuts: true,
 		}
 	}
 	if _, exit, err := checkPeer(p, good()); err != nil || exit != 4 {
@@ -464,6 +464,7 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 		{"a drain slot every 2 requests", func(f *peerFlags) { f.drainEvery = 2 }},
 		{"a drain slot every 5 requests", func(f *peerFlags) { f.drainEvery = 5 }},
 		{"a negative drain period", func(f *peerFlags) { f.drainEvery = -4 }},
+		{"drain slots without cover puts", func(f *peerFlags) { f.coverPuts, f.drainEvery = false, 4 }},
 		{"a fixed chain that does not end on the mailbox", func(f *peerFlags) { f.fixed = true }},
 		{"a node listed twice", func(f *peerFlags) { f.nodes += "," + nodes[0] }},
 	} {
