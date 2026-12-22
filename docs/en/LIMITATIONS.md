@@ -400,24 +400,32 @@ English | [Русский](../ru/LIMITATIONS.md)
   or a record the session asks for, the responder's ask and the initiator's answer to it
   included) sends after the seal, while other ticks send at once: the lag of the request after the
   tick can mark the ticks with a record, and among them the ticks with a message, to an observer
-  of the entry link. The mailbox can call for the initiator's answer by handing it an ask at a
-  moment it picks, and see the seal at the initiator's entry together with an observer of the
-  link: up to 2 active marks per epoch besides kk2. With cover puts, the default, a record is
-  sealed on every tick; a drain slot does the same work of sealing as an ordinary tick in the same
-  state, and the size of the send lag on a slot is not measured. The size of the lag is not measured, the
-  conversation set records it only descriptively (EXPERIMENT, block 1). Sealing a dummy record on
-  every tick or sending at a fixed offset after the tick would keep the switch a pure baseline;
-  neither is done.
+  of the entry link. Some of these seals can be called for at a moment an adversary picks, and
+  seen at the entry together with an observer of the link:
+  - at the initiator, by the mailbox, which hands it an ask: up to 2 answers per epoch;
+  - at the responder while it is unconfirmed, by the mailbox, which spoils a reply, or by any node
+    of its circuit, which ends the circuit: up to 2 asks per epoch.
+
+  Together that is up to 4 active marks per epoch, 2 on each side, besides kk2; marks on both
+  sides link the two entries. With cover puts, the default, a record is sealed on every tick; a
+  drain slot does the same work of sealing as an ordinary tick in the same state. The size of the
+  lag, on a slot as well, is not measured; the conversation set records it only descriptively
+  (EXPERIMENT, block 1). Sealing a dummy record on every tick or sending at a fixed offset after
+  the tick would keep the switch a pure baseline; neither is done.
 - The mailbox removes a record when it hands it out, and the conversation driver does not put a
   record again once a copy of it got 01: a record whose every stored copy is lost in fetch replies
   with the receiver's circuit is gone (ARCHITECTURE, subsection "Conversation", Rebuild). A real
   message is then lost; a lost kk1 or kk2 costs the 60 s wait for kk2 and a new handshake; after a
   lost confirming record (the initiator's first record after kk2) the responder sends no real
   message until the initiator's next record opens. Without cover puts the responder asks for a
-  new record after a lost fetch, and the recovery takes a few ticks; if the ask or the answer is
-  lost too, the ask is repeated after 10 s, so a double loss costs up to 2 x 10 s. There are at
-  most 2 asks and 2 answers per epoch, after that the keepalive remains, up to 30 s. Until 01 the
-  ask is put as copies on every tick.
+  new record after a lost fetch, and the recovery takes a few ticks from the moment the loss is
+  noticed and there is a circuit again. An unparsed reply is noticed at once; the end of a circuit
+  adds the rebuild (a pause of 1 s, doubling up to 60 s after failures, and the dial); a circuit
+  that goes silent adds the reply timeout of 10 s before the rebuild. If the ask or the answer is
+  lost too, the ask is repeated 10 s after the mailbox stored it, and if its circuit went silent
+  as well, the timeout and the rebuild are added again. There are at most 2 asks and 2 answers per
+  epoch, after that the keepalive remains, up to 30 s. Until 01 the ask is put as copies on every
+  tick.
 - There are no guard nodes: a client without -peer draws a fresh entry for every circuit, a -peer
   client one for every process (its rebuilds go through the same entry). One chain has a rogue
   entry and a rogue exit with probability p = k(k-1)/(N(N-1)), 0.1 for two rogue nodes of five
