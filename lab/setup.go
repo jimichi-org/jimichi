@@ -66,7 +66,7 @@ type SetupRun struct {
 	// the pattern of each link from the client on
 	LinkModes string
 	// summed over the relays
-	FailedExtend, Dropped, Broken, TimedOut, Expired, Refused uint64
+	FailedExtend, FailedLocal, Dropped, Broken, TimedOut, Expired, Refused uint64
 
 	Relays     int
 	KeysLocked bool
@@ -121,6 +121,7 @@ func MeasureSetup(cfg SetupConfig) (*SetupRun, error) {
 		run.KeysLocked = run.KeysLocked && n.priv.Locked()
 		c := n.relay.Stats().Snapshot()
 		run.FailedExtend += c.FailedExtend
+		run.FailedLocal += c.FailedLocal
 		run.Dropped += c.Dropped
 		run.Broken += c.Broken
 		run.TimedOut += c.TimedOut

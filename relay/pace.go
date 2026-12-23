@@ -12,7 +12,7 @@ import (
 const (
 	defaultQueueCells = 64
 	// the channel is allocated up front for every circuit and direction
-	maxQueueCells = 4096
+	MaxQueueCells = 4096
 )
 
 type queued struct {
@@ -62,8 +62,8 @@ func (p *pacer) push(cell *wire.Cell, forwarded bool) bool {
 	select {
 	case <-p.done:
 		// a pacer stops early only on a failed write, after which its link is
-		// closed and the circuit counted unless the node closed that link itself:
-		// a refusal here would count it again
+		// closed and the circuit counted unless a teardown was under way: a
+		// refusal here would count it again
 		p.stats.add(&p.stats.Dropped)
 		return true
 	default:
@@ -95,8 +95,7 @@ func (p *pacer) run() {
 		if err := p.send(); err != nil {
 			// the link is broken or its peer stopped reading; closing it lets the
 			// circuit teardown run the same way it does for a failed read, and it
-			// counts as a circuit the node closed unless the node closed the link
-			// itself
+			// counts as a circuit the node closed unless a teardown was under way
 			p.stats.timeout(err)
 			if !lostToTeardown(err) {
 				p.broke()

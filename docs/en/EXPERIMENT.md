@@ -2553,7 +2553,7 @@ The setup part (`-perf-parts setup`):
 | ready | until the first echo, that is after every KK and the hop keys |
 | counted | circuits begun in [O + w, O + D): by their start, so the end of the window cuts none off |
 | figures of a run | p50 and p95 of ready, p50 of dial by the tail rule; p99 is not taken |
-| failure | an error of Dial or no echo in 5 s: setup_failed, and the run is broken |
+| failure | an error of Dial or no echo in 5 s: setup_failed, and the run is broken. setup_failed_extend counts the link handshakes the next node did not finish, setup_failed_local those a node could not carry through itself |
 | per-source limits of a node | off, as in the whole harness: every circuit comes from one address, and the defaults (10 links and 0.2 setups a second) would refuse within the first seconds. The cost of keeping those limits is not in the measurement |
 | noise and stalls | quiet windows, as for chain and node; the window of the run does not judge, since the work inside it depends on the KEM. The stall limit is that of latency |
 
@@ -2953,17 +2953,18 @@ client-entry link of flows the harness hands no message differ from the gaps of 
   samples, split by time, with no feature leakage.
 - A relay closes a circuit when a counter breaks the order (a copy, a gap, a step back, a jump, or
   at the exit a first forward counter other than the one in its setup layer), a cell finds no room
-  in a queue in either direction, a backward cell of another kind or one it cannot wrap arrives,
-  the exit cannot seal a reply for any reason other than its length (a reply too long for a cell
-  goes back as cover under the same number), or a cell cannot be written to the next node or back
-  towards the client. A write on a link the node closed itself while closing a circuit is not
-  counted again. A client closes its circuit on a reply with a bad header, a reply that does not
-  open, a reply out of turn, a reply beyond the number of cells it wrote, or a frame on the link
-  from the entry that does not open. Anyone on the wire between the client and the entry can
-  produce such a frame, so a refused frame does not implicate the entry. The flow then stops
-  before the run ends and its traces are shorter. A flow whose circuit ended hands no more
-  messages to its client, so messages, drop_rate and unanswered of a broken run count only up to
-  its closure.
+  in a queue in either direction, a backward cell of another kind or one it cannot wrap arrives, a
+  frame on a link of the circuit does not open, the exit cannot seal a reply for any reason other
+  than its length (a reply too long for a cell goes back as cover under the same number), or a cell
+  cannot be written to the next node or back towards the client. A write on a link the node closed
+  itself while closing a circuit is not counted again, nor is a write on a link the neighbour
+  closed, even when that write is the first to meet the end. A client closes its circuit on a reply
+  with a bad header, a reply that does not open, a reply out of turn, a reply beyond the number of
+  cells it wrote, or a frame on the link from the entry that does not open. Anyone on the wire
+  between the client and the entry can produce such a frame, so a refused frame does not implicate
+  the entry. The flow then stops before the run ends and its traces are shorter. A flow whose
+  circuit ended hands no more messages to its client, so messages, drop_rate and unanswered of a
+  broken run count only up to its closure.
 - A report row carries relay_broken_circuits (the sum of the closures each relay noticed: a relay
   counts a circuit at most once, but one circuit can be counted by several relays), broken_flows
   (clients that refused a reply or a link frame) and, per flow, flow_closed and flow_closed_after:
@@ -2994,7 +2995,7 @@ client-entry link of flows the harness hands no message differ from the gaps of 
   link that already carries a circuit, an unreachable next node), replies too long for a cell (a
   cover reply goes back under the same number), cells still waiting in the queue of a circuit that
   closed and, when a node forwards at once, cells towards the next node and replies of the exit
-  whose write met a link that node had already closed itself. With -delay such a cell of a delay
+  whose write met a link that node or its neighbour had closed. With -delay such a cell of a delay
   stage is counted here in both directions (without the measure the middle and the entry do not
   count such a backward cell). Cells that reach a delay stage or a clock queue already stopped by a
   failed handoff or send are counted here too, those of a clock queue with or without -delay. A

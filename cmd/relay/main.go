@@ -48,7 +48,8 @@ type config struct {
 	// the KEM of its links, resolved against the suite
 	linkKEM link.KEM
 	// only the limit fields are set, straight from the flags
-	limits relay.Config
+	limits     relay.Config
+	infoLimits infoLimits
 	// time.Now when nil
 	now func() time.Time
 }
@@ -60,6 +61,14 @@ func main() {
 	cfg.peers = splitList(*peers)
 
 	logger := log.New(os.Stdout, "", log.LstdFlags|log.LUTC)
+
+	for _, err := range []error{checkStray(flag.CommandLine, os.Args[1:]), checkValues(cfg)} {
+		if err != nil {
+			logger.Print(err)
+			// the status the flag package ends with on a value it cannot read
+			os.Exit(2)
+		}
+	}
 
 	if cfg.auth {
 		if err := checkAuthFlags(cfg.stats, cfg.name, cfg.advertise, cfg.descriptorTTL); err != nil {
@@ -135,7 +144,7 @@ func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, linkKEM, peers *st
 	fs.IntVar(&cfg.mailbox.Records, "mailbox-records", cfg.mailbox.Records, fmt.Sprintf("with -exit mailbox: records the node holds in all, %d bytes each", mailbox.RecordSize))
 	fs.DurationVar(&cfg.period, "period", 0, "send one frame per circuit and direction every period, padding when idle; 0 forwards at once")
 	fs.DurationVar(&cfg.delay, "delay", 0, "hold every data cell for an exponential time of this mean before it is queued or sent, in the order of its circuit; setup cells and padding are not held; 0 sends at once; at most 400ms")
-	fs.IntVar(&cfg.queue, "queue", 64, "cells a circuit may queue per direction when -period or -delay is set; with both, each holds this many")
+	fs.IntVar(&cfg.queue, "queue", 64, "cells a circuit may queue per direction when -period or -delay is set; with both, each holds this many; 0 for the default")
 	fs.IntVar(&cfg.setupCache, "setup-cache", wire.DefaultSetupCache, fmt.Sprintf("setups remembered per onion key to refuse a replay, 0 for the default, at most %d; when full the node refuses new circuits under that key, until restart or, with -onion-rotate, until the next key is published", relay.MaxSetupCache))
 	fs.BoolVar(&cfg.auth, "auth", true, "serve a descriptor signed under a certificate from jimichi enroll and extend only to the roster nodes it names, over authenticated links; false serves it unsigned and extends to any address over anonymous links")
 	fs.StringVar(&cfg.name, "name", "", "node name for its certificate, required with -auth")
@@ -159,6 +168,10 @@ func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, linkKEM, peers *st
 	fs.IntVar(&cfg.limits.SourceLinkBurst, "source-link-burst", relay.DefaultSourceLinkBurst, "links one address may open at once before -source-link-rate applies; covers a client building several circuits; 0 for the default, a negative -source-link-rate turns the limit off")
 	fs.Float64Var(&cfg.limits.SourceSetupRate, "source-setup-rate", relay.DefaultSourceSetupRate, "circuit setups per second from one address, checked after the link handshake and before the agreement with the node key, each costing that agreement, twice while a replaced onion key is held, a dial onwards and a tag held as long as the onion key; at the default one address needs about 91 hours to fill -setup-cache; negative turns it off")
 	fs.IntVar(&cfg.limits.SourceSetupBurst, "source-setup-burst", relay.DefaultSourceSetupBurst, "setups one address may send at once before -source-setup-rate applies; 0 for the default, a negative -source-setup-rate turns the limit off")
+	fs.DurationVar(&cfg.infoLimits.timeout, "info-timeout", defaultInfoTimeout, "longest the info port waits for one request and then for its answer to be taken; clients and nodes give up after the same 5s; 0 for the default, negative turns it off; the header of a request has 5s at most whatever the value")
+	fs.DurationVar(&cfg.infoLimits.idle, "info-idle-timeout", defaultInfoIdle, "close a connection to the info port that brings no further request this long; 0 for the default, negative turns it off")
+	fs.IntVar(&cfg.infoLimits.conns, "max-info-conns", defaultInfoConns, "open connections to the info port, about 20 KiB each; a roster of 58 nodes needs at most 114; 0 for the default, negative turns it off")
+	fs.IntVar(&cfg.infoLimits.perSource, "max-info-conns-per-source", defaultInfoConnsPerSource, "open connections to the info port from one address, an IPv6 /64 counting as one; a client or a probe holds one and a node two; 0 for the default, negative turns it off")
 	return suiteName, linkKEM, peers
 }
 
@@ -303,7 +316,7 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 	served := make(chan error, 1)
 	go func() { served <- r.Serve(cells) }()
 	n.serving = r.Serving
-	go serve(infoLn, n.infoMux(), logger)
+	go serveInfo(infoLn, n.infoMux(), cfg.infoLimits, &n.infoRefused, logger)
 	var mailboxStats func() mailbox.Counters
 	if store != nil {
 		mailboxStats = store.Stats
@@ -311,7 +324,7 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 		defer close(stopped)
 		go store.Run(stopped)
 	}
-	go serve(adminLn, n.adminMux(r.Stats().Snapshot, mailboxStats), logger)
+	go serve(adminLn, &http.Server{Handler: n.adminMux(r.Stats().Snapshot, mailboxStats), ReadHeaderTimeout: headerTimeout}, logger)
 	if n.id != nil {
 		go n.keepFresh()
 	}
@@ -457,8 +470,7 @@ func checkMemlock() error {
 	return nil
 }
 
-func serve(ln net.Listener, h http.Handler, logger *log.Logger) {
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second}
+func serve(ln net.Listener, srv *http.Server, logger *log.Logger) {
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		logger.Printf("http %s: %v", ln.Addr(), err)
 	}
@@ -471,11 +483,11 @@ func logCounters(r *relay.Relay, n *node, every time.Duration, logger *log.Logge
 		s := r.Stats().Snapshot()
 		roster, held, refused := n.peerState()
 		logger.Printf("counters accepted=%d forwarded=%d delivered=%d dropped=%d padding=%d delayed=%d delay_held=%d broken=%d"+
-			" accept_retries=%d refused_links=%d refused_busy=%d refused_source=%d refused_rate=%d refused_setups=%d refused_extend=%d failed_extend=%d timed_out=%d expired=%d"+
-			" cert=%s roster=%d peers=%d descriptor_requests=%d mirror_requests=%d peer_mirror_requests=%d peers_refused=%d onion_epoch=%d onion_rotate_failed=%d",
+			" accept_retries=%d refused_links=%d refused_busy=%d refused_source=%d refused_rate=%d refused_setups=%d refused_extend=%d failed_extend=%d failed_local=%d timed_out=%d expired=%d"+
+			" cert=%s roster=%d peers=%d descriptor_requests=%d mirror_requests=%d peer_mirror_requests=%d refused_info=%d peers_refused=%d onion_epoch=%d onion_rotate_failed=%d",
 			s.Accepted, s.Forwarded, s.Delivered, s.Dropped, s.Padding, s.Delayed, s.DelayHeld, s.Broken,
-			s.AcceptRetries, s.RefusedLinks, s.RefusedBusy, s.RefusedSource, s.RefusedRate, s.RefusedSetups, s.RefusedExtend, s.FailedExtend, s.TimedOut, s.Expired,
-			n.certState(), roster, held, n.descriptorRequests.Load(), n.mirrorRequests.Load(), n.peerMirrorRequests.Load(), refused, n.onionEpoch(), n.onionFailures())
+			s.AcceptRetries, s.RefusedLinks, s.RefusedBusy, s.RefusedSource, s.RefusedRate, s.RefusedSetups, s.RefusedExtend, s.FailedExtend, s.FailedLocal, s.TimedOut, s.Expired,
+			n.certState(), roster, held, n.descriptorRequests.Load(), n.mirrorRequests.Load(), n.peerMirrorRequests.Load(), n.infoRefused.Load(), refused, n.onionEpoch(), n.onionFailures())
 	}
 }
 

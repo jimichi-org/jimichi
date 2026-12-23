@@ -8,6 +8,7 @@ import (
 	"github.com/jimichi-org/jimichi/wire"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -198,5 +199,56 @@ func TestFatalTransportErrorsPoisonBothDirections(t *testing.T) {
 				assertTerminalNoIO(t, c, g, want)
 			}
 		}
+	}
+}
+
+// the direction that failed keeps its error; the other one finds a closed link
+// and can still read what closed it
+func TestFailureOfOneDirectionClosesTheOther(t *testing.T) {
+	read := func(c *Conn) error { var cell wire.Cell; return c.ReadCell(&cell) }
+	write := func(c *Conn) error { return c.WriteCell(wire.NewPadding()) }
+	for _, tc := range []struct {
+		name         string
+		failed, rest func(*Conn) error
+		fault        func(g, other *operationGate)
+		want         error
+	}{
+		{"the peer closed the link", read, write, func(_, other *operationGate) { _ = other.Close() }, io.EOF},
+		{"a write ran into its deadline", write, read, func(g, _ *operationGate) {
+			g.writeErr = os.ErrDeadlineExceeded
+			g.enabled.Store(true)
+		}, os.ErrDeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, g, other := livePair(t, jcrypto.SuiteC25519)
+			tc.fault(g, other)
+			for range 2 {
+				if err := tc.failed(c); !errors.Is(err, tc.want) || errors.Is(err, net.ErrClosed) {
+					t.Fatalf("the failed direction returned %v, want %v alone", err, tc.want)
+				}
+				if err := tc.rest(c); !errors.Is(err, net.ErrClosed) || !errors.Is(err, tc.want) {
+					t.Fatalf("the other direction returned %v, want a closed link and %v", err, tc.want)
+				}
+			}
+			if err := c.Err(); !errors.Is(err, tc.want) || errors.Is(err, net.ErrClosed) {
+				t.Fatalf("Err = %v, want %v alone", err, tc.want)
+			}
+		})
+	}
+}
+
+// a read already waiting when a write fails is released by the same close
+func TestFailedWriteReleasesAWaitingRead(t *testing.T) {
+	c, _, g, _ := livePair(t, jcrypto.SuiteC25519)
+	g.writeErr = os.ErrDeadlineExceeded
+	g.enabled.Store(true)
+	done := make(chan error, 1)
+	go func() { var cell wire.Cell; done <- c.ReadCell(&cell) }()
+	awaitSignal(t, g.readStarted)
+	if err := c.WriteCell(wire.NewPadding()); errors.Is(err, net.ErrClosed) || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the write returned %v, want its deadline alone", err)
+	}
+	if err := awaitOperation(t, done); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("the waiting read returned %v, want a closed link", err)
 	}
 }

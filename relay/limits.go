@@ -156,8 +156,9 @@ func (s *source) forgettable(now time.Time) bool {
 	return s.open == 0 && s.links.full(now) && s.setups.full(now)
 }
 
-// an IPv6 host usually holds a whole /64, so the prefix is what counts as one peer
-func sourceOf(addr net.Addr) netip.Addr {
+// SourceOf is the address a per-address limit counts a connection under: an IPv6
+// host usually holds a whole /64, so the prefix is what counts as one peer
+func SourceOf(addr net.Addr) netip.Addr {
 	tcp, ok := addr.(*net.TCPAddr)
 	if !ok {
 		return netip.Addr{}
@@ -296,8 +297,10 @@ func (r *Relay) allowSetup(src netip.Addr) bool {
 	return s == nil || s.setups.take(now)
 }
 
+// a deadline that ran out in the other direction of a link closes this one, and
+// the side it ran out on counts it
 func (s *Stats) timeout(err error) {
-	if errors.Is(err, os.ErrDeadlineExceeded) {
+	if errors.Is(err, os.ErrDeadlineExceeded) && !lostToTeardown(err) {
 		s.add(&s.TimedOut)
 	}
 }

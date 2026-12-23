@@ -93,6 +93,8 @@ type node struct {
 	descriptorRequests atomic.Uint64
 	mirrorRequests     atomic.Uint64
 	peerMirrorRequests atomic.Uint64
+	// connections the info port closed over its limits
+	infoRefused atomic.Uint64
 
 	// replaced only by a signing that succeeded, so a failed re-signing leaves
 	// the last good bundle in service until it expires
@@ -295,6 +297,7 @@ func (n *node) adminMux(counters func() relay.Counters, mailboxStats func() mail
 			"refused_setups":       s.RefusedSetups,
 			"refused_extend":       s.RefusedExtend,
 			"failed_extend":        s.FailedExtend,
+			"failed_local":         s.FailedLocal,
 			"timed_out":            s.TimedOut,
 			"expired":              s.Expired,
 			"cert":                 n.certState(),
@@ -303,6 +306,7 @@ func (n *node) adminMux(counters func() relay.Counters, mailboxStats func() mail
 			"descriptor_requests":  n.descriptorRequests.Load(),
 			"mirror_requests":      n.mirrorRequests.Load(),
 			"peer_mirror_requests": n.peerMirrorRequests.Load(),
+			"refused_info":         n.infoRefused.Load(),
 			"peers_refused":        refused,
 			"onion_epoch":          n.onionEpoch(),
 			"onion_rotate_failed":  n.onionFailures(),

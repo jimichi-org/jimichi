@@ -331,7 +331,15 @@ English | [Русский](../ru/LIMITATIONS.md)
   parties that would settle which nodes exist. The withholding has to be from all: a node with
   -consistency that holds no entry for a peer adopts that peer's statement from another peer's
   mirror, so a node that withholds its descriptor from some peers only is mirrored by them through
-  the others (ARCHITECTURE, "Descriptor consistency").
+  the others (ARCHITECTURE, "Descriptor consistency"), at the latest W after the first of them lists
+  it (W is in the next item). In three cases such a node can be missing from some honest mirrors for
+  longer:
+  - W is longer than 228 s, with a larger -consistency-every or a larger roster;
+  - a second roster node acts together with it and carries its statements in its own mirror after
+    they were due for renewal: a node does not take such a statement from the peer it is about, but
+    does from the mirror of another;
+  - its statement ends with its certificate and was first taken less than W + 126 s before that end,
+    327 s on the testbed.
 - A node can sign different onion keys for different peers. With -consistency (the default) nodes
   read each other's mirrors once a minute, and two signed descriptors of one node that break a
   consistency rule become a proof: the node is refused by every honest node and by the client
@@ -744,7 +752,14 @@ English | [Русский](../ru/LIMITATIONS.md)
   after a burst of 10; an IPv6 /64 counts as one address. The shared caps equal 16 per-address
   shares of links and 8 of handshakes; once a shared cap is used up the node refuses new
   connections. This is a denial of service; each slot is held at most until its deadline (2 s
-  for a handshake), the idle timeout or the circuit lifetime runs out.
+  for a handshake), the idle timeout or the circuit lifetime runs out. The info port gives one
+  address 16 of 256 connections, again 16 shares: with all of them in use clients get no mirror,
+  peers no descriptor and the readiness probe no answer until a connection ends, and callers
+  behind one translated address share its 16. A pod whose probe keeps failing leaves its Service,
+  which carries the cell port as well, so new circuits through that node stop too. The shared cap
+  also tells whoever holds all places but one, by whether its next connection is accepted, that
+  someone else is connected to the info port at that moment; a client asks its entry there before it
+  sets up a circuit.
 - KK authenticates a roster relay and NK leaves the client unauthenticated. Any node can be an
   entry, so every node keeps the per-address limits for both link types. At a
   middle or exit node every circuit that came through one relay arrives from that relay's one

@@ -264,15 +264,15 @@ then: a new file in place of the old one shows at the next seizure that a second
 - A global observer seeing all traffic of all participants at once.
 - Side-channel attacks on the primitive implementations.
 - Denial of service beyond the node limits: a node gives one address at most its share of links,
-  handshakes and setups and bounds the life of circuits (ARCHITECTURE, node limits; the numbers
-  are in LIMITATIONS). Every node keeps the per-address limits, since any node can be an entry;
-  the circuits a node forwards share one address's allowance at the next node. On the testbed a
-  cell port takes connections from client and relay pods only (where the network plugin enforces
-  network policies). Load from enough addresses to fill the global caps, filling the setup-tag
-  cache of an onion key (about 91 hours from one address, about 90 addresses within one rotation
-  period of the testbed), one address that keeps several ordered pairs of nodes busy and so
-  influences which chains survive (LIMITATIONS), a node that refuses the circuits it does not
-  like, and stopping a node are neither prevented nor measured.
+  handshakes, setups and connections to the info port and bounds the life of circuits (ARCHITECTURE,
+  node limits; the numbers are in LIMITATIONS). Every node keeps the per-address limits, since any
+  node can be an entry; the circuits a node forwards share one address's allowance at the next node.
+  On the testbed a cell port takes connections from client and relay pods only (where the network
+  plugin enforces network policies). Load from enough addresses to fill the global caps, filling the
+  setup-tag cache of an onion key (about 91 hours from one address, about 90 addresses within one
+  rotation period of the testbed), one address that keeps several ordered pairs of nodes busy and so
+  influences which chains survive (LIMITATIONS), a node that refuses the circuits it does not like,
+  and stopping a node are neither prevented nor measured.
 - Denial of service against a mailbox beyond the binding of circuits to queues and the eviction:
   filling queues and records from many addresses, holding queues with open circuits (the numbers
   are in LIMITATIONS).

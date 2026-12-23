@@ -166,6 +166,7 @@ type perfSetup struct {
 	SetupCircuits     int      `json:"setup_circuits"`
 	SetupFailed       int      `json:"setup_failed"`
 	SetupFailedExtend uint64   `json:"setup_failed_extend"`
+	SetupFailedLocal  uint64   `json:"setup_failed_local"`
 	SetupLinkModes    string   `json:"setup_link_modes"`
 	SetupGap          string   `json:"setup_gap"`
 	SetupDialP50      *float64 `json:"setup_dial_p50_us"`
@@ -848,7 +849,7 @@ func setupTimes(s *lab.SetupRun, gap, from, to time.Duration) *perfSetup {
 		}
 		return opt(float64(d) / float64(time.Microsecond))
 	}
-	return &perfSetup{SetupCircuits: len(ready), SetupFailed: s.Failed, SetupFailedExtend: s.FailedExtend, SetupLinkModes: s.LinkModes, SetupGap: gap.String(),
+	return &perfSetup{SetupCircuits: len(ready), SetupFailed: s.Failed, SetupFailedExtend: s.FailedExtend, SetupFailedLocal: s.FailedLocal, SetupLinkModes: s.LinkModes, SetupGap: gap.String(),
 		SetupDialP50: us(dial, 0.5), SetupReadyP50: us(ready, 0.5), SetupReadyP95: us(ready, 0.95)}
 }
 

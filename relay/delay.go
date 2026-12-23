@@ -83,8 +83,8 @@ func (d *delayer) push(cell *wire.Cell, forwarded bool) bool {
 	select {
 	case <-d.done:
 		// a stage stops early only on a failed handoff, after which its link is
-		// closed and the circuit counted unless the node closed that link itself:
-		// a refusal here would count it again
+		// closed and the circuit counted unless a teardown was under way: a
+		// refusal here would count it again
 		d.stats.add(&d.stats.Dropped)
 		return true
 	default:
@@ -128,8 +128,8 @@ func (d *delayer) run() {
 		}
 		if err := d.hand(a.q); err != nil {
 			d.stats.timeout(err)
-			// a link this node closed belongs to a teardown under way: the cell is
-			// lost as it would be on the path without the stage
+			// a link that this node or the neighbour closed belongs to a teardown
+			// under way: the cell is lost as it would be without the stage
 			if lostToTeardown(err) {
 				d.stats.add(&d.stats.Dropped)
 				return

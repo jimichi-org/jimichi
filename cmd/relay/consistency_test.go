@@ -79,6 +79,7 @@ type rogue struct {
 	mirrors  atomic.Uint64
 	mu       sync.Mutex
 	served   map[string][]byte
+	mirrored map[string][]byte
 	blocked  map[string]bool
 }
 
@@ -105,7 +106,7 @@ func (c *cluster) newRogue(t *testing.T, name string, notAfter time.Time) *rogue
 	if err := id.Install(cert.Marshal(), t0); err != nil {
 		t.Fatal(err)
 	}
-	r := &rogue{c: c, id: id, addr: addrOf(name), link: agreement(t, c.p), served: map[string][]byte{}, blocked: map[string]bool{}}
+	r := &rogue{c: c, id: id, addr: addrOf(name), link: agreement(t, c.p), served: map[string][]byte{}, mirrored: map[string][]byte{}, blocked: map[string]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /descriptors/peer", func(w http.ResponseWriter, _ *http.Request) {
 		r.mirrors.Add(1)
@@ -136,7 +137,14 @@ func (r *rogue) serveTo(f *fixture, bundle []byte) {
 	r.mu.Unlock()
 }
 
-// the honest node's fetch hook answers the rogue's address with what the
+// the rogue's own mirror, as it answers that node: one item, about itself
+func (r *rogue) mirrorTo(f *fixture, bundle []byte) {
+	r.mu.Lock()
+	r.mirrored[f.n.addr] = bundle
+	r.mu.Unlock()
+}
+
+// the honest node's fetch hooks answer the rogue's address with what the
 // rogue serves that node
 func (r *rogue) hook(f *fixture) {
 	inner := f.n.fetchPeer
@@ -155,6 +163,16 @@ func (r *rogue) hook(f *fixture) {
 			return nil, errors.New("no answer")
 		}
 		return b, nil
+	}
+	mirror := f.n.fetchMirror
+	f.n.fetchMirror = func(addr string) ([]pki.MirrorEntry, error) {
+		r.mu.Lock()
+		b := r.mirrored[f.n.addr]
+		r.mu.Unlock()
+		if addr != r.addr || b == nil {
+			return mirror(addr)
+		}
+		return []pki.MirrorEntry{{Addr: r.addr, Bundle: b}}, nil
 	}
 }
 

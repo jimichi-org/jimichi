@@ -45,17 +45,6 @@ func (b boundAuthNode) config(now func() time.Time, lock bool) config {
 	}
 }
 
-func freePort(t *testing.T, host string) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	return port
-}
-
 func waitUntil(t *testing.T, what string, limit time.Duration, done func() bool, dump func() string) {
 	t.Helper()
 	for end := time.Now().Add(limit); !done(); time.Sleep(10 * time.Millisecond) {

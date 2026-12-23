@@ -138,11 +138,13 @@ type Counters struct {
 	Delayed   uint64
 	DelayHeld uint64
 	// circuits this node closed: a cell out of turn, a backward cell of another
-	// kind or one it could not wrap, a cell with no room in its queue, a cell it
-	// could not write to either neighbour, or a reply the exit could not seal.
-	// a write that ran into its deadline is such a failed write and is counted
-	// here and in TimedOut; a circuit closed for idleness or age is not. each
-	// circuit counts at most once, whichever part of the node finds it broken
+	// kind or one it could not wrap, a link frame that did not open, a cell with
+	// no room in its queue, a cell it could not write to either neighbour, or a
+	// reply the exit could not seal. a write that ran into its deadline is such a
+	// failed write and is counted here and in TimedOut; a circuit closed for
+	// idleness or age is not, nor one whose link the neighbour ended, whether a
+	// read or a write found it. each circuit counts at most once, whichever part
+	// of the node finds it broken
 	Broken uint64
 
 	AcceptRetries uint64
@@ -159,6 +161,10 @@ type Counters struct {
 	// in time. The setup is not sent on; it is counted in Dropped as well, and
 	// in TimedOut when the deadline ran out
 	FailedExtend uint64
+	// link handshakes, in either direction, that this node could not carry
+	// through itself, such as when it has no page left to lock; none of them is
+	// in FailedExtend, and a setup lost to one is counted in Dropped as well
+	FailedLocal uint64
 	// setup, write and handshake deadlines that ran out; a dial to the next
 	// hop that times out shows in Dropped only
 	TimedOut uint64
@@ -230,8 +236,11 @@ func New(cfg Config) (*Relay, error) {
 	}
 	cfg.StaticPub = bytes.Clone(cfg.StaticPub)
 	cfg.Identity = bytes.Clone(cfg.Identity)
-	if cfg.QueueCells < 0 || cfg.QueueCells > maxQueueCells {
-		return nil, fmt.Errorf("relay: queue of %d cells outside 0..%d", cfg.QueueCells, maxQueueCells)
+	if cfg.Period < 0 {
+		return nil, fmt.Errorf("relay: period %v below zero", cfg.Period)
+	}
+	if cfg.QueueCells < 0 || cfg.QueueCells > MaxQueueCells {
+		return nil, fmt.Errorf("relay: queue of %d cells outside 0..%d", cfg.QueueCells, MaxQueueCells)
 	}
 	if cfg.Delay < 0 || cfg.Delay > MaxDelay {
 		return nil, fmt.Errorf("relay: delay %v outside 0..%v", cfg.Delay, MaxDelay)
@@ -324,7 +333,7 @@ func (r *Relay) Serve(ln net.Listener) error {
 			continue
 		}
 		delay = 0
-		src := sourceOf(conn.RemoteAddr())
+		src := SourceOf(conn.RemoteAddr())
 		switch err := r.admit(conn, src); {
 		case err == nil:
 			go r.handle(conn, src)
@@ -412,6 +421,9 @@ func (r *Relay) handle(conn net.Conn, src netip.Addr) {
 	})
 	r.handshakeDone(src)
 	if err != nil {
+		if errors.Is(err, link.ErrLocal) {
+			r.stats.add(&r.stats.FailedLocal)
+		}
 		r.stats.timeout(err)
 		return
 	}
@@ -434,6 +446,9 @@ func (r *Relay) handle(conn net.Conn, src netip.Addr) {
 		var cell wire.Cell
 		if err := lc.ReadCell(&cell); err != nil {
 			r.stats.timeout(err)
+			if errors.Is(err, link.ErrFrame) && r.owns(lc) {
+				r.brokeOn(lc)
+			}
 			return
 		}
 		if err := r.route(&cell, lc, src); err != nil {
@@ -580,8 +595,8 @@ func (r *Relay) reply(c *circuit, payload []byte) error {
 }
 
 // a cell that cannot be written ends its circuit as surely as one out of turn,
-// so it is counted the same way; a link this node closed itself belongs to a
-// teardown already under way and is not counted again
+// so it is counted the same way; a link that this node or the neighbour closed
+// belongs to a teardown under way and is not counted
 func writeFailure(err error) error {
 	if lostToTeardown(err) {
 		return fmt.Errorf("%w: %v", errFatal, err)
@@ -654,6 +669,9 @@ func (r *Relay) backward(c *circuit) {
 	for {
 		var cell wire.Cell
 		if err := c.next.ReadCell(&cell); err != nil {
+			if errors.Is(err, link.ErrFrame) {
+				r.broke(c)
+			}
 			return
 		}
 		// this node cannot open what comes back, so the header is all it can
@@ -826,7 +844,10 @@ func (r *Relay) extend(c *circuit, layer *wire.SetupLayer, index int) error {
 	}
 	conn, err := link.DialWithConfig(raw, r.cfg.Provider, dial)
 	if err != nil {
-		if errors.Is(err, link.ErrHandshake) {
+		switch {
+		case errors.Is(err, link.ErrLocal):
+			r.stats.add(&r.stats.FailedLocal)
+		case errors.Is(err, link.ErrHandshake):
 			r.stats.add(&r.stats.FailedExtend)
 		}
 		return fail(err)
