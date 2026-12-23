@@ -71,6 +71,24 @@ type Config struct {
 
 var keyMemRun sync.Mutex
 
+// sets the policy for a run and gives back what restores it; nil keeps the one
+// in force
+func holdKeyMem(p *secmem.Policy) (release func(), err error) {
+	if p == nil {
+		return func() {}, nil
+	}
+	keyMemRun.Lock()
+	prev := secmem.CurrentPolicy()
+	if err := secmem.SetPolicy(*p); err != nil {
+		keyMemRun.Unlock()
+		return nil, err
+	}
+	return func() {
+		_ = secmem.SetPolicy(prev)
+		keyMemRun.Unlock()
+	}, nil
+}
+
 // KEM of the links of a run
 func (c Config) KEM() link.KEM { return linkKEM(c.LinkKEM) }
 
@@ -296,15 +314,11 @@ func Execute(cfg Config) (*Run, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
-	if cfg.KeyMem != nil {
-		keyMemRun.Lock()
-		defer keyMemRun.Unlock()
-		prev := secmem.CurrentPolicy()
-		if err := secmem.SetPolicy(*cfg.KeyMem); err != nil {
-			return nil, err
-		}
-		defer func() { _ = secmem.SetPolicy(prev) }()
+	release, err := holdKeyMem(cfg.KeyMem)
+	if err != nil {
+		return nil, err
 	}
+	defer release()
 	if cfg.Conversation != nil {
 		return executeConversation(cfg)
 	}
@@ -589,7 +603,12 @@ func (r *Run) addRelay(c relay.Counters) {
 	r.RelayBroken += c.Broken
 	r.RelayTimedOut += c.TimedOut
 	r.RelayExpired += c.Expired
-	r.RelayRefused += c.RefusedLinks + c.RefusedBusy + c.RefusedSource + c.RefusedRate + c.RefusedSetups
+	r.RelayRefused += refused(c)
+}
+
+// what the limits of a relay turned away
+func refused(c relay.Counters) uint64 {
+	return c.RefusedLinks + c.RefusedBusy + c.RefusedSource + c.RefusedRate + c.RefusedSetups
 }
 
 // a fixed drain would cut the latency tail of a slow schedule; a message lost
@@ -971,33 +990,44 @@ func startRelayWith(host string, provider jcrypto.CryptoProvider, timing nodeTim
 		Deliver:        deliver,
 		Period:         timing.period,
 		Delay:          timing.delay,
-		// every flow of a run reaches the relays from the loopback address, so a
-		// per-source limit would count the whole run as one peer
-		MaxHandshakesPerSource: -1,
-		MaxLinksPerSource:      -1,
-		SourceLinkRate:         -1,
-		SourceSetupRate:        -1,
 	}
+	withoutSourceLimits(&cfg)
 	if observed {
 		cfg.Dial = dial
 	}
-	r, err := relay.New(cfg)
-	if err != nil {
-		priv.Release()
-		return nil, err
-	}
 	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
-		r.Close()
 		priv.Release()
 		return nil, err
 	}
 	if wrap != nil {
 		ln = wrap(ln)
 	}
+	n, err := serveRelay(cfg, ln)
+	if err != nil {
+		_ = ln.Close()
+		priv.Release()
+		return nil, err
+	}
+	return n, nil
+}
+
+// every circuit of a run reaches the relays from the loopback address, so a
+// per-source limit would count the whole run as one peer
+func withoutSourceLimits(cfg *relay.Config) {
+	cfg.MaxHandshakesPerSource, cfg.MaxLinksPerSource = -1, -1
+	cfg.SourceLinkRate, cfg.SourceSetupRate = -1, -1
+}
+
+// the node owns the listener and the key from here on, unless it fails
+func serveRelay(cfg relay.Config, ln net.Listener) (*node, error) {
+	r, err := relay.New(cfg)
+	if err != nil {
+		return nil, err
+	}
 	done := make(chan struct{})
 	go func() { defer close(done); _ = r.Serve(ln) }()
-	return &node{addr: ln.Addr().String(), pub: pub, relay: r, ln: ln, priv: priv, kem: linkKEM(timing.kem), done: done}, nil
+	return &node{addr: ln.Addr().String(), pub: cfg.StaticPub, relay: r, ln: ln, priv: cfg.StaticPriv, kem: cfg.LinkKEM, done: done}, nil
 }
 
 func stopNode(n *node) { n.relay.Close(); _ = n.ln.Close(); <-n.done; n.priv.Release() }
