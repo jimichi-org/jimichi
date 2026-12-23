@@ -6,6 +6,8 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -247,16 +249,57 @@ func TestFrameThatDoesNotOpenBeforeASetupBreaksNothing(t *testing.T) {
 	}
 }
 
-// accepted sockets with the smallest send buffer, so a client that stops
-// reading blocks the node after a few frames
-type tightListener struct{ net.Listener }
+// accepted links whose peer stops reading once stuck is set. A write then
+// waits for its deadline or the close, whatever the system would still buffer
+type stuckListener struct {
+	net.Listener
+	stuck *atomic.Bool
+}
 
-func (l tightListener) Accept() (net.Conn, error) {
+func (l stuckListener) Accept() (net.Conn, error) {
 	conn, err := l.Listener.Accept()
-	if tcp, ok := conn.(*net.TCPConn); ok {
-		_ = tcp.SetWriteBuffer(1)
+	if err != nil {
+		return nil, err
 	}
-	return conn, err
+	return &stuckConn{Conn: conn, stuck: l.stuck, closed: make(chan struct{})}, nil
+}
+
+type stuckConn struct {
+	net.Conn
+	stuck    *atomic.Bool
+	deadline atomic.Int64
+	once     sync.Once
+	closed   chan struct{}
+}
+
+func (c *stuckConn) SetWriteDeadline(t time.Time) error {
+	var at int64
+	if !t.IsZero() {
+		at = t.UnixNano()
+	}
+	c.deadline.Store(at)
+	return c.Conn.SetWriteDeadline(t)
+}
+
+func (c *stuckConn) Write(b []byte) (int, error) {
+	if !c.stuck.Load() {
+		return c.Conn.Write(b)
+	}
+	var expired <-chan time.Time
+	if at := c.deadline.Load(); at != 0 {
+		expired = time.After(time.Until(time.Unix(0, at)))
+	}
+	select {
+	case <-expired:
+		return 0, os.ErrDeadlineExceeded
+	case <-c.closed:
+		return 0, net.ErrClosed
+	}
+}
+
+func (c *stuckConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
 }
 
 // a client that stops reading: the write back runs into its deadline once and
@@ -282,7 +325,8 @@ func TestStalledClientCountsOneDeadline(t *testing.T) {
 				t.Fatal(err)
 			}
 			tc.cfg.WriteTimeout = limit
-			s := serveOn(t, p, tc.cfg, tightListener{ln})
+			var stuck atomic.Bool
+			s := serveOn(t, p, tc.cfg, stuckListener{ln, &stuck})
 			hops := []wire.SetupHop{{StaticPub: s.pub, Link: 81}}
 			if tc.onward {
 				exit := serveRelay(t, Config{WriteTimeout: 20 * time.Second})
@@ -313,7 +357,6 @@ func TestStalledClientCountsOneDeadline(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer raw.Close()
-			_ = raw.(*net.TCPConn).SetReadBuffer(1)
 			conn, err := link.Dial(raw, p, s.pub, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -327,18 +370,15 @@ func TestStalledClientCountsOneDeadline(t *testing.T) {
 				return c != nil && c.watched()
 			})
 			c := s.r.onlyCircuit()
-			for n := uint64(0); tc.cells && s.r.onlyCircuit() != nil; n++ {
-				if n == 4000 {
-					t.Fatal("the node never stalled on a client that does not read")
-				}
-				cell, err := onwards.SealCover(n)
+			stuck.Store(true)
+			if tc.cells {
+				cell, err := onwards.SealCover(0)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if conn.WriteCell(cell) != nil {
-					break
+				if err := conn.WriteCell(cell); err != nil {
+					t.Fatal(err)
 				}
-				time.Sleep(5 * time.Millisecond)
 			}
 			waitUntil(t, "circuit released", 20*time.Second, func() bool { return s.r.inboundLinks() == 0 })
 			if st := s.r.Stats().Snapshot(); st.TimedOut != 1 || st.Broken != 1 || !c.broken.Load() {
