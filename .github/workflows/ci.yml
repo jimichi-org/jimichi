@@ -66,6 +66,21 @@ jobs:
           go test -count=1 -v -run '^(TestSecretErasesFreedHeap|TestSecretErasesStack|TestSecretActivates)$' ./crypto/secmem > "$log" || { cat "$log"; exit 1; }
           cat "$log"
           test "$(grep -c -- '--- PASS' "$log")" -eq 3
+      # the scan reads the whole memory of the process, shadow memory included
+      - name: no copy of a hashed secret left in memory
+        run: |
+          log="$RUNNER_TEMP/residue.log"
+          go test -count=1 -v -run '^(TestCountOfKnownCopies|TestCountRefusesUnreadableMemory|TestCountSkipsGuardPages|TestSpreadKeepsDeadFrames|TestLibraryHashLeavesInput|TestProviderConformance|TestQueueIDKeepsNoCapability|TestDeliverKeepsNoCapability)$/^(HashKeepsNoInput)?$' ./internal/memscan ./crypto/c25519 ./crypto/gost ./mailbox > "$log" || { cat "$log"; exit 1; }
+          cat "$log"
+          test "$(grep -cE -- '--- PASS: (TestCountOfKnownCopies|TestCountRefusesUnreadableMemory|TestCountSkipsGuardPages|TestSpreadKeepsDeadFrames|TestLibraryHashLeavesInput|TestProviderConformance/HashKeepsNoInput|TestQueueIDKeepsNoCapability|TestDeliverKeepsNoCapability) ' "$log")" -eq 10
+          # the code paths of SHA-256 the processor of the runner does not take
+          for off in cpu.sha=off cpu.sha=off,cpu.avx2=off; do
+            GODEBUG="$off" go test -count=1 -v -run '^(TestLibraryHashLeavesInput|TestProviderConformance)$/^(HashKeepsNoInput)?$' ./crypto/c25519 > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            test "$(grep -cE -- '--- PASS: (TestLibraryHashLeavesInput|TestProviderConformance/HashKeepsNoInput) ' "$log")" -eq 2
+            # the runtime names an option it does not know and runs on without it
+            if grep -F 'GODEBUG:' "$log"; then exit 1; fi
+          done
       - name: optimized six-flow GOST timing-mark integration
         run: |
           log="$RUNNER_TEMP/mark-gost-optimized.log"

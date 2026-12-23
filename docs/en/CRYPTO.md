@@ -145,6 +145,13 @@ Decisions taken:
   one.
 - crypto/rand is the only standard-library crypto package used outside crypto/: randomness for
   identifiers, serial numbers, padding and the node delay draws. It is not counted as a primitive.
+- Hash leaves no copy of its input behind: after the call neither the heap nor the stack the
+  provider worked on holds it, under every keymem policy. A transcript can carry a secret part (F
+  in QueueID), and NewContext does not know which part it is, so this holds for every call rather
+  than for a method of its own. How each suite does it is in "Libraries", what stays outside in
+  "Known gaps". providertest searches the memory of the whole process for the input after calls
+  from stacks of different depth; a control checks that the same search finds what the bare hash of
+  the library leaves.
 - DerivePair gives an agreement pair of the same shape as GenerateEphemeral, but as a function of
   a secret of exactly KeySize bytes and a Context: one secret and ctx give one pair, others an
   independent one. It is a provider method rather than caller code: each suite samples its scalar
@@ -1287,6 +1294,14 @@ The measure secret (secmem.Secret over runtime/secret):
   times the wall time. The stretch runs under secmem.Secret, and the lane goroutines inherit the
   mode. An internal test checks the function against the vectors of the PHC
   reference implementation and the cost constants against RFC 9106 (section 4).
+- Hash wipes what the libraries keep through their public methods, with no access to their fields.
+  On c25519 zeroes are written into the digest after Sum: they fill its block buffer and go through
+  one compression, which replaces the message schedule in the registers. On GOST the input is
+  assembled behind a marshalled empty state and handed to UnmarshalBinary: gogost keeps a slice of
+  that memory instead of a copy, and the provider zeroes it; a block of zeroes then replaces the
+  input in the working buffers of the hash. secmem.EraseStack zeroes the 4 KiB of stack below Hash
+  after the libraries return, and runs before them too, so that the stack grows before the input is
+  on it and no old stack keeps it. The price of a call is one compression and two erasures.
 - PasswordKey in GOST: crypto/pbkdf2 of the standard library with gogost's Streebog-512.
   golang.org/x/crypto/pbkdf2 is a frozen wrapper over the same function that panics on an error.
   With GODEBUG=fips140=only crypto/pbkdf2 refuses a hash outside SHA-2 and SHA-3, and PasswordKey
@@ -1318,9 +1333,8 @@ The measure secret (secmem.Secret over runtime/secret):
 
 ## Known gaps
 
-secmem protects only the secmem buffers themselves. Libraries make their own copies, and
-crypto.NewContext copies a secret part of a transcript to the heap (QueueID(F), below); some of
-the copies live long:
+secmem protects only the secmem buffers themselves. Libraries make their own copies, and some of
+them live long:
 
 | Where | What | How long |
 |---|---|---|
@@ -1339,7 +1353,7 @@ the copies live long:
 | crypto/pbkdf2 (PasswordKey GOST) | a copy of the password made for the HMAC key, the HMAC-Streebog-512 states with the password XOR ipad and opad, marshalled ones included, the last block U, equivalent to the output | under secmem.Secret, as in the argon2 row; the provider clears the whole block T_1 it gets back |
 | gogost, GOST R 34.10 signing | the CA or node signing scalar and the one-time number k as math/big, intermediate points; k and the signature give back the key | until the heap memory is reused; the copies reappear at every signature: the request, the certificate, every descriptor refresh |
 | end-to-end layer | plaintexts: the body passed to Seal, the body Receive returns, bodies in the Messages channel unread when the conversation ends (e2e zeroes its own record buffer and allocates it under secmem.Secret) | with the caller; the copy Receive returns is allocated under Secret and erased once the receiver drops it, and by contract the receiver zeroes it; a body the full inbox does not take is zeroed |
-| -peer client and mailbox | the copy of a body in the outbox until PutStored and the records held before pinning (ciphertext), which the conversation driver zeroes once stored or when the conversation ends; stack copies of mailbox.Request with F; at the mailbox the copy of F in the block buffer of the QueueID hash (on c25519 on the stack of the handler goroutine, on GOST on the heap), and on GOST the MGM working buffers of the exit layer (the gogost MGM row); the cell and the link buffer hold only the ciphertext of the exit layer | until the heap memory is reused; the copies of a request in client.Client (the queue of the fixed schedule: after the seal, when a full queue drops one, and at Close), a reply its full channel drops and the frame of wire.Circuit.Seal are zeroed under zeroing, so is the opened frame of the exit's OpenLast; a payload the exit does not deliver (a replayed cell, an exit without Deliver) and the QueueID transcript always |
+| -peer client and mailbox | the copy of a body in the outbox until PutStored and the records held before pinning (ciphertext), which the conversation driver zeroes once stored or when the conversation ends; stack copies of mailbox.Request with F; at the mailbox on GOST the MGM working buffers of the exit layer (the gogost MGM row); the cell and the link buffer hold only the ciphertext of the exit layer | until the heap memory is reused; the copies of a request in client.Client (the queue of the fixed schedule: after the seal, when a full queue drops one, and at Close), a reply its full channel drops and the frame of wire.Circuit.Seal are zeroed under zeroing, so is the opened frame of the exit's OpenLast; a payload the exit does not deliver (a replayed cell, an exit without Deliver) and the QueueID transcript always |
 | -exit echo, the relay default | the delivered payload, which the exit sends back as its reply; the frame sealReply wraps it in; the plaintext reply OpenExit gives the client and the last opened layer it was cut from, which OpenExit does not zero under any policy | until the heap memory is reused; cmd/client does not zero the reply, which would gain nothing: it holds the message for the whole run; the mailbox exit zeroes the payload it is given |
 
 Once the seed is released, copies of the decapsulation key remain in memory: wiping the expanded key
@@ -1383,15 +1397,21 @@ second volume therefore holds for a -peer client only with a generated password 
 volume and says nothing about copies on a running device. The recommended path for two volumes:
 `jimichi vault init` outside the pod, and only the unlock over the network.
 
-QueueID(F) leaves F outside secmem: crypto.NewContext builds the transcript `mailbox/queue` with
-F on the heap and always zeroes it, but the hash keeps a verbatim copy in its block buffer. On
-c25519 the 62-byte transcript is shorter than a SHA-256 block and lies whole in the digest, which
-stays on the stack together with its copy in Sum until the frame is overwritten; on GOST 60 bytes
-lie in the Streebog buffer on the heap until the heap memory is reused. The client, the container
-(New at creation, Parse at every opening, `vault init` and `vault show`) and jimichi card compute
-QueueID under secmem.Secret (mailbox.QueueIDSecret): on c25519 the stack copy is erased when
-Secret returns, on GOST the buffer at the next collection. The exit computes QueueID on every
-request without Secret: that is the cell path ([#37](https://github.com/jimichi-org/jimichi/issues/37)).
+QueueID(F) holds F outside secmem only while it runs: crypto.NewContext builds the transcript
+`mailbox/queue` with F on the heap and always zeroes it, and Hash leaves no copy of its input
+(section "Interface"). This holds at the exit too, which computes QueueID on every request without
+Secret ([#37](https://github.com/jimichi-org/jimichi/issues/37)): it hashes F in place in the
+request and puts no copy of it on the stack before the call. Left outside it:
+- The stack can grow inside the call. The runtime then moves it and does not erase the old one, so a
+  copy of F the caller itself held on its stack stays there even if the caller clears its own later.
+- The runtime can move the stack of the goroutine when a collection shrinks it, or save the
+  registers when it preempts the call. The old place is not erased.
+- The registers after the call are not cleared but overwritten with the compression of zeroes and
+  by the code that follows.
+
+The client, the container (New at creation, Parse at every opening, `vault init` and `vault show`)
+and jimichi card compute QueueID under secmem.Secret as well (mailbox.QueueIDSecret), which erases
+the registers and an old stack too.
 
 The `-message` text of the client (with -peer and without) is a string in argv: it shows in
 /proc/pid/cmdline and is never zeroed; it is the text of the testbed. Copies of plaintext on

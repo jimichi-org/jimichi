@@ -1576,9 +1576,9 @@ erasure, erasure time or resistance to root follows. Exporter-induced/compiler c
 distinguished from library copies; transformed state and runtime-export omissions are not detected
 ([LIMITATIONS](LIMITATIONS.md), [CRYPTO](CRYPTO.md), "Known gaps").
 
-Under every policy, `none` included, two copies of F are zeroed: the QueueID transcript in
-crypto.NewContext and a payload the exit does not deliver. No feature of block 4 searches for
-them, and the baseline `none` otherwise stays the unprotected behaviour.
+Under every policy, `none` included, these copies of F are zeroed: the QueueID transcript in
+crypto.NewContext, the copies its hash makes, and a payload the exit does not deliver. No feature
+of block 4 searches for them, and the baseline `none` otherwise stays the unprotected behaviour.
 
 #### The stretch target: the password stretch and the container open
 
@@ -1962,13 +1962,16 @@ Docker Desktop (WSL2 VM on kernel 5.15.167.4, 32 vCPU, Ryzen 9 9950X3D), kind st
 the end of the block.
 
 Changed after this series ([#139](https://github.com/jimichi-org/jimichi/issues/139),
-[#158](https://github.com/jimichi-org/jimichi/issues/158)); the numbers below stay with revision
+[#158](https://github.com/jimichi-org/jimichi/issues/158),
+[#253](https://github.com/jimichi-org/jimichi/issues/253)); the numbers below stay with revision
 7435107 and its build:
 - OpenLast reads the frame of the layer without the random refill and zeroes it, the client's Seal
   zeroes its frame, and the exit zeroes a payload it does not deliver; the OpenLast row of the
   results describes the exit with the refill. On the setup path NewAEAD of c25519 checks the shape
   of the x/crypto struct and compares 32 bytes, and Destroy clears the key copy; the rows of setup
   at a node do not include this.
+- Hash of both suites erases the copies of its input after every call. A setup at a node hashes its
+  transcript, so the rows of setup at a node do not include this either.
 - New benchmarks: BenchmarkDeliver (mailbox), BenchmarkRecordSeal and BenchmarkRecordOpen (e2e),
   BenchmarkTick (conversation, a fake circuit), BenchmarkSecretDo (secmem), BenchmarkVaultOpen
   (vault). The cost of Secret on the tick of a client comes from a pair of builds without and with

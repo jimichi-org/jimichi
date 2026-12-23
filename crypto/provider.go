@@ -91,6 +91,8 @@ type CryptoProvider interface {
 	Sign(priv *secmem.Buffer, msg []byte) ([]byte, error)
 	Verify(pub, msg, sig []byte) bool
 
+	// leaves no copy of data on the heap or on its stack, whatever the policy: a
+	// transcript can hold a secret, and NewContext cannot tell
 	Hash(data ...[]byte) []byte
 }
 

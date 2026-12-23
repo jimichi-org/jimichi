@@ -8,8 +8,8 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/suite"
 )
 
-// one request at the exit: the hash of the transcript of F, whose clearing
-// NewContext now pays, and a put and a fetch on one queue
+// one request at the exit: the hash of the transcript of F with the erasure of
+// its copies, and a put and a fetch on one queue
 func BenchmarkDeliver(b *testing.B) {
 	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
 		p, err := suite.New(s)

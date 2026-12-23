@@ -54,9 +54,10 @@ func QueueID(p jcrypto.CryptoProvider, fetchCap []byte) ([IDSize]byte, error) {
 	return id, nil
 }
 
-// QueueID under secmem.Secret, for the client: the hash keeps F in its block
-// buffer, on the stack on c25519 and on the heap on GOST, which Secret erases. The exit stays on QueueID, since
-// Secret on every request is a cost on the path of the cell
+// QueueID under secmem.Secret, for the client: Hash leaves no copy of F itself,
+// and Secret also erases the registers and a stack the runtime moved away from
+// during the call. The exit stays on QueueID, since a relay is built without
+// runtime/secret
 func QueueIDSecret(p jcrypto.CryptoProvider, fetchCap []byte) ([IDSize]byte, error) {
 	var id [IDSize]byte
 	var err error

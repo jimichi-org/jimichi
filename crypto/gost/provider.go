@@ -3,6 +3,7 @@ package gost
 import (
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding"
 	"errors"
 	"fmt"
 	"io"
@@ -419,13 +420,43 @@ func (p *Provider) Verify(pub, msg, sig []byte) bool {
 	return err == nil && ok
 }
 
+// Write would append the input to a buffer of the library that nothing clears.
+// UnmarshalBinary keeps a slice of the state it is given, so the input goes in
+// as the unread tail of a fresh state, in memory that is cleared here
 func (p *Provider) Hash(data ...[]byte) []byte {
-	h := gost34112012256.New()
+	size := len(streebogStart())
 	for _, d := range data {
-		h.Write(d)
+		size += len(d)
 	}
-	return h.Sum(nil)
+	state := append(make([]byte, 0, size), streebogStart()...)
+	for _, d := range data {
+		state = append(state, d...)
+	}
+	h := gost34112012256.New()
+	if err := h.(encoding.BinaryUnmarshaler).UnmarshalBinary(state); err != nil {
+		panic(err)
+	}
+	secmem.EraseStack()
+	h.Write(nil)
+	sum := h.Sum(nil)
+	clear(state)
+	// a block of zeroes replaces the input in every working buffer of h
+	h.Reset()
+	h.Write(zeroes[:])
+	secmem.EraseStack()
+	return sum
 }
+
+var zeroes [gost34112012256.BlockSize]byte
+
+// the marshalled state of a hash that has read nothing
+var streebogStart = sync.OnceValue(func() []byte {
+	b, err := gost34112012256.New().(encoding.BinaryMarshaler).MarshalBinary()
+	if err != nil {
+		panic(err)
+	}
+	return b
+})
 
 func streebog(msg []byte) []byte {
 	h := gost34112012256.New()
