@@ -26,7 +26,8 @@ func outputSupportedProfile() error {
 		return ErrUnsupported
 	}
 	e := f.Type.Elem()
-	if e.Kind() != reflect.Struct || e.Name() != "Decoder" || e.PkgPath() != "encoding/json/jsontext" || e.Size() != 312 || reflect.TypeFor[jsontext.Encoder]().Size() != 320 {
+	// 312 bytes before go1.27.5; both sizes take the 320-byte class, so the budgets hold
+	if e.Kind() != reflect.Struct || e.Name() != "Decoder" || e.PkgPath() != "encoding/json/jsontext" || e.Size() != 320 || reflect.TypeFor[jsontext.Encoder]().Size() != 320 {
 		return ErrUnsupported
 	}
 	if reflect.TypeFor[*string]().Elem() != reflect.TypeFor[string]() {

@@ -330,7 +330,7 @@ func (d *heapDecoder) runtimeString() error {
 	if err != nil {
 		return err
 	}
-	for _, v := range []string{"go1.27.4", "go1.27.4-X:runtimesecret"} {
+	for _, v := range []string{"go1.27.5", "go1.27.5-X:runtimesecret"} {
 		if n == uint64(len(v)) {
 			return d.stringBody(n, v)
 		}

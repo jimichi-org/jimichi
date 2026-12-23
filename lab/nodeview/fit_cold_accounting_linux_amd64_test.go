@@ -160,7 +160,7 @@ func TestFitColdDecoderKnownAnswers(t *testing.T) {
 	if fitJSONUnquoteHistory(6, 3, a) != 8 || fitJSONUnquoteHistory(4, 9, a) != 273 || a.err != nil {
 		t.Fatal("unusual-string initial or cumulative append history changed")
 	}
-	for _, typ := range []reflect.Type{nil, reflect.TypeFor[int](), reflect.TypeFor[struct{}](), reflect.TypeFor[struct{ dec int }](), reflect.TypeFor[struct{ wrong *int }](), reflect.TypeFor[struct{ dec *[312]byte }]()} {
+	for _, typ := range []reflect.Type{nil, reflect.TypeFor[int](), reflect.TypeFor[struct{}](), reflect.TypeFor[struct{ dec int }](), reflect.TypeFor[struct{ wrong *int }](), reflect.TypeFor[struct{ dec *[320]byte }]()} {
 		if fitV2ColdDecoderType(typ) {
 			t.Fatal("unsupported backend descriptor reached the v2 formula")
 		}

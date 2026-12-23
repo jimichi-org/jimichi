@@ -1490,7 +1490,7 @@ Controls and evaluation:
 This version reports descriptive counts and proportions, with no p-values, confidence intervals or
 superiority claim. Matches under `all`, no policy difference and non-observation are valid outcomes.
 
-Run a stable optimized binary on Linux/amd64 with exactly Go 1.27.4 and working mlock. Keep the host
+Run a stable optimized binary on Linux/amd64 with exactly Go 1.27.5 and working mlock. Keep the host
 quiet and do not rebuild that binary during the series. The completed registered Go 1.27.3 series used:
 
 ```
