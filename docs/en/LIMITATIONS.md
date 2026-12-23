@@ -133,7 +133,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   induced by reference export. Transformed or reconstructed key states are not searched.
 - `keymem` takes one snapshot per fresh child. Natural GC and actual endpoint delays vary and are
   recorded; no forced GC is used. Non-observation means only absence of the selected exact
-  representation in evaluated payloads, not erasure or an erasure deadline. The registered Go 1.27.3 series is complete ([README](../../README.md#cooperative-key-memory-results)).
+  representation in evaluated payloads, not erasure or an erasure deadline. The registered Go 1.27.3 series is complete ([RESULTS](RESULTS.md#cooperative-key-memory-results)).
   c25519 exact bytes remained observable under all after Close; GOST post-Close zeros do not prove
   erasure. External acquisition, resistance to root, disk/swap/history and relay, link, setup,
   end-to-end and ratchet secrets remain unmeasured, and of the vault secrets only the password, the
@@ -536,7 +536,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   of a put, the kind of a record (kk1, kk2, data), its number and the copies of one record.
   Together with the entries it gets the graph of the pair, and together with an observer of the
   links of both entries it may link client-a and client-b by a correlation attack. How well such
-  an attack does is not measured: the README numbers describe the echo topology. The external
+  an attack does is not measured: the correlation numbers in [RESULTS](RESULTS.md) describe the echo topology. The external
   observation of the entries of a conversation is implemented by the set `cmd/lab -set
   conversation` (EXPERIMENT, block 1), its series is planned
   ([#23](https://github.com/jimichi-org/jimichi/issues/23)); the joint view of the mailbox and the
@@ -792,7 +792,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   effects, synchronous backpressure and closure can affect timing evidence. Queue overload or
   a nonresponsive circuit is an availability loss, not demonstrated protection. Passive results
   do not become active-attack results; neither experiment establishes resistance to arbitrary attacks.
-  The recorded c25519 series f0f1885 is complete ([README](../../README.md#timing-mark-results)).
+  The recorded c25519 series f0f1885 is complete ([RESULTS](RESULTS.md#timing-mark-results)).
   Its primary endpoint combines a correct declaration with an original circuit that remains open
   and echoes the reserved probe before cutoff. At 75 ms all six original circuits closed in every
   active/sham execution, an availability loss. Wrong active and sham declarations remain reported;
