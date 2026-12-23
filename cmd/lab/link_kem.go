@@ -16,10 +16,10 @@ var kemSets = []string{"main", "rates", "paced", "cover", conversationTopology, 
 // a stand-in for tests
 var checkKEM = link.CheckKEM
 
-// the KEMs of an invocation in the order they run: one for every set but perf,
+// the KEMs of an invocation, the control first: one for every set but perf,
 // which measures ML-KEM-1024 only against the classical link of the same
-// repeat. "suite" is refused, since a row names a link and not the rule that
-// picked it
+// repeat, whose cells run in random order. "suite" is refused, since a row
+// names a link and not the rule that picked it
 func linkKEMs(set, list string) ([]link.KEM, error) {
 	var out []link.KEM
 	for _, f := range strings.Split(list, ",") {

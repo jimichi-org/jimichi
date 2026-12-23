@@ -527,7 +527,7 @@ lab and cmd/lab leave the KEM to the default of the suite.
 | Case | What `-link-kem` does |
 |---|---|
 | main, rates, paced, cover, conversation, silent | one value: none (the default) or mlkem1024 |
-| perf | none or the pair none,mlkem1024: both links in every repeat, the control first, at one `-perf-keymem` level. GOST runs over none alone |
+| perf | none or the pair none,mlkem1024: both links in every repeat, at one `-perf-keymem` level. The control comes first in the value of the flag, and the cells of a repeat run in random order. GOST runs over none alone |
 | suite, mlkem1024 alone for perf, a repeated value, mlkem1024 on GOST | refused before the first run, code 2: a row names a link and not the rule that picks it |
 | an ML-KEM library that does not agree with itself | code 1 before the first run |
 | the other sets | the flag is refused: they measure no link or their plan is frozen |
@@ -2319,8 +2319,8 @@ lab -set perf -perf-parts setup,latency,node -perf-keymem all -perf-cores 1 -lin
 - The size of 30 repeats is set before the pilot and does not change by it, unlike the general rule of the
   block. Resampling five pairs is unstable: for the c25519 latency the pilot of 7435107 asked for 330
   repeats, and the series of 30 gave a verdict. The ground: the all / nolock ratios of that series, divided
-  by their median, give at n = 30 and m = 12 a power of 0.99 for the latency at three hops and of 1.0 for
-  the node at n = 1. The assumption is that the KEM ratios spread no wider at the new revision.
+  by their median, give on c25519 at n = 30 and m = 12 a power of 0.99 for the latency at three hops and
+  of 1.0 for the node at n = 1. The assumption is that the KEM ratios spread no wider at the new revision.
   repeats_for_power of the pilot is printed for reference.
 - "Not shown" is published as it is, with the size that would have been enough when repeats_for_power of
   the series is above 30. More repeats are a new series with a new seed.
