@@ -275,11 +275,12 @@ func TestQueueIDKeepsNoCapability(t *testing.T) {
 			}
 		})
 		clear(f)
-		n, err := secret.Count()
+		n, guards, err := secret.Scan()
 		release()
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Logf("%v: stepped over %d guard pages", s, guards)
 		if n != 0 {
 			t.Errorf("%v: QueueID left %d pieces of 8 bytes of F", s, n)
 		}
@@ -307,11 +308,12 @@ func TestDeliverKeepsNoCapability(t *testing.T) {
 			secret.Put(payload[3 : 3+CapSize])
 			st.Deliver(1, payload)
 		})
-		n, err := secret.Count()
+		n, guards, err := secret.Scan()
 		release()
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Logf("%v: stepped over %d guard pages", s, guards)
 		if n != 0 {
 			t.Errorf("%v: Deliver left %d pieces of 8 bytes of F", s, n)
 		}

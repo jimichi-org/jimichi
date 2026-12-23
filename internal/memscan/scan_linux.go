@@ -23,9 +23,16 @@ const window = 1 << 20
 // process holds, live, freed and dead stack alike. The window it reads through
 // is a mapping of its own and is left out
 func (s *Secret) Count() (int, error) {
+	found, _, err := s.Scan()
+	return found, err
+}
+
+// Scan is Count that also returns how many pages it stepped over as guard
+// regions, which hold no data
+func (s *Secret) Scan() (found, guards int, err error) {
 	buf, err := unix.Mmap(-1, 0, window+piece, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_POPULATE)
 	if err != nil {
-		return 0, fmt.Errorf("memscan: map the window: %w", err)
+		return 0, 0, fmt.Errorf("memscan: map the window: %w", err)
 	}
 	defer unix.Munmap(buf)
 	var first [1 << 16][]needle
@@ -35,25 +42,24 @@ func (s *Secret) Count() (int, error) {
 	}
 	mem, err := os.Open("/proc/self/mem")
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer mem.Close()
+	pagemap, err := os.Open("/proc/self/pagemap")
+	if err != nil {
+		return 0, 0, err
+	}
+	defer pagemap.Close()
 	regions, err := writable(buf)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	found, read := 0, 0
+	read := 0
 	for _, r := range regions {
 		for at := r.from; at < r.to; {
 			want := int(min(r.to-at, window+piece-1))
 			n, err := mem.ReadAt(buf[:want], int64(at))
 			read += n
-			at += window
-			if n < want {
-				if at, err = pastHole(at-window+uint64(n), buf, err); err != nil {
-					return 0, err
-				}
-			}
 			for i := 0; i+piece <= n; i++ {
 				c := first[binary.LittleEndian.Uint16(buf[i:])]
 				if c == nil {
@@ -65,31 +71,58 @@ func (s *Secret) Count() (int, error) {
 					}
 				}
 			}
+			if n == want {
+				at += window
+				continue
+			}
+			var guard bool
+			if at, guard, err = pastHole(at+uint64(n), buf, pagemap, err); err != nil {
+				return 0, 0, err
+			}
+			if guard {
+				guards++
+			}
 		}
 	}
 	if read == 0 {
-		return 0, errors.New("memscan: read no memory")
+		return 0, 0, errors.New("memscan: read no memory")
 	}
-	return found, nil
+	return found, guards, nil
 }
 
+var pageSize = uint64(os.Getpagesize())
+
+// bit 58 of an entry of /proc/pid/pagemap, Documentation/admin-guide/mm/pagemap.rst
+const guardRegion = 1 << 58
+
 // where to go on after a read that stopped at an address: memory unmapped since
-// the list was made holds nothing, but an address still listed was not searched
-func pastHole(at uint64, own []byte, cause error) (uint64, error) {
+// the list was made holds nothing, and neither does a page the kernel marks as
+// a guard region: MADV_GUARD_INSTALL discards what the page held, and newer
+// glibc puts one under the stack of every thread it starts. The scan steps
+// over that one page; any other address still listed was not searched
+func pastHole(at uint64, own []byte, pagemap *os.File, cause error) (next uint64, guard bool, err error) {
 	regions, err := writable(own)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	next := uint64(math.MaxUint64)
+	next = math.MaxUint64
 	for _, r := range regions {
 		if r.to > at {
 			next = min(next, max(r.from, at))
 		}
 	}
-	if next == at {
-		return 0, fmt.Errorf("memscan: mapped memory at %#x cannot be read: %w", at, cause)
+	if next != at {
+		return next, false, nil
 	}
-	return next, nil
+	var e [8]byte
+	if _, err := pagemap.ReadAt(e[:], int64(at/pageSize*8)); err != nil {
+		return 0, false, fmt.Errorf("memscan: mapped memory at %#x cannot be read: %w, and its pagemap entry neither: %w", at, cause, err)
+	}
+	entry := binary.LittleEndian.Uint64(e[:])
+	if entry&guardRegion == 0 {
+		return 0, false, fmt.Errorf("memscan: mapped memory at %#x cannot be read: %w (pagemap flags %#x)", at, cause, entry>>55)
+	}
+	return at + pageSize, true, nil
 }
 
 type region struct{ from, to uint64 }

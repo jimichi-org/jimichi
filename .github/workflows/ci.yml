@@ -70,9 +70,9 @@ jobs:
       - name: no copy of a hashed secret left in memory
         run: |
           log="$RUNNER_TEMP/residue.log"
-          go test -count=1 -v -run '^(TestCountOfKnownCopies|TestCountRefusesUnreadableMemory|TestSpreadKeepsDeadFrames|TestLibraryHashLeavesInput|TestProviderConformance|TestQueueIDKeepsNoCapability|TestDeliverKeepsNoCapability)$/^(HashKeepsNoInput)?$' ./internal/memscan ./crypto/c25519 ./crypto/gost ./mailbox > "$log" || { cat "$log"; exit 1; }
+          go test -count=1 -v -run '^(TestCountOfKnownCopies|TestCountRefusesUnreadableMemory|TestCountSkipsGuardPages|TestSpreadKeepsDeadFrames|TestLibraryHashLeavesInput|TestProviderConformance|TestQueueIDKeepsNoCapability|TestDeliverKeepsNoCapability)$/^(HashKeepsNoInput)?$' ./internal/memscan ./crypto/c25519 ./crypto/gost ./mailbox > "$log" || { cat "$log"; exit 1; }
           cat "$log"
-          test "$(grep -cE -- '--- PASS: (TestCountOfKnownCopies|TestCountRefusesUnreadableMemory|TestSpreadKeepsDeadFrames|TestLibraryHashLeavesInput|TestProviderConformance/HashKeepsNoInput|TestQueueIDKeepsNoCapability|TestDeliverKeepsNoCapability) ' "$log")" -eq 9
+          test "$(grep -cE -- '--- PASS: (TestCountOfKnownCopies|TestCountRefusesUnreadableMemory|TestCountSkipsGuardPages|TestSpreadKeepsDeadFrames|TestLibraryHashLeavesInput|TestProviderConformance/HashKeepsNoInput|TestQueueIDKeepsNoCapability|TestDeliverKeepsNoCapability) ' "$log")" -eq 10
           # the code paths of SHA-256 the processor of the runner does not take
           for off in cpu.sha=off cpu.sha=off,cpu.avx2=off; do
             GODEBUG="$off" go test -count=1 -v -run '^(TestLibraryHashLeavesInput|TestProviderConformance)$/^(HashKeepsNoInput)?$' ./crypto/c25519 > "$log" 2>&1 || { cat "$log"; exit 1; }
