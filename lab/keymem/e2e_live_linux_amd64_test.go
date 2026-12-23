@@ -266,7 +266,8 @@ func TestKeymemE2ELive(t *testing.T) {
 // with the collector off nothing on the heap is freed before the forced
 // collection of closed-gc, so what a policy does not zero is still there:
 // without zero the plaintext buffer of a sealed and of an opened record and the
-// frame of a request. With zero no body is left anywhere, by the harness either
+// frame of a request. With zero no body is left anywhere, by the harness either,
+// and no F once the conversation is closed: before that a tick may hold a copy
 func TestKeymemE2EFindsWhatIsLeft(t *testing.T) {
 	t.Setenv("GOGC", "off")
 	e2eLive(t, func(t *testing.T, row E2ETrial) {
@@ -275,7 +276,11 @@ func TestKeymemE2EFindsWhatIsLeft(t *testing.T) {
 		}
 		for _, v := range row.Views {
 			if strings.Contains(row.Policy, "zero") || row.Policy == "all" {
-				for _, f := range e2eFeatures[1:3] {
+				zeroed := e2eFeatures[:3]
+				if row.Point == "exchanged" {
+					zeroed = e2eFeatures[1:3]
+				}
+				for _, f := range zeroed {
 					if v.Counts[f] != 0 {
 						t.Errorf("%s: %s left %d times", v.View, f, v.Counts[f])
 					}

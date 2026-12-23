@@ -130,7 +130,7 @@ func newE2EReport(c Config) E2EReport {
 			"after PutStored body_out is what sealing left, not the outbox; the undelivered payload the exit zeroes belongs to the relay, which this target does not scan",
 			"link_kem none is not the default of cmd/client on c25519; no key of the link is searched",
 			"body_gc: a view whose collection count equals the first had no collection after either body, one past the second by two or more, or a view at closed-gc, had a whole one after both; with none, secret had no chance to erase the heap",
-			"the workload is short and normally ends before a collection frees the copies: only closed-gc, with one forced after the close, tests what secret erases on the heap, and all - Z at the other points is not an estimate of it",
+			"the workload is short and normally ends before a collection frees the copies: what secret erases on the heap is tested only by S against none in self-resident-private-v1 at closed-gc, with one forced after the close; all - Z estimates it at no point, since both are predicted zero",
 			"the harness holds the closed conversation until both exports end, so a collection frees only what the conversation has let go of",
 			"loadavg is of the Linux guest and is no threshold: the shares are not a timing measurement",
 			"at exchanged the conversation goes on during the snapshots: a match of fetch may be the request of a tick, requests counts them",

@@ -37,10 +37,12 @@ English | [Русский](../ru/LIMITATIONS.md)
     grows with the run's own traffic;
   - frequency, cache, SMT and other VMs of the host below the limit do not mark; a burst is marked
     only when c·min(d, 2L)/(2L) > T_host + 0.3;
-  - that the guest's vCPU time is charged to the VmmemWSL process is checked by the calibration K3;
-    when it fails H_B becomes the rule, when that fails too H does not qualify on this host;
-  - the outcome of the check K2 (an editor with gopls started on the host) is written here after the
-    calibration;
+  - the host limit is not set: the condition on the spread of the levels failed in both calibrations
+    (1.69 and 0.56 cores at an allowed 0.5), so a series runs without the host measure, its runs count
+    as unchecked and its numbers do not go to the README; the paced series at c042a78 is such a one;
+  - the other checks passed: four busy loops in the guest left H_peak in place, so the guest's vCPU time
+    is charged to the VmmemWSL process (K3), and an editor with gopls started on the host gave peaks of 10.9, 9.7 and 8.5 cores and was marked in all three repeats
+    at the provisional limit of 4.0 (K2);
   - stops of the host's VM are not caught by the mark; the Docker Desktop backend log sees them.
 - One/two-node observation in `lab/nodeview` covers actual API buffers and metadata of the own
   layer, transport and Deliver. It neither snapshots all memory nor proves other copies absent.
@@ -154,7 +156,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   ends, and a payload the exit does not deliver (a cell replayed by a middle node, an exit without
   Deliver). Not zeroed: the copy of a body in the outbox until the mailbox has stored the record;
   bodies in the Messages channel unread when the conversation ends; stack copies of mailbox.Request
-  with F; with -exit echo, the relay default, the delivered payload the exit sends back as its reply,
+  with F at the exit; with -exit echo, the relay default, the delivered payload the exit sends back
+  as its reply,
   the frame sealReply wraps it in, and the plaintext reply OpenExit gives the client, which cmd/client
   does not zero, with the last opened layer it was cut from; the ciphertext of replies and layers,
   which carries no secret.
@@ -515,8 +518,12 @@ English | [Русский](../ru/LIMITATIONS.md)
   under a dense flow the wait is longer than the draw, and a burst of k cells leaves in H_k groups
   on average, the last at about μ H_k. The measure only blurs timing and mixes nothing; it makes no
   claim of unlinkability. A delay without padding does not change the number of cells: with an
-  observation window much longer than the mean, the counts per window are almost the same. The
-  setup control cell, padding, and the opening and closing of connections are not delayed ([#43](https://github.com/jimichi-org/jimichi/issues/43)).
+  observation window much longer than the mean, the counts per window are almost the same.
+  In the recorded series (EXPERIMENT, block 1, "Results of the node delay level") a mean of 33.25 ms per
+  stage left the linking nearly as without protection, AUC 0.973 at 10 ms and 1.000 at 100 ms for an
+  observer who knows the mean delay: at this mean and load, without own-clock sending, -delay added
+  latency and gave no protection against this attack; larger means were not measured. The setup
+  control cell, padding, and the opening and closing of connections are not delayed ([#43](https://github.com/jimichi-org/jimichi/issues/43)).
   The measure is off by default and in the stand's manifests; the client cannot check that the
   nodes turned it on. Mixing with reordering across circuits is planned ([#82](https://github.com/jimichi-org/jimichi/issues/82)).
 - With -period and -delay together a circuit holds up to 2 x -queue + 2 cells per direction in
@@ -786,8 +793,10 @@ English | [Русский](../ru/LIMITATIONS.md)
   Transferring the estimates to a real network requires care.
 - The baseline passive attack counts frames per window
   on the client-entry link and on the last link between nodes and ranks pairs of flows by Pearson
-  correlation, with no time shift and on the forward direction only. Replies cross the same links
-  and are not scored. An AUC near 0.5 says that this attack fails, not that a stronger one would:
+  correlation, on the forward direction only. The windows of the last link are shifted by the nominal
+  network delay, zero on the bare loopback, and for auc_node_offset further by the mean delay the
+  measures of the nodes add (EXPERIMENT, block 1); the attack does not search for the shift. Replies
+  cross the same links and are not scored. An AUC near 0.5 says that this attack fails, not that a stronger one would:
   a learned correlator ([#67](https://github.com/jimichi-org/jimichi/issues/67)) remains planned.
   The separate implemented timing-mark experiment (`cmd/lab -set mark`, EXPERIMENT block 2)
   delays one encrypted client-entry connection and scores completed frames into relay 3.
