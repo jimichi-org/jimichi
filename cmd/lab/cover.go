@@ -73,6 +73,19 @@ func (f *featureAUC) fields() []**float64 {
 	return []**float64{&f.GPrev, &f.GNext, &f.Dev, &f.RNext, &f.RIdx}
 }
 
+type featureRuns struct {
+	GPrev int `json:"g_prev"`
+	GNext int `json:"g_next"`
+	Dev   int `json:"dev"`
+	RNext int `json:"r_next"`
+	RIdx  int `json:"r_idx"`
+}
+
+// in metrics.FeatureNames order
+func (f *featureRuns) fields() []*int {
+	return []*int{&f.GPrev, &f.GNext, &f.Dev, &f.RNext, &f.RIdx}
+}
+
 type coverRow struct {
 	Role        string `json:"role"`
 	Traffic     string `json:"traffic"`
@@ -109,13 +122,14 @@ type coverRow struct {
 	CoverCells     *int `json:"cover_cells"`
 	UndefinedCells *int `json:"undefined_cells"`
 
-	AUC        *float64   `json:"lda_auc"`
-	AUCLow     *float64   `json:"lda_auc_ci_low"`
-	AUCHigh    *float64   `json:"lda_auc_ci_high"`
-	CIMethod   string     `json:"lda_auc_ci_method"`
-	FeatureAUC featureAUC `json:"feature_auc"`
-	Unused     []string   `json:"unused_features"`
-	Degenerate string     `json:"degenerate"`
+	AUC          *float64   `json:"lda_auc"`
+	AUCLow       *float64   `json:"lda_auc_ci_low"`
+	AUCHigh      *float64   `json:"lda_auc_ci_high"`
+	CIMethod     string     `json:"lda_auc_ci_method"`
+	CIDegenerate bool       `json:"ci_degenerate"`
+	FeatureAUC   featureAUC `json:"feature_auc"`
+	Unused       []string   `json:"unused_features"`
+	Degenerate   string     `json:"degenerate"`
 
 	KS         *float64 `json:"ks_distance"`
 	KSNull     *float64 `json:"ks_null"`
@@ -550,6 +564,7 @@ func score(row *coverRow, d direction, c metrics.Cells) {
 	shifted, permuted := nullLabels(c, row.Seed)
 	s := scoreRun(d, c, row.Flows, shifted, permuted)
 	row.AUC, row.AUCLow, row.AUCHigh, row.CIMethod = opt(s.auc), opt(s.low), opt(s.high), s.method
+	row.CIDegenerate = defined(row.AUCLow) && defined(row.AUCHigh) && *row.AUCLow == *row.AUCHigh
 	for j, f := range row.FeatureAUC.fields() {
 		*f = opt(s.features[j])
 	}
@@ -652,30 +667,33 @@ type coverLevel struct {
 	NetSetupFailedRuns int `json:"net_setup_failed_runs"`
 	CleanRuns          int `json:"clean_runs"`
 	DegenerateRuns     int `json:"degenerate_runs"`
+	CIDegenerateRuns   int `json:"ci_degenerate_runs"`
 
 	// the clean runs each median rests on: a degenerate run has no AUC, and a
 	// run without one class has no D or TV
-	AUCRuns      int        `json:"lda_auc_runs"`
-	KSRuns       int        `json:"ks_runs"`
-	AUC          interval   `json:"lda_auc"`
-	AUCMin       *float64   `json:"lda_auc_min"`
-	AUCMax       *float64   `json:"lda_auc_max"`
-	CorridorLow  *float64   `json:"auc_corridor_low"`
-	CorridorHigh *float64   `json:"auc_corridor_high"`
-	Corridor     *string    `json:"auc_corridor"`
-	FeatureAUC   featureAUC `json:"feature_auc_median"`
-	KS           interval   `json:"ks_distance"`
-	KSNull       interval   `json:"ks_null"`
-	TV           interval   `json:"tv"`
-	TVNull       interval   `json:"tv_null"`
-	PayloadCells int        `json:"payload_cells"`
-	CoverCells   int        `json:"cover_cells"`
+	AUCRuns      int         `json:"lda_auc_runs"`
+	KSRuns       int         `json:"ks_runs"`
+	AUC          interval    `json:"lda_auc"`
+	AUCMin       *float64    `json:"lda_auc_min"`
+	AUCMax       *float64    `json:"lda_auc_max"`
+	CorridorLow  *float64    `json:"auc_corridor_low"`
+	CorridorHigh *float64    `json:"auc_corridor_high"`
+	Corridor     *string     `json:"auc_corridor"`
+	FeatureAUC   featureAUC  `json:"feature_auc_median"`
+	FeatureRuns  featureRuns `json:"feature_auc_runs"`
+	KS           interval    `json:"ks_distance"`
+	KSNull       interval    `json:"ks_null"`
+	TV           interval    `json:"tv"`
+	TVNull       interval    `json:"tv_null"`
+	PayloadCells int         `json:"payload_cells"`
+	CoverCells   int         `json:"cover_cells"`
 
-	CellTPR       *float64 `json:"cell_tpr_at_fpr_0.01"`
-	CellNegatives *int     `json:"cell_negatives"`
-	CellBaseRate  *float64 `json:"cell_base_rate"`
-	CellPrecision *float64 `json:"cell_precision"`
-	Multiplier    *float64 `json:"bandwidth_multiplier_median"`
+	CellTPR        *float64 `json:"cell_tpr_at_fpr_0.01"`
+	CellNegatives  *int     `json:"cell_negatives"`
+	CellBaseRate   *float64 `json:"cell_base_rate"`
+	CellPrecision  *float64 `json:"cell_precision"`
+	Multiplier     *float64 `json:"bandwidth_multiplier_median"`
+	MultiplierRuns int      `json:"bandwidth_multiplier_runs"`
 
 	// over the clean claim runs; unflagged is the level without the flagged
 	// claim runs, its training runs kept
@@ -849,6 +867,9 @@ func summariseCoverRows(rows []coverRow, s float64, claims int) coverSummary {
 			if r.Degenerate != "" {
 				l.DegenerateRuns++
 			}
+			if r.CIDegenerate {
+				l.CIDegenerateRuns++
+			}
 			for _, v := range []struct {
 				p   *float64
 				out *[]float64
@@ -893,11 +914,15 @@ func summariseCoverRows(rows []coverRow, s float64, claims int) coverSummary {
 		for j, f := range l.FeatureAUC.fields() {
 			*f = opt(metrics.Median(features[j]))
 		}
+		for j, n := range l.FeatureRuns.fields() {
+			*n = len(features[j])
+		}
 		l.KS = optInterval(metrics.QuantileInterval(ks, 0.5, 0.95))
 		l.KSNull = optInterval(metrics.QuantileInterval(ksNull, 0.5, 0.95))
 		l.TV = optInterval(metrics.QuantileInterval(tv, 0.5, 0.95))
 		l.TVNull = optInterval(metrics.QuantileInterval(tvNull, 0.5, 0.95))
 		l.Multiplier = opt(metrics.Median(mult))
+		l.MultiplierRuns = len(mult)
 		if len(pooled) > 0 {
 			tpr := metrics.TPRAtFPR(pooled, 0.01)
 			trues := 0
@@ -1014,6 +1039,9 @@ func printCoverRow(w io.Writer, r coverRow) {
 	if r.LabelMismatch {
 		note = "labels disagree"
 	}
+	if r.CIDegenerate {
+		note = strings.TrimPrefix(note+"; ci collapsed", "; ")
+	}
 	fmt.Fprintf(w, "%-8s %-9s %3d %5s %5s %5s %8s [%6s, %6s] %6s %6s %6s %6s %s\n",
 		r.Role, r.Traffic, r.Repeat, dashInt(r.PayloadCells), dashInt(r.CoverCells), dashInt(r.UndefinedCells),
 		dash(r.AUC), dash(r.AUCLow), dash(r.AUCHigh), dash(r.KS), dash(r.KSNull), dash(r.TV), dash(r.TVNull), note)
@@ -1042,6 +1070,13 @@ func printCoverSummary(w io.Writer, sum coverSummary) {
 		}
 		if l.KSRuns == 1 {
 			note += "  ks and tv of one run: its values, not medians"
+		}
+		if l.CIDegenerateRuns > 0 {
+			note += fmt.Sprintf("  lda auc ci collapsed in %d runs", l.CIDegenerateRuns)
+		}
+		// without flagged runs unflagged is the level itself, marked already
+		if l.LoadFlaggedRuns > 0 && l.Unflagged != nil && l.Unflagged.AUCRuns == 1 {
+			note += "  unflagged: one run, its value"
 		}
 		u := coverLevel{}
 		if l.Unflagged != nil {

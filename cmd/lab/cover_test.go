@@ -170,6 +170,24 @@ func TestScoreRunKnownAnswer(t *testing.T) {
 		}
 	}
 
+	// through score: the flows alone give 1 and 1, both together 5/6, so the
+	// resamples {0,0} and {1,1} give 1 and {0,1}, {1,0} give 5/6, a quarter
+	// each. None lies below 5/6 and about half equal it, p0 = 0.5 * 1/2 = 1/4
+	// and z0 = Φ⁻¹(1/4) = -0.674; the jackknife {1, 1} has no spread, a = 0.
+	// alpha_low = Φ(2 z0 - 1.96) = Φ(-3.31) = 0.0005 lies below the share of
+	// 5/6, alpha_high = Φ(2 z0 + 1.96) = Φ(0.61) = 0.73 above it: [5/6, 1],
+	// not collapsed, with D, D0, TV and TV0 all defined
+	scored := coverRow{Role: "claim", Flows: 2, Seed: 1}
+	score(&scored, d, claim)
+	if !is(scored.AUC, 5.0/6) || !is(scored.AUCLow, 5.0/6) || !is(scored.AUCHigh, 1) || scored.CIDegenerate {
+		t.Errorf("scored row: %s [%s, %s] collapsed %v; want 5/6 [5/6, 1] and not collapsed",
+			dash(scored.AUC), dash(scored.AUCLow), dash(scored.AUCHigh), scored.CIDegenerate)
+	}
+	if scored.KS == nil || scored.KSNull == nil || scored.TV == nil || scored.TVNull == nil {
+		t.Errorf("scored row: ks %s, ks0 %s, tv %s, tv0 %s; want all four defined",
+			dash(scored.KS), dash(scored.KSNull), dash(scored.TV), dash(scored.TVNull))
+	}
+
 	auc := s.auc
 	row := coverRow{Role: "claim", Traffic: "fixed-2x", Mode: "constant-rate", AUC: &auc, scores: s.scores}
 	l := summariseCover([]coverRow{row}, 0.2, 1).Levels[0]
@@ -207,7 +225,11 @@ func TestTrainingDirectionReasons(t *testing.T) {
 // A left out: B and C give the class means 0.0035 and 0.003, rising, and A's
 // payload 0.003 is above its cover 0.001; B left out: A and C give 0.0025 and
 // 0.0025, equal in float too; C left out: A and B give 0.004 and 0.0015, and
-// C's payload 0.002 is below its cover 0.004, AUC 0 and not folded
+// C's payload 0.002 is below its cover 0.004, AUC 0 and not folded. With the
+// message cell in flow 0 and the cover cell in flow 1, the resamples {0,0}
+// and {1,1} hold one class and are skipped, {0,1} and {1,0} give the AUC of
+// the whole run: every resample equal, so A is 1 [1, 1] and C 0 [0, 0], both
+// collapsed, and B without a direction is not
 func TestTrainingRowsLeaveOneRunOut(t *testing.T) {
 	run := func(seed int64, payload, cover float64) labelledRun {
 		return labelledRun{
@@ -225,6 +247,17 @@ func TestTrainingRowsLeaveOneRunOut(t *testing.T) {
 	}
 	if !is(rows[2].AUC, 0) || rows[2].Degenerate != "" {
 		t.Errorf("C: AUC %s, degenerate %q; want 0", dash(rows[2].AUC), rows[2].Degenerate)
+	}
+	for i, c := range []struct {
+		low, high *float64
+		collapsed bool
+	}{{f(1), f(1), true}, {nil, nil, false}, {f(0), f(0), true}} {
+		r := rows[i]
+		if (c.low == nil) != (r.AUCLow == nil) || c.low != nil && !is(r.AUCLow, *c.low) ||
+			(c.high == nil) != (r.AUCHigh == nil) || c.high != nil && !is(r.AUCHigh, *c.high) || r.CIDegenerate != c.collapsed {
+			t.Errorf("%c: [%s, %s] collapsed %v; want [%s, %s] and %v",
+				'A'+i, dash(r.AUCLow), dash(r.AUCHigh), r.CIDegenerate, dash(c.low), dash(c.high), c.collapsed)
+		}
 	}
 	if rows[3].AUC != nil || rows[3].KS != nil || rows[3].Unused != nil {
 		t.Errorf("a training run that is not usable was scored: %s", encode(t, rows[3]))
@@ -557,6 +590,20 @@ func TestOptKeepsNaNOutOfTheReport(t *testing.T) {
 				}
 			}
 		}
+		for _, k := range []string{"ci_degenerate_runs", "bandwidth_multiplier_runs"} {
+			if v, present := l[k]; !present || v != float64(0) {
+				t.Errorf("%s: %s is %v, want 0", l["traffic"], k, v)
+			}
+		}
+		runs, _ := l["feature_auc_runs"].(map[string]any)
+		if len(runs) != len(metrics.FeatureNames) {
+			t.Errorf("%s: feature_auc_runs %v, want a count per feature", l["traffic"], l["feature_auc_runs"])
+		}
+		for name, v := range runs {
+			if v != float64(0) {
+				t.Errorf("%s: feature_auc_runs.%s is %v, want 0", l["traffic"], name, v)
+			}
+		}
 	}
 	for _, c := range back.Tests {
 		for _, k := range []string{"statistic", "p", "effect", "holm_p"} {
@@ -589,5 +636,163 @@ func TestFeatureAUCFollowsTheFeatureNames(t *testing.T) {
 	}
 	if got := string(raw); got != "{"+strings.Join(want, ",")+"}" {
 		t.Errorf("feature_auc %s, want the order of %v", got, metrics.FeatureNames)
+	}
+}
+
+// the keys of feature_auc_runs are those of feature_auc, in the same order
+func TestFeatureRunsFollowTheFeatureNames(t *testing.T) {
+	var a featureRuns
+	for j, p := range a.fields() {
+		*p = j
+	}
+	raw, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(raw), `{"g_prev":0,"g_next":1,"dev":2,"r_next":3,"r_idx":4}`; got != want {
+		t.Errorf("feature_auc_runs %s, want %s", got, want)
+	}
+}
+
+// r0 lda 0.7 [0.7, 0.7], features (0.6, 0.5, 0.4, 0.9, 0.7), multiplier 2;
+// r1 0.6 [0.5, 0.7], (0.7, 0.6, 0.5, -, -), 3; r2 0.8 [0.8, 0.8], (0.8, -,
+// 0.6, -, -), 4; r3 broken, 0.9 [0.9, 0.9], every feature 0.9, 9. Clean r0,
+// r1, r2: lda_auc median 0.7 of 3; g_prev {0.6, 0.7, 0.8} 0.7 of 3, g_next
+// {0.5, 0.6} 0.55 of 2, dev {0.4, 0.5, 0.6} 0.5 of 3, r_next {0.9} and r_idx
+// {0.7} of 1; multiplier {2, 3, 4} 3 of 3; collapsed r0 and r2, 2 runs, r3
+// not clean
+func countedRows() []coverRow {
+	row := func(repeat int, lda, low, high float64, features [5]float64, mult float64) coverRow {
+		r := claimRow("add-1x", "immediate", repeat, f(lda), nil, nil, nil, nil)
+		r.AUCLow, r.AUCHigh, r.CIDegenerate = f(low), f(high), low == high
+		for j, p := range r.FeatureAUC.fields() {
+			if !math.IsNaN(features[j]) {
+				*p = f(features[j])
+			}
+		}
+		r.Multiplier = f(mult)
+		return r
+	}
+	nan := math.NaN()
+	broken := row(3, 0.9, 0.9, 0.9, [5]float64{0.9, 0.9, 0.9, 0.9, 0.9}, 9)
+	broken.RelayBrokenCircuits = 1
+	return []coverRow{
+		row(0, 0.7, 0.7, 0.7, [5]float64{0.6, 0.5, 0.4, 0.9, 0.7}, 2),
+		row(1, 0.6, 0.5, 0.7, [5]float64{0.7, 0.6, 0.5, nan, nan}, 3),
+		row(2, 0.8, 0.8, 0.8, [5]float64{0.8, nan, 0.6, nan, nan}, 4),
+		broken,
+	}
+}
+
+func TestCoverSummaryCountsFeatureRunsAndCollapsedIntervals(t *testing.T) {
+	rows := countedRows()
+	l := summariseCover(rows, 0.2, 1).Levels[0]
+	if l.CleanRuns != 3 || l.AUCRuns != 3 || !is(l.AUC.Median, 0.7) || l.CIDegenerateRuns != 2 ||
+		!is(l.Multiplier, 3) || l.MultiplierRuns != 3 {
+		t.Errorf("level counts: %s", encode(t, l))
+	}
+	wantRuns := []int{3, 2, 3, 1, 1}
+	wantMedian := []float64{0.7, 0.55, 0.5, 0.9, 0.7}
+	runs, medians := l.FeatureRuns.fields(), l.FeatureAUC.fields()
+	for j, name := range metrics.FeatureNames {
+		if *runs[j] != wantRuns[j] || !is(*medians[j], wantMedian[j]) {
+			t.Errorf("%s: median %s of %d runs, want %v of %d", name, dash(*medians[j]), *runs[j], wantMedian[j], wantRuns[j])
+		}
+	}
+
+	var out bytes.Buffer
+	printCoverSummary(&out, summariseCover(rows, 0.2, 1))
+	if !strings.Contains(out.String(), "lda auc ci collapsed in 2 runs") {
+		t.Errorf("the level does not print its collapsed intervals: %q", out.String())
+	}
+	for i, want := range []bool{true, false} {
+		out.Reset()
+		printCoverRow(&out, rows[i])
+		if strings.Contains(out.String(), "ci collapsed") != want {
+			t.Errorf("r%d printed %q, want the collapsed mark %v", i, out.String(), want)
+		}
+	}
+}
+
+// level a: clean AUC 0.6 and a flagged 0.7, so unflagged rests on 0.6 alone
+// while the level has two runs; b: the same two runs, none flagged, unflagged
+// is the level itself; c: one clean run, none flagged, marked as the level
+func TestCoverSummaryMarksAnUnflaggedValueOfOneRun(t *testing.T) {
+	flagged := claimRow("a", "immediate", 1, f(0.7), nil, nil, nil, nil)
+	flagged.LoadFlagged = true
+	sum := summariseCover([]coverRow{
+		claimRow("a", "immediate", 0, f(0.6), nil, nil, nil, nil), flagged,
+		claimRow("b", "immediate", 0, f(0.6), nil, nil, nil, nil),
+		claimRow("b", "immediate", 1, f(0.7), nil, nil, nil, nil),
+		claimRow("c", "immediate", 0, f(0.6), nil, nil, nil, nil),
+	}, 0.2, 1)
+	if a := sum.Levels[0]; a.AUCRuns != 2 || a.LoadFlaggedRuns != 1 || a.Unflagged == nil ||
+		a.Unflagged.AUCRuns != 1 || !is(a.Unflagged.AUC.Median, 0.6) {
+		t.Errorf("level a: %s", encode(t, a))
+	}
+	var out bytes.Buffer
+	printCoverSummary(&out, sum)
+	lines := map[string]string{}
+	for _, l := range strings.Split(out.String(), "\n") {
+		if f := strings.Fields(l); len(f) > 1 && f[0] == "level" {
+			lines[f[1]] = l
+		}
+	}
+	for traffic, want := range map[string][2]bool{"a": {true, false}, "b": {false, false}, "c": {false, true}} {
+		l := lines[traffic]
+		if strings.Contains(l, "unflagged: one run, its value") != want[0] || strings.Contains(l, "lda auc of one run") != want[1] {
+			t.Errorf("level %s printed %q, want the unflagged mark %v and the lda mark %v", traffic, l, want[0], want[1])
+		}
+	}
+}
+
+// every median of a level, and of its unflagged part, has a count of the runs
+// it rests on; a new median without one fails here
+func TestEveryCoverMedianNamesItsRuns(t *testing.T) {
+	counts := map[string]string{
+		"lda_auc":                     "lda_auc_runs",
+		"ks_distance":                 "ks_runs",
+		"ks_null":                     "ks_runs",
+		"tv":                          "ks_runs",
+		"tv_null":                     "ks_runs",
+		"feature_auc_median":          "feature_auc_runs",
+		"bandwidth_multiplier_median": "bandwidth_multiplier_runs",
+	}
+	l := summariseCover(countedRows(), 0.2, 1).Levels[0]
+	if l.Unflagged == nil {
+		t.Fatal("the level has no unflagged part")
+	}
+	for name, level := range map[string]coverLevel{"level": l, "unflagged": *l.Unflagged} {
+		raw, err := json.Marshal(level)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range m {
+			obj, isObj := v.(map[string]any)
+			_, hasMedian := obj["median"]
+			if !strings.HasSuffix(k, "_median") && !(isObj && hasMedian) {
+				continue
+			}
+			c, ok := counts[k]
+			if !ok {
+				t.Errorf("%s: the median %s has no count of its runs", name, k)
+				continue
+			}
+			switch n := m[c].(type) {
+			case float64:
+			case map[string]any:
+				for key := range obj {
+					if _, ok := n[key].(float64); !ok {
+						t.Errorf("%s: %s.%s has no count in %s", name, k, key, c)
+					}
+				}
+			default:
+				t.Errorf("%s: %s counts %s as %v, want a number", name, k, c, m[c])
+			}
+		}
 	}
 }

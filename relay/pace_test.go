@@ -78,7 +78,7 @@ func pacedPipe(t *testing.T, period time.Duration, size int) (*pacer, net.Conn, 
 	priv.Release()
 
 	stats := &Stats{}
-	pc = newPacer(out, period, size, stats)
+	pc = newPacer(out, period, size, stats, countBroken(stats))
 	return pc, b, stats
 }
 

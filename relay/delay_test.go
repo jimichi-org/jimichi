@@ -181,7 +181,7 @@ func TestDelayerScheduleOnFakeClock(t *testing.T) {
 		var at []time.Duration
 		var order []uint64
 		stats := &Stats{}
-		d := newDelayerWith(scripted(50*ms, 5*ms, 40*ms, ms), 0, stats, nil, func(q queued) error {
+		d := newDelayerWith(scripted(50*ms, 5*ms, 40*ms, ms), 0, stats, nil, countBroken(stats), func(q queued) error {
 			h, _ := q.cell.Header()
 			at, order = append(at, time.Since(start)), append(order, h.Counter)
 			return nil
@@ -269,7 +269,7 @@ func TestDelayerTeardownWriteCountsDropped(t *testing.T) {
 		ms := time.Millisecond
 		stats := &Stats{}
 		calls := 0
-		d := newDelayerWith(scripted(10*ms, 10*ms, 10*ms), 0, stats, nil, func(queued) error {
+		d := newDelayerWith(scripted(10*ms, 10*ms, 10*ms), 0, stats, nil, countBroken(stats), func(queued) error {
 			calls++
 			if calls == 2 {
 				return net.ErrClosed
@@ -356,7 +356,7 @@ func BenchmarkDelayDraw(b *testing.B) {
 func TestDelayerFailedHandoffCountsTheCircuitOnce(t *testing.T) {
 	p, _, _ := pacedPipe(t, time.Hour, 2)
 	stats := &Stats{}
-	d := newDelayerWith(func() time.Duration { return 0 }, 2, stats, p.out, func(queued) error { return errQueueFull })
+	d := newDelayerWith(func() time.Duration { return 0 }, 2, stats, p.out, countBroken(stats), func(queued) error { return errQueueFull })
 	if !d.push(dataCell(t, 0), true) {
 		t.Fatal("the stage refused its first cell")
 	}

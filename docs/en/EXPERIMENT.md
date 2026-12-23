@@ -2318,8 +2318,8 @@ Training, test and null levels:
 
 | Where | What |
 |---|---|
-| run row, cells-cover-*.json | role (training or claim); configuration, seeds, revision, loadavg and the load mark (started_at, ended_at, load_*) as in block 1, and the clock step (clock_step); messages, dropped, cells, bandwidth_multiplier, payload_labels, label_mismatch; payload_cells, cover_cells, undefined_cells; lda_auc with the BCa interval over flows, feature_auc for every feature, unused_features, degenerate (missing_class for a run lacking one class, training_missing_class, training_no_feature, training_equal_means for a run without a training direction); ks_distance, ks_null, ks_permuted, tv, tv_null, tv_permuted; circuit closures and node limits as in block 1. The BCa interval is descriptive: its coverage on null runs is not checked and no conclusion rests on it; the conclusions rest on the distribution of the per-run AUC and on the corridor |
-| summary, summary-cover-*.json | for the set the clock step, s and m; for each level: whether it claims equivalence (equivalence_claim); training runs, run and used, the reason for no direction and the features left out; runs, broken_runs, limited_runs, label_mismatch_runs, clean_runs, degenerate_runs; medians over the clean runs of the series: lda_auc, ks_distance, ks_null, tv and tv_null with the interval by order statistics at level 0.95, the AUC minimum and maximum, medians of the per-feature AUCs; the runs the AUC median and the D and TV medians rest on (lda_auc_runs, ks_runs): a degenerate run gives no AUC, a run without one of the classes no D or TV either, and the printed summary marks a median of one run; at the constant-rate level the lower bound of the s-quantile and the upper bound of the (1 - s)-quantile of the per-run AUC of the series at level 1 - 0.05/m (auc_corridor_low, auc_corridor_high) at s (-corridor, 0.2 by default) and m (-claims, 1 by default), and the verdict whether they lie in the corridor [0.45, 0.55] (section "Comparisons"); the precision at the base rate with the TPR and the number of cover cells; the median bandwidth multiplier; for the load mark load_flagged_runs, load_unchecked_runs and load_native_runs over the clean series runs, training_runs_flagged, unflagged (the level without the marked series runs and with the same training runs: the AUC median with its 95% interval and the corridor verdict; the tests and Holm are not computed again) and load_note; the load object of the summary (section "Host load") |
+| run row, cells-cover-*.json | role (training or claim); configuration, seeds, revision, loadavg and the load mark (started_at, ended_at, load_*) as in block 1, and the clock step (clock_step); messages, dropped, cells, bandwidth_multiplier, payload_labels, label_mismatch; payload_cells, cover_cells, undefined_cells; lda_auc with the BCa interval over flows, feature_auc for every feature, unused_features, degenerate (missing_class for a run lacking one class, training_missing_class, training_no_feature, training_equal_means for a run without a training direction); ci_degenerate: the lower and upper BCa bounds coincide (lda_auc_ci_low == lda_auc_ci_high), which happens when every resample gave one AUC or both quantiles fell in one group of equal values; the flag is descriptive and excludes nothing; ks_distance, ks_null, ks_permuted, tv, tv_null, tv_permuted; circuit closures and node limits as in block 1. The BCa interval is descriptive: its coverage on null runs is not checked and no conclusion rests on it; the conclusions rest on the distribution of the per-run AUC and on the corridor |
+| summary, summary-cover-*.json | for the set the clock step, s and m; for each level: whether it claims equivalence (equivalence_claim); training runs, run and used, the reason for no direction and the features left out; runs, broken_runs, limited_runs, label_mismatch_runs, clean_runs, degenerate_runs, ci_degenerate_runs (clean series runs with ci_degenerate); medians over the clean runs of the series: lda_auc, ks_distance, ks_null, tv and tv_null with the interval by order statistics at level 0.95, the AUC minimum and maximum, medians of the per-feature AUCs; the number of runs behind the AUC median and the D and TV medians (lda_auc_runs, ks_runs), the per-feature AUC medians (feature_auc_runs, per feature) and the bandwidth multiplier median (bandwidth_multiplier_runs): a degenerate run gives no AUC, a run without one of the classes no D or TV either; ks_runs covers ks_null, tv and tv_null as well, which are defined on the same runs; the corridor and the precision at the base rate rest on the lda_auc_runs runs, and the printed summary marks a median of one run, the unflagged one too when the level has flagged runs, and the number of runs with ci_degenerate; at the constant-rate level the lower bound of the s-quantile and the upper bound of the (1 - s)-quantile of the per-run AUC of the series at level 1 - 0.05/m (auc_corridor_low, auc_corridor_high) at s (-corridor, 0.2 by default) and m (-claims, 1 by default), and the verdict whether they lie in the corridor [0.45, 0.55] (section "Comparisons"); the precision at the base rate with the TPR and the number of cover cells; the median bandwidth multiplier; for the load mark load_flagged_runs, load_unchecked_runs and load_native_runs over the clean series runs, training_runs_flagged, unflagged (the level without the marked series runs and with the same training runs: the AUC median with its 95% interval and the corridor verdict; the tests and Holm are not computed again) and load_note; the load object of the summary (section "Host load") |
 | comparisons in the summary | the family against the null level: Wilcoxon of D against D_0 and of TV against TV_0 at each level; the family of modes: Wilcoxon by repeat number of AUC, D - D_0 and TV - TV_0 of the two levels; Holm within each family over the comparisons that are neither degenerate nor undefined, with the numbers of pairs and of dropped pairs |
 
 ## Statistics
@@ -2384,12 +2384,12 @@ Training, test and null levels:
   before the run ends and its traces are shorter. A flow whose circuit ended hands no more
   messages to its client, so messages, drop_rate and unanswered of a broken run count only up to
   its closure.
-- A report row carries relay_broken_circuits (the sum of the closures each relay noticed, so one
-  circuit can be counted by several relays), broken_flows (clients that refused a reply or a link
-  frame) and, per flow, flow_closed and flow_closed_after: whether the circuit closed before the
-  run was read, as the client saw it and whatever the cause, and how long after the flows started
-  ("" for one that stayed open). Of the client fields, a circuit ended by a relay or by the far
-  side shows in flow_closed and not in broken_flows.
+- A report row carries relay_broken_circuits (the sum of the closures each relay noticed: a relay
+  counts a circuit at most once, but one circuit can be counted by several relays), broken_flows
+  (clients that refused a reply or a link frame) and, per flow, flow_closed and flow_closed_after:
+  whether the circuit closed before the run was read, as the client saw it and whatever the cause,
+  and how long after the flows started ("" for one that stayed open). Of the client fields, a
+  circuit ended by a relay or by the far side shows in flow_closed and not in broken_flows.
 - A row also carries relay_timed_out (handshake, setup and write deadlines that ran out),
   relay_expired (circuits closed for idleness or age) and relay_refused (connections and setups
   the relays turned away), summed over the relays. A run is limited when any of them is non-zero:
@@ -2408,17 +2408,18 @@ Training, test and null levels:
   than 3 clean runs of 5 gives no median claim in the README; under wan100 both-35ms and
   both-70ms may stay so, as a link stalled by a loss builds a tail in the queue of the relay
   pacer. The rule applies by the field clean_runs, and the checklist of the numbers holds it too.
-- relay_dropped_cells counts cells the relays dropped: cells whose layer did not open, cells with
-  an unparseable header, cells for an unknown circuit, control cells of a failed or refused setup
-  (a layer that does not open, a copy of a setup seen before, a full tag cache, an identifier in
-  use, a link that already carries a circuit, an unreachable next node), replies too long for a
-  cell (a cover reply goes back under the same number), cells still waiting in the queue of a
-  circuit that closed and, when a node forwards at once, cells towards the next node and replies
-  of the exit whose write met a link that node had already closed itself. With -delay such a cell
-  of a delay stage is counted here in both directions (without the measure the middle and the
-  entry do not count such a backward cell), and so are cells that reach a stage already stopped
-  by a failed handoff. A write that fails for any other reason closes the circuit and is counted
-  in relay_broken_circuits, not here.
+- relay_dropped_cells counts cells the relays dropped: cells whose layer did not open, cells with an
+  unparseable header, cells for an unknown circuit, control cells of a failed or refused setup (a
+  layer that does not open, a copy of a setup seen before, a full tag cache, an identifier in use, a
+  link that already carries a circuit, an unreachable next node), replies too long for a cell (a
+  cover reply goes back under the same number), cells still waiting in the queue of a circuit that
+  closed and, when a node forwards at once, cells towards the next node and replies of the exit
+  whose write met a link that node had already closed itself. With -delay such a cell of a delay
+  stage is counted here in both directions (without the measure the middle and the entry do not
+  count such a backward cell). Cells that reach a delay stage or a clock queue already stopped by a
+  failed handoff or send are counted here too, those of a clock queue with or without -delay. A
+  write that fails for any other reason closes the circuit and is counted in relay_broken_circuits,
+  not here.
 - relay_delay is the mean of the node delay ("0s" without the measure), relay_delayed_cells the
   cells the delay stages of the relays passed on, relay_delay_held_cells those of them that waited
   for the cell ahead. At h = 3 every echo makes five delayed cells: relay_delayed_cells = 5 × echoes

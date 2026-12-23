@@ -30,6 +30,7 @@ type delayer struct {
 	done   chan struct{}
 	once   sync.Once
 	stats  *Stats
+	broke  func()
 }
 
 func expDelay(mean time.Duration, r uint64) time.Duration {
@@ -54,11 +55,11 @@ func drawDelay(mean time.Duration) time.Duration {
 	return expDelay(mean, binary.BigEndian.Uint64(b[:]))
 }
 
-func newDelayer(mean time.Duration, size int, stats *Stats, out *link.Conn, hand func(queued) error) *delayer {
-	return newDelayerWith(func() time.Duration { return drawDelay(mean) }, size, stats, out, hand)
+func newDelayer(mean time.Duration, size int, stats *Stats, out *link.Conn, broke func(), hand func(queued) error) *delayer {
+	return newDelayerWith(func() time.Duration { return drawDelay(mean) }, size, stats, out, broke, hand)
 }
 
-func newDelayerWith(sample func() time.Duration, size int, stats *Stats, out *link.Conn, hand func(queued) error) *delayer {
+func newDelayerWith(sample func() time.Duration, size int, stats *Stats, out *link.Conn, broke func(), hand func(queued) error) *delayer {
 	if size <= 0 {
 		size = defaultQueueCells
 	}
@@ -70,6 +71,7 @@ func newDelayerWith(sample func() time.Duration, size int, stats *Stats, out *li
 		stop:   make(chan struct{}),
 		done:   make(chan struct{}),
 		stats:  stats,
+		broke:  broke,
 	}
 	go d.run()
 	return d
@@ -80,8 +82,9 @@ func newDelayerWith(sample func() time.Duration, size int, stats *Stats, out *li
 func (d *delayer) push(cell *wire.Cell, forwarded bool) bool {
 	select {
 	case <-d.done:
-		// a stage stops early only on a failed handoff, after which it closed its
-		// link and counted the circuit: a refusal here would count it again
+		// a stage stops early only on a failed handoff, after which its link is
+		// closed and the circuit counted unless the node closed that link itself:
+		// a refusal here would count it again
 		d.stats.add(&d.stats.Dropped)
 		return true
 	default:
@@ -131,7 +134,7 @@ func (d *delayer) run() {
 				d.stats.add(&d.stats.Dropped)
 				return
 			}
-			d.stats.add(&d.stats.Broken)
+			d.broke()
 			_ = d.out.Close()
 			return
 		}

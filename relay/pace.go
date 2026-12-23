@@ -31,11 +31,12 @@ type pacer struct {
 	done   chan struct{}
 	once   sync.Once
 	stats  *Stats
+	broke  func()
 	// built once, so an empty tick costs exactly what a full one does
 	padding *wire.Cell
 }
 
-func newPacer(out *link.Conn, period time.Duration, size int, stats *Stats) *pacer {
+func newPacer(out *link.Conn, period time.Duration, size int, stats *Stats, broke func()) *pacer {
 	if size <= 0 {
 		size = defaultQueueCells
 	}
@@ -46,6 +47,7 @@ func newPacer(out *link.Conn, period time.Duration, size int, stats *Stats) *pac
 		stop:   make(chan struct{}),
 		done:   make(chan struct{}),
 		stats:  stats,
+		broke:  broke,
 
 		padding: wire.NewPadding(),
 	}
@@ -57,6 +59,15 @@ func newPacer(out *link.Conn, period time.Duration, size int, stats *Stats) *pac
 // own clock decides what the wire sees, so a burst from the client never
 // becomes a longer backlog, and losing the cell would break the counter order
 func (p *pacer) push(cell *wire.Cell, forwarded bool) bool {
+	select {
+	case <-p.done:
+		// a pacer stops early only on a failed write, after which its link is
+		// closed and the circuit counted unless the node closed that link itself:
+		// a refusal here would count it again
+		p.stats.add(&p.stats.Dropped)
+		return true
+	default:
+	}
 	select {
 	case p.queue <- queued{cell: cell, forwarded: forwarded}:
 		return true
@@ -88,7 +99,7 @@ func (p *pacer) run() {
 			// itself
 			p.stats.timeout(err)
 			if !lostToTeardown(err) {
-				p.stats.add(&p.stats.Broken)
+				p.broke()
 			}
 			_ = p.out.Close()
 			return
