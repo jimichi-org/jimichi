@@ -426,8 +426,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   out of order), so a record waits at most 16 ticks longer, 3.2 s at a rate of 200 ms. Without
   cover puts the queue drains between messages. This holds with `-drain-every 0`, the default.
   With `-drain-every D` (4, 8 or 16) every D-th request of a circuit goes without a put, and the
-  backlog is drained within D x B ticks (B at most the queue depth) at the price of (D - 1)/D of
-  the put throughput; with a -mailbox-depth above 16 the bound grows with the depth. A client with
+  backlog is drained within D x B ticks (B at most the queue depth) at the price of 1/D of the
+  put throughput; with a -mailbox-depth above 16 the bound grows with the depth. A client with
   D > 0 is told apart at the mailbox by its requests without a put (ARCHITECTURE, subsection
   "Conversation", drain).
 - Without cover puts (-cover-puts=false) a tick that seals a record (a message, a keepalive dummy
@@ -469,7 +469,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   the ask is repeated 10 s after the mailbox stored it, and if its circuit went silent as well, the
   timeout and the rebuild are added again. There are at most 2 asks and 2 answers per epoch, after
   that the keepalive remains, up to 30 s. Until 01 the ask is put as copies on every tick.
-- The receiver opens no record past a gap of more than 64 numbers. Its circuits that go silent can
+- The receiver opens no record past a gap of more than 64 numbers
+  ([#264](https://github.com/jimichi-org/jimichi/issues/264)). Its circuits that go silent can
   lose more than that, with the drain on or off and, when the peer runs with cover puts, without a
   backlog in the queue: two in a row at the default rate of 200 ms, a single one at rates from about
   160 ms down. It then opens nothing until the session goes stale and a new handshake replaces it,
@@ -954,7 +955,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   - under all the password, the H0 block, the HMAC states and the output W are found in none of the
     30 processes per endpoint on both suites; the upper bound of the share is 0.114 per endpoint,
     not zero;
-  - the list without secret leaves W on c25519 in 30 of 30 and the H0 block with the password in at
+  - the list without secret leaves W on c25519 in 30 of 30 in the resident pages, 0 of 30 in the
+    exported heap objects, and the H0 block with the password in at
     most 3 of 30, and on GOST nothing was found under it. The fallback list
     `offheap,lock,dontdump,zero` is therefore weaker than all on c25519;
   - secret without zero, that is without the forced collection, leaves in 30 of 30 W on c25519 and

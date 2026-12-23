@@ -522,7 +522,7 @@ The lab harness builds its nodes and clients with the classical link (KEM none, 
 on both suites, although a node and a client default to the hybrid one on c25519: rows stay comparable
 with the recorded series. The choice is explicit in the code, a source test lets no configuration in lab
 and cmd/lab leave it to the default, and the frame taps skip the handshake by the size of the same
-choice. The lab has no flag for another link yet: that comes with the cost series of the hybrid
+choice. The lab has no flag for another link yet: that comes with the cost series ([#271](https://github.com/jimichi-org/jimichi/issues/271)) of the hybrid
 handshake, which is planned. Rows and summaries of runs over a link that name a suite carry the field
 `link_kem`, always `none` now; an earlier report of such runs without the field reads as `none`. Rows
 with different link_kem never share a line or a median. The `lab/nodeview` report has no such field: its
