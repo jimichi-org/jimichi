@@ -32,6 +32,19 @@ func (c *callCounter) NoiseKDF2(ck, input *secmem.Buffer) (*secmem.Buffer, *secm
 	c.n("NoiseKDF2")
 	return c.p.NoiseKDF2(ck, input)
 }
+func (c *callCounter) KEMInfo() jcrypto.KEMInfo { c.n("KEMInfo"); return c.p.KEMInfo() }
+func (c *callCounter) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	c.n("GenerateKEM")
+	return c.p.GenerateKEM()
+}
+func (c *callCounter) Encapsulate(peerPub []byte) (*secmem.Buffer, []byte, error) {
+	c.n("Encapsulate")
+	return c.p.Encapsulate(peerPub)
+}
+func (c *callCounter) Decapsulate(priv *secmem.Buffer, ciphertext []byte) (*secmem.Buffer, error) {
+	c.n("Decapsulate")
+	return c.p.Decapsulate(priv, ciphertext)
+}
 func (c *callCounter) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
 	c.n("GenerateEphemeral")
 	return c.p.GenerateEphemeral()
