@@ -83,6 +83,7 @@ type peerBed struct {
 	info     *infoServer
 	relays   []*relay.Relay
 	lns      []net.Listener
+	gates    []*gate
 	// the slowest round trip of the probe, the build of its circuit, and the
 	// request period they give
 	roundTrip, build, rate time.Duration
@@ -93,6 +94,81 @@ type peerBed struct {
 	// requests that fetch, per queue, and every fetch capability the mailbox saw
 	fetches map[[mailbox.IDSize]byte]int
 	caps    map[[mailbox.CapSize]byte]bool
+}
+
+// the listener of a relay that can drop every link it has and keep the next
+// ones from the relay: their dials connect and their hellos stay unanswered
+type gate struct {
+	net.Listener
+	out  chan net.Conn
+	done chan struct{}
+
+	mu     sync.Mutex
+	shut   bool
+	passed []net.Conn
+	parked []net.Conn
+}
+
+func newGate(ln net.Listener) *gate {
+	g := &gate{Listener: ln, out: make(chan net.Conn), done: make(chan struct{})}
+	go func() {
+		defer close(g.done)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			g.mu.Lock()
+			if g.shut {
+				g.parked = append(g.parked, c)
+				g.mu.Unlock()
+				continue
+			}
+			g.passed = append(g.passed, c)
+			g.mu.Unlock()
+			g.out <- c
+		}
+	}()
+	return g
+}
+
+func (g *gate) Accept() (net.Conn, error) {
+	select {
+	case c := <-g.out:
+		return c, nil
+	case <-g.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (g *gate) cut() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.shut = true
+	for _, c := range g.passed {
+		_ = c.Close()
+	}
+	g.passed = nil
+}
+
+func (g *gate) waiting() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.parked)
+}
+
+func (g *gate) open() {
+	g.mu.Lock()
+	parked := g.parked
+	g.shut, g.parked, g.passed = false, nil, append(g.passed, parked...)
+	g.mu.Unlock()
+	for _, c := range parked {
+		select {
+		case g.out <- c:
+		case <-g.done:
+			_ = c.Close()
+		}
+	}
 }
 
 type talker struct {
@@ -131,11 +207,13 @@ func newPeerBed(t *testing.T, s jcrypto.Suite) *peerBed {
 		if err != nil {
 			t.Fatal(err)
 		}
-		go func() { _ = r.Serve(ln) }()
+		gate := newGate(ln)
+		go func() { _ = r.Serve(gate) }()
 		t.Cleanup(func() {
 			r.Close()
 			_ = ln.Close()
 		})
+		bed.gates = append(bed.gates, gate)
 		b, err := pki.Unsigned(p, pub, pub)
 		if err != nil {
 			t.Fatal(err)

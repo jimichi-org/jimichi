@@ -440,7 +440,10 @@ func splitList(s string) []string {
 // a setup holds a handful of key pages at once, the static and identity keys
 // one more each, and a rotating node two onion keys, the rotationPages it keeps
 // for the next one and one more page per setup while both keys are tried; below
-// this the node would start and then fail its first circuits
+// this the node would start and then fail its first circuits. One circuit
+// through a rotating node with -auth peaks at 17 pages on c25519 with the hybrid
+// link and 16 on gost, by TestExtendingNodeRunsAtTheMemlockMinimum; two setups
+// at once are not promised room
 const minMemlock = 80 << 10
 
 func checkMemlock() error {
