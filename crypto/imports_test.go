@@ -14,16 +14,25 @@ import (
 // refused, or "" where it is not
 func refusedImport(file, pkg string) string {
 	under := func(root string) bool { return pkg == root || strings.HasPrefix(pkg, root+"/") }
-	switch {
-	case (under("crypto/mlkem") || under("crypto/hpke")) && !strings.HasPrefix(file, "crypto/"):
-		return "a KEM of the standard library outside crypto/"
-	case under("crypto/mlkem/mlkemtest") && !strings.HasSuffix(file, "_test.go"):
+	test := strings.HasSuffix(file, "_test.go")
+	if under("crypto/mlkem/mlkemtest") && !test {
 		return "derandomised encapsulation outside a test"
+	}
+	if strings.HasPrefix(file, "crypto/") {
+		return ""
+	}
+	first, _, _ := strings.Cut(pkg, "/")
+	switch {
+	case under("crypto") && pkg != "crypto/rand" && !(test && pkg == "crypto/sha256"):
+		return "a primitive of the standard library outside crypto/"
+	// a list of allowed modules: a crypto library cannot be told by its path
+	case strings.Contains(first, ".") && !under("github.com/jimichi-org/jimichi") && !under("golang.org/x/sys"):
+		return "a third-party module outside crypto/"
 	}
 	return ""
 }
 
-func TestKEMStaysBehindTheProvider(t *testing.T) {
+func TestCryptoLibrariesStayBehindTheProvider(t *testing.T) {
 	for _, tc := range []struct {
 		file, pkg string
 		refused   bool
@@ -36,6 +45,15 @@ func TestKEMStaysBehindTheProvider(t *testing.T) {
 		{"crypto/c25519/kem.go", "crypto/mlkem", false},
 		{"crypto/c25519/kem_vector_test.go", "crypto/mlkem/mlkemtest", false},
 		{"link/handshake.go", "crypto/rand", false},
+		{"link/handshake.go", "crypto/sha256", true},
+		{"scripts/introduce_test.go", "crypto/sha256", false},
+		{"link/handshake.go", "filippo.io/mlkem768", true},
+		{"noise/noise_test.go", "github.com/cloudflare/circl/kem", true},
+		{"link/handshake.go", "golang.org/x/crypto/chacha20poly1305", true},
+		{"crypto/c25519/provider.go", "golang.org/x/crypto/chacha20poly1305", false},
+		{"cmd/relay/memlock_linux.go", "golang.org/x/sys/unix", false},
+		{"link/handshake.go", "github.com/jimichi-org/jimichi/crypto", false},
+		{"link/handshake.go", "github.com/jimichi-org/jimichi-kem", true},
 	} {
 		if got := refusedImport(tc.file, tc.pkg) != ""; got != tc.refused {
 			t.Errorf("%s importing %s: refused is %v, want %v", tc.file, tc.pkg, got, tc.refused)

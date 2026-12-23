@@ -278,8 +278,9 @@ func BenchmarkDerivePair(b *testing.B) {
 	})
 }
 
-// ML-KEM next to the classical agreement: what one side of a hybrid handshake
-// adds; only a suite with a KEM has rows
+// the three ML-KEM operations apart: in a hybrid handshake the initiator pays
+// generate and decapsulate, the responder encapsulate; only a suite with a KEM
+// has rows
 func BenchmarkKEM(b *testing.B) {
 	each(b, func(b *testing.B, p jcrypto.CryptoProvider) {
 		if !p.KEMInfo().Valid() {

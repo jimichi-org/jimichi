@@ -1386,6 +1386,32 @@ func (tr *tracking) PasswordKey(password *secmem.Buffer, ctx jcrypto.Context) (*
 	return out, err
 }
 
+// the search for secrets below covers the KEM only while the wrapper keeps its
+// outputs
+func TestTrackingKeepsTheKEMSecrets(t *testing.T) {
+	tr := &tracking{CryptoProvider: provider(t, jcrypto.SuiteC25519)}
+	priv, pub, err := tr.GenerateKEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer priv.Release()
+	sent, ct, err := tr.Encapsulate(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sent.Release()
+	got, err := tr.Decapsulate(priv, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Release()
+	secrets, _ := tr.recorded()
+	want := [][]byte{priv.Bytes(), sent.Bytes(), got.Bytes()}
+	if !slices.EqualFunc(secrets, want, bytes.Equal) {
+		t.Fatalf("%d secrets kept, want the seed and both copies of the KEM secret", len(secrets))
+	}
+}
+
 // a KK handshake with a contact runs before the container is written: none of
 // the secrets the client's provider gave, from the stretch to the session
 // keys, is in the file or in the opened volume

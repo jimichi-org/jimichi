@@ -63,7 +63,7 @@ func serveRelay(t *testing.T, cfg Config) *served {
 // counts the operations that cost a node CPU before anyone is authenticated
 type countingProvider struct {
 	jcrypto.CryptoProvider
-	keyPairs, agreements atomic.Int64
+	keyPairs, agreements, kems atomic.Int64
 }
 
 func (c *countingProvider) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
@@ -81,6 +81,49 @@ func (c *countingProvider) Agree(priv *secmem.Buffer, peerPub []byte, ctx jcrypt
 	return c.CryptoProvider.Agree(priv, peerPub, ctx)
 }
 
+func (c *countingProvider) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	c.kems.Add(1)
+	return c.CryptoProvider.GenerateKEM()
+}
+
+func (c *countingProvider) Encapsulate(peerPub []byte) (*secmem.Buffer, []byte, error) {
+	c.kems.Add(1)
+	return c.CryptoProvider.Encapsulate(peerPub)
+}
+
+func (c *countingProvider) Decapsulate(priv *secmem.Buffer, ciphertext []byte) (*secmem.Buffer, error) {
+	c.kems.Add(1)
+	return c.CryptoProvider.Decapsulate(priv, ciphertext)
+}
+
+func TestCountingProviderSeesTheKEM(t *testing.T) {
+	c := &countingProvider{CryptoProvider: c25519.New()}
+	priv, pub, err := c.GenerateKEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer priv.Release()
+	if n := c.kems.Load(); n != 1 {
+		t.Fatalf("%d KEM operations after GenerateKEM, want 1", n)
+	}
+	sent, ct, err := c.Encapsulate(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sent.Release()
+	if n := c.kems.Load(); n != 2 {
+		t.Fatalf("%d KEM operations after Encapsulate, want 2", n)
+	}
+	got, err := c.Decapsulate(priv, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Release()
+	if n := c.kems.Load(); n != 3 {
+		t.Fatalf("%d KEM operations after Decapsulate, want 3", n)
+	}
+}
+
 func serveCounted(t *testing.T, cfg Config) (*served, *countingProvider) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -96,6 +139,7 @@ func serveCounted(t *testing.T, cfg Config) (*served, *countingProvider) {
 	s := serveOn(t, p, cfg, ln)
 	p.keyPairs.Store(0)
 	p.agreements.Store(0)
+	p.kems.Store(0)
 	return s, p
 }
 
@@ -621,8 +665,8 @@ func TestAdmissionLimitsRefuseAndCount(t *testing.T) {
 			if n := tc.counter(s.r.Stats().Snapshot()); n != 1 {
 				t.Fatalf("%d refusals counted, want 1", n)
 			}
-			if k, a := cost.keyPairs.Load(), cost.agreements.Load(); k != 0 || a != 0 {
-				t.Fatalf("a refused connection cost %d key pairs and %d agreements", k, a)
+			if k, a, m := cost.keyPairs.Load(), cost.agreements.Load(), cost.kems.Load(); k != 0 || a != 0 || m != 0 {
+				t.Fatalf("a refused connection cost %d key pairs, %d agreements and %d KEM operations", k, a, m)
 			}
 
 			_ = first.Close()

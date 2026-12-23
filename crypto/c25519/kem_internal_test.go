@@ -3,9 +3,12 @@ package c25519
 import (
 	"bytes"
 	"crypto/mlkem"
+	"crypto/rand"
 	"errors"
+	"io"
 	"reflect"
 	"testing"
+	"testing/iotest"
 	"unsafe"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
@@ -271,6 +274,38 @@ func TestKEMAllocationFailure(t *testing.T) {
 		t.Fatalf("a retry with memory: %v", err)
 	}
 	got.Release()
+}
+
+func TestGenerateKEMReleasesOnARandomFailure(t *testing.T) {
+	sentinel := errors.New("no randomness")
+	orig := rand.Reader
+	t.Cleanup(func() { rand.Reader = orig })
+	for name, tc := range map[string]struct {
+		reader io.Reader
+		want   error
+	}{
+		"failing": {iotest.ErrReader(sentinel), sentinel},
+		"short":   {bytes.NewReader(seq(1, 63)), io.ErrUnexpectedEOF},
+	} {
+		w := watchKEM(t)
+		p := New()
+		var made []*secmem.Buffer
+		p.noiseAlloc = func(n int) (*secmem.Buffer, error) {
+			b, err := secmem.New(n)
+			made = append(made, b)
+			return b, err
+		}
+		rand.Reader = tc.reader
+		if k, pub, err := p.GenerateKEM(); k != nil || pub != nil || !errors.Is(err, tc.want) {
+			t.Fatalf("%s reader: GenerateKEM = %v, want %v and no output", name, err, tc.want)
+		}
+		if len(made) != 1 || made[0].Bytes() != nil {
+			t.Fatalf("%s reader: the seed buffer is still held", name)
+		}
+		if w.expanded != 0 {
+			t.Fatalf("%s reader: a key was expanded", name)
+		}
+	}
 }
 
 func TestDecapsulateReleasesOnALibraryError(t *testing.T) {

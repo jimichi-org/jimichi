@@ -174,7 +174,7 @@ func TestKEMEncapsulateVectors(t *testing.T) {
 		valid++
 	}
 	if overflow != 16 || valid == 0 {
-		t.Fatalf("%d keys with a coefficient out of range, want 16; %d valid", overflow, valid)
+		t.Fatalf("%d ModulusOverflow keys, want 16; %d valid", overflow, valid)
 	}
 }
 
