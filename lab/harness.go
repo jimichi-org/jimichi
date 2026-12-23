@@ -32,7 +32,11 @@ type Config struct {
 	// time of this mean before its clock or link; zero forwards as before
 	RelayDelay time.Duration
 	// timing does not depend on the suite, but its cost does; zero is c25519
-	Suite   jcrypto.Suite
+	Suite jcrypto.Suite
+	// the KEM of every link of the run, for its nodes, clients and taps alike;
+	// zero is the classical link of the recorded series and not the KEM of the
+	// suite, which is what zero means to a node or a client
+	LinkKEM link.KEM
 	Payload int
 	Seed    int64
 	// wraps each client's provider in the labelling oracle and fills
@@ -67,6 +71,16 @@ type Config struct {
 
 var keyMemRun sync.Mutex
 
+// KEM of the links of a run
+func (c Config) KEM() link.KEM { return linkKEM(c.LinkKEM) }
+
+func linkKEM(k link.KEM) link.KEM {
+	if k == link.KEMDefault {
+		return link.KEMNone
+	}
+	return k
+}
+
 // Validate is the check Execute makes before it starts anything
 func Validate(cfg Config) error { return cfg.withDefaults().check() }
 
@@ -76,6 +90,9 @@ const maxWindow = 64
 
 func (c Config) check() error {
 	if err := c.checkNet(); err != nil {
+		return err
+	}
+	if err := c.checkKEM(); err != nil {
 		return err
 	}
 	switch {
@@ -115,6 +132,25 @@ func (c Config) check() error {
 		return fmt.Errorf("lab: full payload does not combine with labels")
 	case c.Hops < 1:
 		return fmt.Errorf("lab: %d hops", c.Hops)
+	}
+	return nil
+}
+
+func (c Config) checkKEM() error {
+	kem := c.KEM()
+	if kem == link.KEMNone {
+		return nil
+	}
+	// the marked series and its plan are registered over the classical link
+	if c.Mark != nil {
+		return fmt.Errorf("lab: a link KEM does not combine with marks")
+	}
+	p, err := suite.New(c.Suite)
+	if err != nil {
+		return err
+	}
+	if _, err := kem.Resolve(p); err != nil {
+		return fmt.Errorf("lab: link KEM %v on %v: %w", kem, c.Suite, err)
 	}
 	return nil
 }
@@ -250,6 +286,7 @@ type node struct {
 	relay *relay.Relay
 	ln    net.Listener
 	priv  *secmem.Buffer
+	kem   link.KEM
 	done  chan struct{}
 }
 
@@ -280,7 +317,7 @@ func Execute(cfg Config) (*Run, error) {
 	}
 	start := time.Now()
 
-	tap, err := newTapper(provider)
+	tap, err := newTapper(provider, cfg.KEM())
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +351,7 @@ func Execute(cfg Config) (*Run, error) {
 	// the exit's side of it tells the flows apart as the middle's side would
 	var exitListener func(net.Listener) net.Listener
 	if cfg.Middle != nil {
-		accepted, err := newAcceptTapper(provider)
+		accepted, err := newAcceptTapper(provider, cfg.KEM())
 		if err != nil {
 			return nil, err
 		}
@@ -343,7 +380,7 @@ func Execute(cfg Config) (*Run, error) {
 		if i == cfg.Hops-1 {
 			wrap = exitListener
 		}
-		n, err := startRelayWith(cfg.Net.ListenHost(), provider, nodeTiming{cfg.RelayPeriod, cfg.RelayDelay}, echo, observed, lastHopDial, wrap)
+		n, err := startRelayWith(cfg.Net.ListenHost(), provider, nodeTiming{period: cfg.RelayPeriod, delay: cfg.RelayDelay, kem: cfg.KEM()}, echo, observed, lastHopDial, wrap)
 		if err != nil {
 			return nil, err
 		}
@@ -427,7 +464,7 @@ func Execute(cfg Config) (*Run, error) {
 			Rate:      cfg.Rate,
 			CoverRate: cfg.CoverEvery,
 			Jitter:    cfg.Jitter,
-			LinkKEM:   LinkKEM,
+			LinkKEM:   cfg.KEM(),
 			Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				var d net.Dialer
 				conn, err := d.DialContext(ctx, network, addr)
@@ -914,11 +951,11 @@ func startRelayAt(host string, provider jcrypto.CryptoProvider, period time.Dura
 	return startRelayWith(host, provider, nodeTiming{period: period}, deliver, observed, dial, nil)
 }
 
-// LinkKEM of every node and client of the harness: the recorded series ran over
-// the classical link, and rows stay comparable with them only on the same one
-const LinkKEM = link.KEMNone
-
-type nodeTiming struct{ period, delay time.Duration }
+// the relay's own clock, delay and link KEM; a zero kem is the classical link
+type nodeTiming struct {
+	period, delay time.Duration
+	kem           link.KEM
+}
 
 func startRelayWith(host string, provider jcrypto.CryptoProvider, timing nodeTiming, deliver relay.Deliver, observed bool, dial func(context.Context, string, string) (net.Conn, error), wrap func(net.Listener) net.Listener) (*node, error) {
 	priv, pub, err := provider.GenerateEphemeral()
@@ -927,7 +964,7 @@ func startRelayWith(host string, provider jcrypto.CryptoProvider, timing nodeTim
 	}
 	cfg := relay.Config{
 		AllowAnonymous: true,
-		LinkKEM:        LinkKEM,
+		LinkKEM:        linkKEM(timing.kem),
 		Provider:       provider,
 		StaticPriv:     priv,
 		StaticPub:      pub,
@@ -960,7 +997,7 @@ func startRelayWith(host string, provider jcrypto.CryptoProvider, timing nodeTim
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); _ = r.Serve(ln) }()
-	return &node{addr: ln.Addr().String(), pub: pub, relay: r, ln: ln, priv: priv, done: done}, nil
+	return &node{addr: ln.Addr().String(), pub: pub, relay: r, ln: ln, priv: priv, kem: linkKEM(timing.kem), done: done}, nil
 }
 
 func stopNode(n *node) { n.relay.Close(); _ = n.ln.Close(); <-n.done; n.priv.Release() }

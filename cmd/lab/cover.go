@@ -423,7 +423,7 @@ func coverRun(cfg coverFlags, v variant, role string, repeat int, seed int64, st
 	cfg.load.after(lr)
 	if nr.NetSetupFailed {
 		fmt.Fprintf(stderr, "%s %s %d: a flow could not be set up under %s, the run is counted as broken\n", v.label, role, repeat, cfg.net.profile.Name)
-		row := coverRow{Traffic: v.label, Seed: c.Seed, Suite: c.Suite.String(), LinkKEM: lab.LinkKEM.String(), Mode: modeName(c.Mode), Rate: c.Rate.String(),
+		row := coverRow{Traffic: v.label, Seed: c.Seed, Suite: c.Suite.String(), LinkKEM: c.KEM().String(), Mode: modeName(c.Mode), Rate: c.Rate.String(),
 			CoverEvery: c.CoverEvery.String(), RelayPeriod: c.RelayPeriod.String(), Jitter: c.Jitter.String(), Send: c.SendEvery.String(),
 			Duration: c.Duration.String(), Flows: c.Flows, Hops: c.Hops, FlowClosed: []bool{}, FlowClosedAfter: []string{}}
 		coverStamp(&row, cfg, role, repeat, step, order, before, nr)
@@ -483,7 +483,7 @@ func coverBase(run *lab.Run, traffic string) coverRow {
 		Traffic:     traffic,
 		Seed:        cfg.Seed,
 		Suite:       cfg.Suite.String(),
-		LinkKEM:     lab.LinkKEM.String(),
+		LinkKEM:     cfg.KEM().String(),
 		Mode:        modeName(cfg.Mode),
 		Rate:        cfg.Rate.String(),
 		CoverEvery:  cfg.CoverEvery.String(),

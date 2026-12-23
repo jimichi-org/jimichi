@@ -149,7 +149,7 @@ func executeMarked(cfg Config, plan markPlan) (run *Run, err error) {
 	if err != nil {
 		return fail("environment", err)
 	}
-	handshake, err := link.HandshakeSize(provider, LinkKEM)
+	handshake, err := link.HandshakeSize(provider, cfg.KEM())
 	if err != nil {
 		return fail("environment", err)
 	}
@@ -262,7 +262,7 @@ func executeMarked(cfg Config, plan markPlan) (run *Run, err error) {
 		run.Entry = append(run.Entry, a)
 		run.EntryBack = append(run.EntryBack, b)
 		dialFailed := false
-		c, e := client.Dial(client.Config{Provider: provider, Chain: chain, Mode: cfg.Mode, Rate: cfg.Rate, CoverRate: cfg.CoverEvery, Jitter: cfg.Jitter, LinkKEM: LinkKEM, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, e := client.Dial(client.Config{Provider: provider, Chain: chain, Mode: cfg.Mode, Rate: cfg.Rate, CoverRate: cfg.CoverEvery, Jitter: cfg.Jitter, LinkKEM: cfg.KEM(), Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			var d net.Dialer
 			dialCtx, cancelDial := context.WithCancel(ctx)
 			stopOwnerCancel := context.AfterFunc(setupCtx, cancelDial)

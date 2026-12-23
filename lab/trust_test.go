@@ -21,6 +21,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/internal/verify"
 	"github.com/jimichi-org/jimichi/lab/metrics"
+	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/pki"
 	"github.com/jimichi-org/jimichi/relay"
 )
@@ -254,7 +255,7 @@ func relayConfig(p jcrypto.CryptoProvider, linkPriv *secmem.Buffer, linkPub, ide
 		MaxLinksPerSource:      -1,
 		SourceLinkRate:         -1,
 		SourceSetupRate:        -1,
-		LinkKEM:                LinkKEM,
+		LinkKEM:                link.KEMNone,
 	}
 }
 
@@ -327,7 +328,7 @@ func abortiveDial(ctx context.Context, network, addr string) (net.Conn, error) {
 }
 
 func echoOnce(p jcrypto.CryptoProvider, chain []client.Node, dial dialFunc) error {
-	c, err := client.Dial(client.Config{Provider: p, Chain: chain, Dial: dial, LinkKEM: LinkKEM})
+	c, err := client.Dial(client.Config{Provider: p, Chain: chain, Dial: dial, LinkKEM: link.KEMNone})
 	if err != nil {
 		return err
 	}
@@ -355,7 +356,7 @@ func echoOnce(p jcrypto.CryptoProvider, chain []client.Node, dial dialFunc) erro
 
 // Refused() nil: the far side ended the link, the client refused nothing
 func endsUnanswered(p jcrypto.CryptoProvider, chain []client.Node) error {
-	c, err := client.Dial(client.Config{Provider: p, Chain: chain, LinkKEM: LinkKEM})
+	c, err := client.Dial(client.Config{Provider: p, Chain: chain, LinkKEM: link.KEMNone})
 	if err != nil {
 		return err
 	}

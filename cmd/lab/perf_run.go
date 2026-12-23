@@ -527,7 +527,7 @@ func seconds(d time.Duration) *float64 { return opt(d.Seconds()) }
 
 func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat) (perfRow, error) {
 	seed := lab.Derive(p.seed, uint64(r))
-	row := perfRow{Part: c.part, Repeat: r, BaseSeed: p.seed, Seed: seed, Suite: c.suite.String(), LinkKEM: lab.LinkKEM.String(), KeyMemLevel: c.keymem,
+	row := perfRow{Part: c.part, Repeat: r, BaseSeed: p.seed, Seed: seed, Suite: c.suite.String(), LinkKEM: c.kem.String(), KeyMemLevel: c.keymem,
 		Rev: p.rev, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(), NumCPU: runtime.NumCPU(),
 		GOMAXPROCS: runtime.GOMAXPROCS(0), CPUModel: env.CPUModel, Kernel: env.Kernel, Governors: env.Governors,
 		Virtualized: env.Virtualized, NoiseScope: env.NoiseScope, MemlockBudget: env.MemlockBudget, SeriesEligible: env.SeriesEligible}
@@ -540,7 +540,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		}
 		keymem, row.KeyMemPolicy = &pol, secmem.Effective(pol).String()
 	}
-	cfg := lab.Config{Hops: c.hops, Suite: c.suite, Seed: seed, Duration: p.duration, Net: p.net.profile.Network}
+	cfg := lab.Config{Hops: c.hops, Suite: c.suite, LinkKEM: c.kem, Seed: seed, Duration: p.duration, Net: p.net.profile.Network}
 	row.netStatic = staticOf(p.net.profile, c.hops)
 	// the probes stay outside the quiet windows, which measure foreign work
 	netBefore := p.net.probe()
@@ -579,12 +579,15 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		}
 		defer restore(p.allowed)
 		row.GOMAXPROCS = runtime.GOMAXPROCS(0)
-		ch, err := perf.Spawn(context.Background(), perf.ChildConfig{Suite: c.suite, KeyMem: c.keymem, CPUs: nodeCPUs})
+		ch, err := perf.Spawn(context.Background(), perf.ChildConfig{Suite: c.suite, KeyMem: c.keymem, LinkKEM: c.kem.String(), CPUs: nodeCPUs})
 		if err != nil {
 			return row, stageError{"spawn", err}
 		}
 		child = ch
 		defer child.Kill()
+		if err := sameLink(child.Ready(), c); err != nil {
+			return row, stageError{"spawn", err}
+		}
 		node := child.Node()
 		if c.part == "middle" {
 			cfg.Middle = &node
@@ -768,6 +771,14 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		row.perfGoodput = &perfGoodput{Mean: opt(mean), Min: opt(low)}
 	}
 	return row, nil
+}
+
+// a node over another link than its cell would only fail its setups
+func sameLink(r perf.Ready, c perfCell) error {
+	if r.LinkKEM != c.kem.String() {
+		return fmt.Errorf("the child runs its links over %q, the cell over %q", r.LinkKEM, c.kem)
+	}
+	return nil
 }
 
 // the stop of the host over [H0, H_last]: H_last is the last snapshot, and in

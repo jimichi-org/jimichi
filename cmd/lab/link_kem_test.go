@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jimichi-org/jimichi/lab"
+	"github.com/jimichi-org/jimichi/lab/perf"
+	"github.com/jimichi-org/jimichi/link"
 )
 
 // report structs that name a suite and measure no link: the benchmarks of relay
@@ -60,22 +61,38 @@ func TestReportsNameTheLinkKEM(t *testing.T) {
 	}
 }
 
-func TestReportsCarryTheKEMOfTheHarness(t *testing.T) {
-	want := lab.LinkKEM.String()
-	if want != "none" {
-		t.Fatalf("the harness runs %s: its rows no longer compare with the recorded series", want)
+// a row names the link its run was given: none without a choice, never the rule
+// "suite" that an empty choice means to a node
+func TestReportsCarryTheKEMOfTheRun(t *testing.T) {
+	for _, c := range []struct {
+		kem  link.KEM
+		want string
+	}{{link.KEMDefault, "none"}, {link.KEMNone, "none"}, {link.KEMMLKEM1024, "mlkem1024"}} {
+		run := syntheticRun(0, 0)
+		run.Config.LinkKEM = c.kem
+		run.Silent = make([]bool, len(run.Entry))
+		res, _ := analyse(run, "none", 100*time.Millisecond)
+		for name, got := range map[string]string{
+			"main":         res.LinkKEM,
+			"failed setup": setupFailedResult(run.Config, "none", time.Second).LinkKEM,
+			"cover":        coverBase(run, "add-1x").LinkKEM,
+			"silent":       silentBase(run, "add-1x").LinkKEM,
+			"line":         summarise([]result{res}, 0.001)[0].LinkKEM,
+			"unflagged":    summarise([]result{res}, 0.001)[0].Unflagged.LinkKEM,
+		} {
+			if got != c.want {
+				t.Errorf("%s over %v says %q, want %q", name, c.kem, got, c.want)
+			}
+		}
 	}
-	res, _ := analyse(syntheticRun(0, 0), "none", 100*time.Millisecond)
-	if res.LinkKEM != want || setupFailedResult(lab.Config{}, "none", time.Second).LinkKEM != want {
-		t.Errorf("a row says %q, want %q", res.LinkKEM, want)
-	}
-	run := syntheticRun(0, 0)
-	run.Silent = make([]bool, len(run.Entry))
-	if got := silentBase(run, "add-1x").LinkKEM; got != want {
-		t.Errorf("a silent row says %q, want %q", got, want)
-	}
-	if got := summarise([]result{res}, 0.001)[0]; got.LinkKEM != want || got.Unflagged.LinkKEM != want {
-		t.Errorf("a line says %q, want %q", got.LinkKEM, want)
+}
+
+func TestChildOverAnotherLinkIsRefused(t *testing.T) {
+	c := perfCell{part: "node", kem: link.KEMMLKEM1024}
+	for said, ok := range map[string]bool{"mlkem1024": true, "none": false, "": false} {
+		if err := sameLink(perf.Ready{LinkKEM: said}, c); (err == nil) != ok {
+			t.Errorf("a child over %q for a cell over %v: %v", said, c.kem, err)
+		}
 	}
 }
 
@@ -156,13 +173,13 @@ func TestLinesDoNotMixLinkKEMs(t *testing.T) {
 		t.Errorf("conversation: %s", encode(t, sum.Lines))
 	}
 
-	var perf []perfRow
+	var timed []perfRow
 	for i, k := range kems {
 		r := synthRow(rowSpec{part: "latency", suite: "c25519", keymem: "heap", repeat: i, a: 1, value: []float64{100, 110, 900, 120}[i]})
 		r.LinkKEM = k
-		perf = append(perf, r)
+		timed = append(timed, r)
 	}
-	for _, l := range summarisePerf(perf, testPlan([]string{"latency"}, []string{"heap"}, nil, nil, nil, 1)).Lines {
+	for _, l := range summarisePerf(timed, testPlan([]string{"latency"}, []string{"heap"}, nil, nil, nil, 1)).Lines {
 		if l.LinkKEM != "none" || l.Suite == "c25519" && *l.Hops == 1 && l.Runs != 3 {
 			t.Errorf("perf: %s", encode(t, l))
 		}

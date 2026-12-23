@@ -10,6 +10,7 @@ import (
 	"github.com/jimichi-org/jimichi/client"
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/link"
 )
 
 // the values a series of the flow distinguisher and of the clock plan rests
@@ -98,7 +99,7 @@ func TestMiddleElsewhere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mid, err := StartNode(p, 0)
+	mid, err := StartNode(p, 0, link.KEMNone)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/relay"
 )
 
@@ -254,7 +255,7 @@ func TestFailedSendLeavesNoMessageUnanswered(t *testing.T) {
 		t.Fatalf("startNode: %v", err)
 	}
 	defer n.priv.Release()
-	c, err := client.Dial(client.Config{Provider: provider, Chain: []client.Node{{Addr: n.addr, StaticPub: n.pub}}, LinkKEM: LinkKEM})
+	c, err := client.Dial(client.Config{Provider: provider, Chain: []client.Node{{Addr: n.addr, StaticPub: n.pub}}, LinkKEM: link.KEMNone})
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -432,7 +433,7 @@ func TestExecuteExternalExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exit, err := StartNode(p, 0)
+	exit, err := StartNode(p, 0, link.KEMNone)
 	if err != nil {
 		t.Fatalf("StartNode: %v", err)
 	}

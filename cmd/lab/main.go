@@ -1017,7 +1017,7 @@ func analyse(run *lab.Run, traffic string, bin time.Duration) (result, detail) {
 		Bin:         bin.String(),
 		Seed:        cfg.Seed,
 		Suite:       cfg.Suite.String(),
-		LinkKEM:     lab.LinkKEM.String(),
+		LinkKEM:     cfg.KEM().String(),
 		Mode:        modeName(cfg.Mode),
 		Rate:        cfg.Rate.String(),
 		CoverEvery:  cfg.CoverEvery.String(),
@@ -1162,7 +1162,7 @@ func shiftedAUC(run *lab.Run, entry [][]float64, bin time.Duration, offset time.
 // configuration and nothing measured
 func setupFailedResult(cfg lab.Config, traffic string, bin time.Duration) result {
 	return result{
-		Topology: echoTopology, Traffic: traffic, Bin: bin.String(), Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: lab.LinkKEM.String(),
+		Topology: echoTopology, Traffic: traffic, Bin: bin.String(), Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: cfg.KEM().String(),
 		Mode: modeName(cfg.Mode), Rate: cfg.Rate.String(), CoverEvery: cfg.CoverEvery.String(), RelayPeriod: cfg.RelayPeriod.String(),
 		RelayDelay: cfg.RelayDelay.String(), Jitter: cfg.Jitter.String(), Send: cfg.SendEvery.String(), Payload: cfg.Payload, Duration: cfg.Duration.String(),
 		Flows: cfg.Flows, Hops: cfg.Hops, FlowClosed: []bool{}, FlowClosedAfter: []string{},

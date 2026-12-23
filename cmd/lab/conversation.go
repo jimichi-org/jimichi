@@ -532,7 +532,7 @@ func analyseConversation(run *lab.Run, level conversationLevel, bin time.Duratio
 	row := conversationRow{
 		Topology: conversationTopology, Traffic: level.traffic, Role: level.role(), Bin: bin.String(),
 		SpanBins: span, Span: (time.Duration(span) * bin).String(), PeriodBinsA: pa, PeriodBinsB: pb,
-		Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: lab.LinkKEM.String(), Hops: cfg.Hops, K: k, Clients: 2 * k,
+		Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: cfg.KEM().String(), Hops: cfg.Hops, K: k, Clients: 2 * k,
 		Duration: window.String(), Send: cfg.SendEvery.String(), RateA: cv.ARate.String(), RateB: cv.BRate.String(),
 		CoverPuts: cv.CoverPuts, Leak: cv.Leak, RelayPeriod: cfg.RelayPeriod.String(), Jitter: cfg.Jitter.String(),
 		Payload: cfg.Payload, GOOS: runtime.GOOS, NumCPU: runtime.NumCPU(), GOMAXPROCS: runtime.GOMAXPROCS(0), Memlock: budget,

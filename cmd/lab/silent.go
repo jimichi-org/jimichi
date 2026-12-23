@@ -241,7 +241,7 @@ func silentRun(cfg silentFlags, v variant, repeat, order int, step time.Duration
 func silentBase(run *lab.Run, traffic string) silentRow {
 	cfg := run.Config
 	row := silentRow{
-		Traffic: traffic, Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: lab.LinkKEM.String(), Mode: modeName(cfg.Mode), Rate: cfg.Rate.String(),
+		Traffic: traffic, Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: cfg.KEM().String(), Mode: modeName(cfg.Mode), Rate: cfg.Rate.String(),
 		CoverEvery: cfg.CoverEvery.String(), RelayPeriod: cfg.RelayPeriod.String(), Send: cfg.SendEvery.String(),
 		Payload: cfg.Payload, Duration: cfg.Duration.String(), Flows: cfg.Flows, Hops: cfg.Hops, Silent: cfg.Silent,
 		SilentFlows: []int{}, NullFlows: lab.PickFlows(cfg.Seed, lab.StreamSilentNull, cfg.Flows, cfg.Silent),

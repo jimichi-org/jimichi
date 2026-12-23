@@ -19,7 +19,9 @@ var (
 type ChildConfig struct {
 	Suite  jcrypto.Suite `json:"suite"`
 	KeyMem string        `json:"keymem"` // "all" or "nolock"
-	CPUs   []int         `json:"cpus"`
+	// "none" or "mlkem1024"; empty is the classical link
+	LinkKEM string `json:"link_kem"`
+	CPUs    []int  `json:"cpus"`
 	// working directory of the child; empty keeps the parent's
 	Dir string `json:"-"`
 }
@@ -30,6 +32,7 @@ type Ready struct {
 	Addr          string  `json:"addr"`
 	Pub           []byte  `json:"pub"`
 	Locked        bool    `json:"locked"`
+	LinkKEM       string  `json:"link_kem"`
 	MemlockBudget *uint64 `json:"memlock_budget"`
 	CPUs          []int   `json:"cpus"`
 	GOMAXPROCS    int     `json:"gomaxprocs"`

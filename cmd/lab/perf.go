@@ -19,6 +19,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/perf"
+	"github.com/jimichi-org/jimichi/link"
 )
 
 // the class threshold of block 6: a side whose CPUs are busy at least this
@@ -44,7 +45,10 @@ type perfFlags struct {
 }
 
 type perfPlan struct {
-	parts    []string
+	parts []string
+	// the KEMs of the links on c25519, the control first; empty is the classical
+	// link alone
+	kems     []link.KEM
 	levels   []string
 	cores    []int
 	circuits []int
@@ -80,6 +84,7 @@ type perfPlan struct {
 type perfCell struct {
 	part     string
 	suite    jcrypto.Suite
+	kem      link.KEM
 	keymem   string
 	hops     int
 	flows    int
@@ -307,20 +312,40 @@ func probeLocking(stderr io.Writer) int {
 	return 0
 }
 
+// a suite over one link
+type perfLink struct {
+	suite jcrypto.Suite
+	kem   link.KEM
+}
+
+// GOST has no KEM, so it runs over the classical link alone
+func (p perfPlan) links() []perfLink {
+	var out []perfLink
+	for _, s := range perfSuites {
+		out = append(out, perfLink{s, link.KEMNone})
+		for _, k := range p.kems {
+			if s == jcrypto.SuiteC25519 && k != link.KEMNone {
+				out = append(out, perfLink{s, k})
+			}
+		}
+	}
+	return out
+}
+
 // the cells of one repeat in the order of the plan
 func (p perfPlan) cells() []perfCell {
 	var out []perfCell
 	for _, part := range p.parts {
-		for _, s := range perfSuites {
+		for _, l := range p.links() {
 			for _, level := range p.levels {
 				switch part {
 				case "latency":
 					for h := 1; h <= 3; h++ {
-						out = append(out, perfCell{part: part, suite: s, keymem: level, hops: h, step: h - 1})
+						out = append(out, perfCell{part: part, suite: l.suite, kem: l.kem, keymem: level, hops: h, step: h - 1})
 					}
 				case "chain":
 					for i, f := range p.ladder {
-						out = append(out, perfCell{part: part, suite: s, keymem: level, hops: 3, flows: f, step: i})
+						out = append(out, perfCell{part: part, suite: l.suite, kem: l.kem, keymem: level, hops: 3, flows: f, step: i})
 					}
 				case "node", "middle":
 					hops := 1
@@ -329,7 +354,7 @@ func (p perfPlan) cells() []perfCell {
 					}
 					for _, n := range p.cores {
 						for i, k := range p.circuits {
-							out = append(out, perfCell{part: part, suite: s, keymem: level, hops: hops, cores: n, circuits: k, step: i})
+							out = append(out, perfCell{part: part, suite: l.suite, kem: l.kem, keymem: level, hops: hops, cores: n, circuits: k, step: i})
 						}
 					}
 				}
@@ -481,7 +506,7 @@ func runPerf(plan perfPlan, env perfEnv, hb *perf.Heartbeat, stdout, stderr io.W
 func abortRun(stderr io.Writer, c perfCell, r, index int, warmup bool, started time.Time, err error, lost *float64) *perfFailure {
 	var se stageError
 	errors.As(err, &se)
-	f := &perfFailure{Stage: se.Stage, Repeat: r, OrderIndex: index, Warmup: warmup, Part: c.part, Suite: c.suite.String(), LinkKEM: lab.LinkKEM.String(), KeyMem: c.keymem,
+	f := &perfFailure{Stage: se.Stage, Repeat: r, OrderIndex: index, Warmup: warmup, Part: c.part, Suite: c.suite.String(), LinkKEM: c.kem.String(), KeyMem: c.keymem,
 		Step: c.stepLabel(), StartedAt: stamp(started), FailedAt: stamp(time.Now()), StallLostMs: lost, Error: se.Err.Error()}
 	order := strconv.Itoa(index)
 	if warmup {
