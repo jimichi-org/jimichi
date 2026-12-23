@@ -204,3 +204,39 @@ func TestPerfMiddleFromTheCommandLine(t *testing.T) {
 		}
 	}
 }
+
+// both links through a pinned child: the node of each cell runs its links over
+// the KEM of the cell, or the run ends at spawn, and passes cells
+func TestPerfNodeOverBothLinksFromTheCommandLine(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs a pinned child for seconds")
+	}
+	if _, err := perf.Topology(1); errors.Is(err, perf.ErrCoresUnavailable) {
+		t.Skipf("cores_unavailable: %v", err)
+	} else if err != nil {
+		t.Fatalf("Topology: %v", err)
+	}
+	dir := t.TempDir()
+	var out, errOut bytes.Buffer
+	args := []string{"-set", "perf", "-perf-parts", "node", "-link-kem", "none,mlkem1024", "-perf-cores", "1", "-perf-circuits", "1,2", "-perf-keymem", "nolock",
+		"-duration", "1s", "-perf-warmup", "100ms", "-perf-inflight", "2", "-repeats", "1", "-perf-quiet", "200ms", "-rev", testRev, "-out", dir}
+	if code := command(args, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errOut.String())
+	}
+	rows := readNetReport[[]map[string]any](t, dir, "perf-")
+	if len(rows) != 3*2+1 {
+		t.Fatalf("%d rows, want two steps of three pairs and a warmup", len(rows))
+	}
+	over := map[string]int{}
+	for _, r := range rows {
+		if r["warmup"] == false {
+			over[r["suite"].(string)+" "+r["link_kem"].(string)]++
+		}
+		if r["node_delivered"].(float64) == 0 || r["relay_broken_circuits"] != 0.0 {
+			t.Errorf("%v over %v: delivered %v, broken %v", r["suite"], r["link_kem"], r["node_delivered"], r["relay_broken_circuits"])
+		}
+	}
+	if over["c25519 none"] != 2 || over["c25519 mlkem1024"] != 2 || over["gost none"] != 2 {
+		t.Errorf("rows %v, want two of each pair", over)
+	}
+}

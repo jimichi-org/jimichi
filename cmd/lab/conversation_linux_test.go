@@ -13,6 +13,7 @@ import (
 
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/lab"
+	"github.com/jimichi-org/jimichi/link"
 )
 
 func lockedBytes() (uint64, error) {
@@ -36,7 +37,7 @@ func lockedBytes() (uint64, error) {
 
 // relayCircuitPages and peerMemlock are estimates; the bound they give the
 // preflight is checked against the pages a live run locks while it holds every
-// circuit of both sides
+// circuit of both sides, over either link
 func TestConversationMemlockCoversTheRun(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs four conversations over a live chain")
@@ -44,6 +45,13 @@ func TestConversationMemlockCoversTheRun(t *testing.T) {
 	if !secmem.CurrentPolicy().Lock {
 		t.Skip("the policy does not lock")
 	}
+	for _, kem := range []link.KEM{link.KEMNone, link.KEMMLKEM1024} {
+		t.Run(kem.String(), func(t *testing.T) { conversationWithinItsMemlock(t, kem) })
+	}
+}
+
+func conversationWithinItsMemlock(t *testing.T, kem link.KEM) {
+	t.Helper()
 	const k, hops = 4, 3
 	need := memlockNeed(k, hops)
 	if budget, err := secmem.MemlockBudget(); err != nil || budget < 2*need {
@@ -70,7 +78,7 @@ func TestConversationMemlockCoversTheRun(t *testing.T) {
 			}
 		}
 	}()
-	run, err := lab.Execute(lab.Config{Hops: hops, Flows: k, Duration: 2 * time.Second, Conversation: &lab.ConversationConfig{}})
+	run, err := lab.Execute(lab.Config{Hops: hops, Flows: k, Duration: 2 * time.Second, LinkKEM: kem, Conversation: &lab.ConversationConfig{}})
 	close(done)
 	<-polled
 	if err != nil {
