@@ -208,7 +208,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   transport from opening. Under the Noise payload-property model, responder outbound transport
   has weak forward secrecy before confirmation and a stronger boundary afterward, assuming the
   required secrets remain safe and ephemerals are handled correctly. Applying those properties
-  to both custom primitive combinations is a composition assumption, without an independent
+  to the custom primitive combinations is a composition assumption, without an independent
   proof. The responder sends no transport before confirmation. The first NN message carries
   clear unauthenticated padding; the mode and KK selector are visible
   ([#57](https://github.com/jimichi-org/jimichi/issues/57)).
@@ -243,9 +243,10 @@ English | [Русский](../ru/LIMITATIONS.md)
 - The production link profile runs Noise transitions through provider HandshakeInfo, NoiseDH
   and NoiseKDF2 and a shared CipherState. These are distinct from legacy contextual Agree,
   MixKey and DeriveKey, retained in the separate compatible end-to-end KK profile with exact
-  previous bytes. c25519 uses the custom JimichiXChaChaPoly name; GOST combines JimichiVKO1,
-  JimichiKuznyechikMGM and Streebog256, VKO with UKM=1 and separate public-key and agreement-output
-  sizes. Both combinations are custom; stock Noise interoperability is not claimed (CRYPTO).
+  previous bytes. c25519 uses the custom JimichiXChaChaPoly name, and the hybrid handshake adds the hfs
+  modifier and 25519+MLKEM1024 to it; GOST combines JimichiVKO1, JimichiKuznyechikMGM and Streebog256,
+  VKO with UKM=1 and separate public-key and agreement-output sizes. The combinations are custom; stock
+  Noise interoperability is not claimed (CRYPTO).
 - A noisevectors build runs Cacophony through public NewNoise and SplitTransport and production
   initialisation, hashing, KDF, CipherState and Split. The adapter changes only deterministic
   ephemeral generation, standard ChaChaPoly and cipher metadata. This checks the real transitions,

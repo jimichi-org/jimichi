@@ -32,7 +32,7 @@
 
 ## Results
 
-Every series below was recorded over the classical link (a 528-byte handshake). On c25519 the link is now hybrid, and its cost has not been measured ([EXPERIMENT](docs/en/EXPERIMENT.md#the-link-of-the-testbed)).
+Every series below that has a link was recorded over the classical one (a 528-byte handshake). On c25519 the link is now hybrid, and its cost has not been measured ([EXPERIMENT](docs/en/EXPERIMENT.md#the-link-of-the-testbed)).
 
 A passive observer sees only when frames cross the entry link and the last link between relays. It
 counts frames per time window for every flow and correlates every entry flow with every exit flow.

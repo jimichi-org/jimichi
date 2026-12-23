@@ -1183,9 +1183,9 @@ multiplication. The cost is the same as for a check by the tag of a region: one 
   each rotation and, if there was no room then, again once the replaced key is released. It does
   not take a new onion key whose page is not locked. The limit is sized for one setup at a time:
   one circuit through a rotating node with -auth, which answers the client and extends the circuit
-  itself, peaks at 17 pages on c25519 with the hybrid link and at 16 on GOST (68 and 64 KiB, checked by
-  a test under the real limit). A foreign handshake running along with an extension is outside it, with
-  the KEM of the link and without it.
+  itself, peaks at 17 pages on c25519 with the hybrid link and at 16 on GOST (68 and 64 KiB; a test under
+  the real limit fails on any other peak). A foreign handshake running along
+  with an extension is outside it, with the KEM of the link and without it.
 - Every measure is switched by configuration, so its contribution can be measured:
 
 | Flag | What it turns on |

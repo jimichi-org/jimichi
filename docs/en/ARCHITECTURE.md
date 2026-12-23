@@ -328,7 +328,7 @@ handshake".
   only with the first initiator frame. Under the Noise payload-property model, the responder's
   outbound direction has weak forward secrecy before that frame and a stronger boundary after
   it, assuming the required secrets remain safe and ephemerals are handled correctly. Applying
-  those properties to both custom combinations is an explicit composition assumption. The
+  those properties to the custom combinations is an explicit composition assumption. The
   responder sends nothing before confirmation.
 - SplitTransport transfers two CipherState instances to transport. The same CipherState
   operations encrypt protected handshake payloads. Each direction starts its nonce at zero: a zero prefix followed

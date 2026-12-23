@@ -522,18 +522,23 @@ The lab harness builds its nodes and clients with the classical link (KEM none, 
 on both suites, although a node and a client default to the hybrid one on c25519: rows stay comparable
 with the recorded series. The choice is explicit in the code, a source test lets no configuration in lab
 and cmd/lab leave it to the default, and the frame taps skip the handshake by the size of the same
-choice. Rows and summaries that name a suite carry the field `link_kem`, always `none` now; a report
-without the field reads as `none`. Rows with different link_kem never share a line or a median. The
-`lab/nodeview` report has no such field: its plan is frozen, and the setting follows from the revision
-and from the check of the handshake size (528) before a run.
+choice. The lab has no flag for another link yet: that comes with the cost series of the hybrid
+handshake, which is planned. Rows and summaries of runs over a link that name a suite carry the field
+`link_kem`, always `none` now; an earlier report of such runs without the field reads as `none`. Rows
+with different link_kem never share a line or a median. The `lab/nodeview` report has no such field: its
+plan is frozen, and the setting follows from the revision and from the check of the handshake size (528)
+before a run. The reports of the bench, deny and vault sets and of the stretch target of keymem have
+none either: they measure no link.
 
 | Published numbers | Comparable |
 |---|---|
-| main, rates, paced, network profiles, cover, conversation, the timing mark, perf | with runs at link_kem = none |
+| main, rates, paced, network profiles, the timing mark, perf | with runs at link_kem = none |
 | the relay and wire benchmarks, 7435107 | the link is not in them: BenchmarkSetupAtNode measures a setup without the link handshake |
 | block 5 (the container), the sampling of paths | there is no link |
 | block 3, node observations ee804c8 and 8a7b140 | the classical link only |
 | block 4, key memory eddddb2 | cell keys and the classical link only; neither zero nor nonzero matches say anything about ML-KEM keys |
+
+The cover and conversation sets have no recorded series; their future rows carry link_kem as well.
 
 ## Experiment blocks
 
