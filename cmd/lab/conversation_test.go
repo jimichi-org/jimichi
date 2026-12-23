@@ -183,6 +183,28 @@ func syntheticConversationRow(traffic string, repeat int, auc float64) conversat
 	}
 }
 
+// the ask counters of a run reach its row under their own names and set no
+// run class
+func TestAskCountersReachTheRow(t *testing.T) {
+	run := &lab.Run{
+		Config: lab.Config{Flows: 1, Hops: 3, Duration: time.Second, Conversation: &lab.ConversationConfig{ARate: 200 * time.Millisecond, BRate: 200 * time.Millisecond}},
+		Conversation: &lab.ConversationRun{
+			A: []*lab.Trace{{}}, ABack: []*lab.Trace{{}}, B: []*lab.Trace{{}}, BBack: []*lab.Trace{{}},
+			Asks: 3, Answers: 1, AsksReceived: 7,
+		},
+	}
+	row, _ := analyseConversation(run, conversationLevel{traffic: "nocover"}, 10*time.Millisecond)
+	raw := encode(t, row)
+	for _, field := range []string{`"asks":3`, `"answers":1`, `"asks_received":7`} {
+		if !strings.Contains(raw, field) {
+			t.Errorf("want %s in %s", field, raw)
+		}
+	}
+	if !row.eligible() {
+		t.Errorf("the counters made the run broken, limited or unready: %s", raw)
+	}
+}
+
 func lineOf(t *testing.T, sum conversationSummary, traffic string) conversationLine {
 	t.Helper()
 	for _, l := range sum.Lines {

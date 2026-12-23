@@ -390,7 +390,8 @@ func TestReportLines(t *testing.T) {
 	}
 	for _, key := range []string{"put_refused=", "window_full=", "hits=", "sent=", "received=", "dummies_sent=", "dummies_received=",
 		"copies=", "late=", "lost=", "window=", "bad=", "bad_replies=", "handshakes=", "refused_handshakes=", "replayed_handshakes=",
-		"stale=", "rebuilds=", "refusals=", "outbox_dropped=", "held_dropped=", "inbox_dropped=", "unanswered="} {
+		"stale=", "rebuilds=", "refusals=", "outbox_dropped=", "held_dropped=", "inbox_dropped=", "unanswered=",
+		"drain_slots=", "asks=", "answers=", "asks_received="} {
 		if !strings.Contains(b.out.String(), " "+key) {
 			t.Fatalf("no %s in %q", key, b.out.String())
 		}
@@ -432,7 +433,7 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 		return peerFlags{
 			nodes: strings.Join(nodes, ","), mailbox: nodes[4], admin: "127.0.0.1:9201", infoPort: "9100",
 			mode: "fixed", message: "hi", hops: 3, missing: 1, count: 0, rate: 200 * time.Millisecond,
-			jitter: 0, interval: 2 * time.Second, handshakeTimeout: time.Minute,
+			jitter: 0, interval: 2 * time.Second, handshakeTimeout: time.Minute, coverPuts: true,
 		}
 	}
 	if _, exit, err := checkPeer(p, good()); err != nil || exit != 4 {
@@ -460,6 +461,10 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 		{"negative interval", func(f *peerFlags) { f.interval = -time.Second }},
 		{"negative missing", func(f *peerFlags) { f.missing = -1 }},
 		{"no handshake timeout", func(f *peerFlags) { f.handshakeTimeout = 0 }},
+		{"a drain slot every 2 requests", func(f *peerFlags) { f.drainEvery = 2 }},
+		{"a drain slot every 5 requests", func(f *peerFlags) { f.drainEvery = 5 }},
+		{"a negative drain period", func(f *peerFlags) { f.drainEvery = -4 }},
+		{"drain slots without cover puts", func(f *peerFlags) { f.coverPuts, f.drainEvery = false, 4 }},
 		{"a fixed chain that does not end on the mailbox", func(f *peerFlags) { f.fixed = true }},
 		{"a node listed twice", func(f *peerFlags) { f.nodes += "," + nodes[0] }},
 	} {
@@ -481,6 +486,9 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 		func(f *peerFlags) { f.fixed, f.mailbox = true, nodes[2] },
 		func(f *peerFlags) { f.hops = 2 },
 		func(f *peerFlags) { f.hops = 4 },
+		func(f *peerFlags) { f.drainEvery = 4 },
+		func(f *peerFlags) { f.drainEvery = 8 },
+		func(f *peerFlags) { f.drainEvery = 16 },
 	} {
 		flags := good()
 		f(&flags)

@@ -89,7 +89,7 @@ are planned on the data of the full series ([#23](https://github.com/jimichi-org
 | Linked pair | the adversary links a circuit of the first node to a circuit of the second when the score of the pair is above 0 and the single highest both among the pairs of that circuit of the first node and among the pairs of that circuit of the second: a circuit passes each node once, so the link is mutual. When several pairs share the highest score (exact equality) there is no link: a pick between equals is not a link. A circuit of the first node that does not pass the second can link to another one; the share of false links among those made is given separately. The views of linked pairs are joined for the share of the route recovered |
 | Time to link | the smallest observation window of a grid set before the series from which on top-1 accuracy over the circuits that pass both nodes is 1 at that window and at every larger window of the grid; null when it is below 1 at the largest window. A single tie keeps top-1 below 1. The top-1 at every window is given next to it. The setup lag score does not depend on the window: the time is 0 when its top-1 is 1, and null otherwise. Over runs the median is given in which runs that never linked rank above every window of the grid (null when such a run falls in the middle), with the number of such runs |
 | Joining of conversations at the mailbox | the mailbox joins two circuits when one puts into the queue the other fetches from; one direction is enough. The share is the number of conversations at least two circuits of which are joined, over the number of conversations of the run; pairs of circuits of different conversations are counted separately as false |
-| Request feature at the mailbox | the ROC AUC of a feature of a request, such as "the request carries a put", against the truth "the request's record holds a message", over the requests sent while the sender's session is established and not stale: before the session is established a put carries only the handshake record until the mailbox has stored it, and while the session is stale no new record is sealed, so there the put follows the handshake, not the messages or the cover, even with -cover-puts. A message always rides a put, so the AUC of the put feature is 0.5 + q/2, q being the share of requests without a message that carry no put either. With -cover-puts a request lacks a put only on a tick where the window of puts is full, and the AUC is exactly 0.5 only when there was no such tick; the number of requests without a put is given, and equality with guessing is claimed only by equivalence. The requests of the two circuits of one conversation and of a rebuilt circuit are dependent, so the bootstrap runs over conversations and gives an interval inside one run; the unit of comparison is the run |
+| Request feature at the mailbox | the ROC AUC of a feature of a request, such as "the request carries a put", against the truth "the request's record holds a message", over the requests sent while the sender's session is established and not stale: before the session is established a put carries only the handshake record until the mailbox has stored it, and while the session is stale no new record is sealed, so there the put follows the handshake, not the messages or the cover, even with -cover-puts. A message always rides a put, so the AUC of the put feature is 0.5 + q/2, q being the share of requests without a message that carry no put either. With -cover-puts and -drain-every 0 a request lacks a put only on a tick where the window of puts is full, and the AUC is exactly 0.5 only when there was no such tick; the number of requests without a put is given, and equality with guessing is claimed only by equivalence. The requests of the two circuits of one conversation and of a rebuilt circuit are dependent, so the bootstrap runs over conversations and gives an interval inside one run; the unit of comparison is the run |
 | Standard error of a share | sqrt(p(1-p)/n) for a share of n independent draws at the value p the model gives; n is the number of chains that came up, and the number of attempts for the refused and the failed shares; for the mean share of the route recovered over n chains (over n processes for -peer clients) it is sigma/sqrt(n), sigma being the standard deviation of R the model gives: R takes several values, and the binomial formula does not apply to it |
 
 ### Traffic indistinguishability
@@ -663,7 +663,7 @@ Feature and correlator (`lab/metrics/lead.go`):
 
 | Level | ARate | BRate | CoverPuts | Leak | Role |
 |---|---|---|---|---|---|
-| cover | R | R | yes | no | claim: the client setting of the stand (`-cover-puts` by default) |
+| cover | R | R | yes | no | claim: the default client setting of the stand (`-cover-puts`, `-drain-every 0`) |
 | leak-cover | R | R | yes | yes | control for cover |
 | nocover | R | R | no | no | claim: the CoverPuts measure switched off |
 | leak-nocover | R | R | no | yes | control for nocover |
@@ -713,7 +713,7 @@ removal, the sums S and the K x K score matrix).
 | load | messages_a, messages_b, delivered_a2b, delivered_b2a, undelivered_a2b, undelivered_b2a, leak_a, leak_b, their shares in the window, leak_failed |
 | cost | frames_a, frames_a_back, frames_b, frames_b_back, entry_multiplier_a, entry_multiplier_b, delivery latency A->B and B->A (p50, p95, p99) |
 | noise | tick_lag_p99_a, tick_lag_p99_b: the 99th percentile of the tick lag over the forward frames of the traces of a side; tick_lag_p50_message_a, tick_lag_p50_empty_a and the same for B: the median offset of a frame from the tick grid of its trace for the first frames after a send and for the other frames; the client ticks on a timer with a fixed grid, which is placed at the median offset of the trace, so a late frame does not move the next one as a gap would; all null on leak levels, where a leak cell is not a tick |
-| health | circuits closed and broken by relays and clients, rebuilds, refusals, bad replies, conversation errors, refused and full puts, client queues dropped, stale sessions, the mailbox counters and the records left in it, keys_locked, fetch_locked |
+| health | circuits closed and broken by relays and clients, rebuilds, refusals, bad replies, conversation errors, refused and full puts, client queues dropped, stale sessions, asks, answers, asks_received (asks the mailbox stored that a responder without cover puts raised after a lost fetch; answers sealed to asks; every dummy with the ask bit that opened at the initiators, cover and keepalive dummies of an unconfirmed responder included, so asks_received can exceed asks and is above 0 on levels with cover puts, where asks is always 0), the mailbox counters and the records left in it, keys_locked, fetch_locked |
 | window and host load | started_at, ended_at, load_guest_*, load_host_*, load_flagged, load_flagged_by, load_checked (section "Host load") |
 
 | Run class | Condition |
@@ -725,10 +725,10 @@ removal, the sums S and the K x K score matrix).
 | clean | none of the classes above |
 
 The classes are taken from the traces and counters without the truth, so the exclusions do not
-bias the AUC. Tick lag, window_full and mailbox_records_left are descriptive, without a threshold.
-loadavg_before and loadavg_after are written and are no class either. Nor is the load mark: a
-run with load_flagged stays in the medians, and the summary gives the median without the marked
-runs next to them (section "Host load").
+bias the AUC. Tick lag, window_full, mailbox_records_left, asks, answers and asks_received are
+descriptive, without a threshold. loadavg_before and loadavg_after are written and are no class
+either. Nor is the load mark: a run with load_flagged stays in the medians, and the summary gives
+the median without the marked runs next to them (section "Host load").
 
 Summary by key (topology, level, bin): the number of runs of every class and of clean ones; over
 clean runs the median AUC with the interval of the median at level 0.95, minimum and maximum, the

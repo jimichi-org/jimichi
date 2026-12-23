@@ -390,22 +390,57 @@ English | [Русский](../ru/LIMITATIONS.md)
   off. The backlog is bounded by the queue depth (-mailbox-depth, 16 by default): puts past it are
   refused with 10 and the peer goes over to stall mode (a refused message is sent again, possibly
   out of order), so a record waits at most 16 ticks longer, 3.2 s at a rate of 200 ms. Without
-  cover puts the queue drains between messages.
+  cover puts the queue drains between messages. This holds with `-drain-every 0`, the default.
+  With `-drain-every D` (4, 8 or 16) every D-th request of a circuit goes without a put, and the
+  backlog is drained within D x B ticks (B at most the queue depth) at the price of (D - 1)/D of
+  the put throughput; with a -mailbox-depth above 16 the bound grows with the depth. A client with
+  D > 0 is told apart at the mailbox by its requests without a put (ARCHITECTURE, subsection
+  "Conversation", drain).
 - Without cover puts (-cover-puts=false) a tick that seals a record (a message, a keepalive dummy
-  or a record the session asks for) sends after the seal, while other ticks send at once: the lag
-  of the request after the tick can mark the ticks with a record, and among them the ticks with a
-  message, to an observer of the entry link. With cover puts, the default, a record is sealed on
-  every tick. The size of the lag is not measured, the
-  conversation set records it only descriptively (EXPERIMENT, block 1). Sealing a dummy record on
-  every tick or sending at a fixed offset after the tick would keep the switch a pure baseline;
-  neither is done.
+  or a record the session asks for, the responder's ask and the initiator's answer to it
+  included) sends after the seal, while other ticks send at once: the lag of the request after the
+  tick can mark the ticks with a record, and among them the ticks with a message, to an observer
+  of the entry link. Some of these seals can be called for at a moment an adversary picks, and
+  seen at the entry together with an observer of the link:
+  - at the initiator, by the mailbox: the confirming record follows the moment it hands out kk2, and
+    an ask it hands out buys an answer, up to 2 per epoch;
+  - at the responder while it is unconfirmed, by the mailbox, which spoils a reply, or by any node
+    of its circuit, which ends the circuit: up to 2 asks per epoch;
+  - at the same responder with messages waiting, by the mailbox, which holds back the initiator's
+    records: the responder seals the first message on the tick after it opens one, with no ask;
+  - at either side while a real message waits for its 01, by the mailbox, which spoils the reply to
+    its put, or by any node of the circuit, which ends it: the message goes back to the outbox and
+    is sealed again on the next tick with a circuit. With spoiled replies that is about once per
+    round trip for each such message, with no limit per epoch; a refused put costs one new seal,
+    which then goes as copies.
+
+  So only the marks of asks and answers are bounded, not those on a side with a message; marks on
+  both sides link the two entries. With cover puts, the default, a record is sealed on every tick; a
+  drain slot does the same work of sealing as an ordinary tick in the same state. The size of the
+  lag, on a slot as well, is not measured; the conversation set records it only descriptively
+  (EXPERIMENT, block 1). Sealing a dummy record on every tick or sending at a fixed offset after the
+  tick would keep the switch a pure baseline; neither is done.
 - The mailbox removes a record when it hands it out, and the conversation driver does not put a
   record again once a copy of it got 01: a record whose every stored copy is lost in fetch replies
   with the receiver's circuit is gone (ARCHITECTURE, subsection "Conversation", Rebuild). A real
   message is then lost; a lost kk1 or kk2 costs the 60 s wait for kk2 and a new handshake; after a
   lost confirming record (the initiator's first record after kk2) the responder sends no real
-  message until the initiator's next record opens, without cover puts until the initiator's next
-  message or its keepalive, up to 30 s. The responder has no way to ask for that record.
+  message until the initiator's next record opens. Without cover puts the responder asks for a
+  new record after a lost fetch, and the recovery takes a few ticks from the moment the loss is
+  noticed and there is a circuit again. The answer goes no sooner than 2 s after the last record the
+  initiator sealed. An unparsed reply is noticed at once, so there the answer waits out most of
+  these 2 s and the recovery takes up to about 2 s and a few ticks; the end of a circuit adds the
+  rebuild (a pause of 1 s, doubling up to 60 s after failures, and the dial); a circuit that goes
+  silent adds the reply timeout of 10 s before the rebuild. If the ask or the answer is lost too,
+  the ask is repeated 10 s after the mailbox stored it, and if its circuit went silent as well, the
+  timeout and the rebuild are added again. There are at most 2 asks and 2 answers per epoch, after
+  that the keepalive remains, up to 30 s. Until 01 the ask is put as copies on every tick.
+- The receiver opens no record past a gap of more than 64 numbers. Its circuits that go silent can
+  lose more than that, with the drain on or off and, when the peer runs with cover puts, without a
+  backlog in the queue: two in a row at the default rate of 200 ms, a single one at rates from about
+  160 ms down. It then opens nothing until the session goes stale and a new handshake replaces it,
+  and the messages stored meanwhile are lost (ARCHITECTURE, subsection "Conversation", parameter
+  rule).
 - There are no guard nodes: a client without -peer draws a fresh entry for every circuit, a -peer
   client one for every process (its rebuilds go through the same entry). One chain has a rogue
   entry and a rogue exit with probability p = k(k-1)/(N(N-1)), 0.1 for two rogue nodes of five
@@ -487,9 +522,12 @@ English | [Русский](../ru/LIMITATIONS.md)
   timing. Put times, public record kinds/numbers, outcomes and repeated bytes are observable.
   Without -cover-puts these are activity features, not direct real/dummy labels or exact source
   message times/counts: keepalive can produce dummy records, while sticky copies repeat one record
-  in several requests. Block 3 computes q from actual labels, not from put presence alone.
-  Production Keepalive defaults to 30 s; the primary matrix explicitly uses 1 s and the separate
-  descriptive controls explicitly use 30 s. With a round trip longer than W x rate, ticks without put show.
+  in several requests. The exception, with cover puts as well, is a responder before its
+  confirmation: until the mailbox has handed out an initiator data record of the epoch intact, it
+  knows that the responder's data records are dummies. Block 3 computes q from actual labels, not
+  from put presence alone. Production Keepalive defaults to 30 s; the primary matrix explicitly uses
+  1 s and the separate descriptive controls explicitly use 30 s. With a round trip longer than
+  W x rate, ticks without put show.
   A refused put shows the contact and the mailbox that the other side does not fetch.
 - There is no post-compromise recovery: a hash ratchet without a DH ratchet, and a new handshake
   after staleness gives it only on the side. Whoever holds the recipient's private identity key
@@ -746,7 +784,10 @@ English | [Русский](../ru/LIMITATIONS.md)
   - relay clocks are outside the set: a leak cell on top of the tick would load a relay with a
     clock above one cell per period, so the stand setting with `-period` is not measured by it;
   - with CoverPuts and equal periods the queue of the peer is fully loaded, the delay tail grows
-    on missed ticks and may leave the span of the correlator, and then the control weakens;
+    on missed ticks and may leave the span of the correlator, and then the control weakens; the
+    set runs with `-drain-every 0`, a level with the drain is not measured;
+  - the level without CoverPuts includes the responder's ask after a lost fetch and the
+    initiator's answer to it;
   - the correlator knows the tick period (on the wire it shows in the gaps between frames) and
     knows which entry belongs to side A and which to side B: this knowledge favours the observer,
     and nothing is claimed of an observer without it;

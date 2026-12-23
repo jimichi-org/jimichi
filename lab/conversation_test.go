@@ -468,3 +468,20 @@ func TestEchoUnchanged(t *testing.T) {
 		t.Errorf("%d sent, %d broken flows", run.Sent, run.BrokenFlows)
 	}
 }
+
+// two responders with 1 and 2 stored asks, two initiators with 1 and 0
+// answers to 4 and 3 asks that opened: 3, 1 and 7 in the run
+func TestAskCountersSumOverTheClients(t *testing.T) {
+	var cr ConversationRun
+	for _, st := range []conversation.Stats{
+		{Answers: 1, Session: e2e.Stats{AsksReceived: 4}},
+		{Session: e2e.Stats{AsksReceived: 3}},
+		{Asks: 1},
+		{Asks: 2},
+	} {
+		cr.addClient(st)
+	}
+	if want := (ConversationRun{Asks: 3, Answers: 1, AsksReceived: 7}); !reflect.DeepEqual(cr, want) {
+		t.Fatalf("%+v, want %+v", cr, want)
+	}
+}

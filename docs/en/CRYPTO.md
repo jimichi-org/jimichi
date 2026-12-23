@@ -665,7 +665,7 @@ data record), stale. The epoch grows with every change of session.
 | waiting | kk2 is awaited for 60 s from the moment kk1 was stored, otherwise a new handshake with a fresh e_I | none |
 | copies | a kk2 equal byte for byte to the accepted one is a copy; any other kk2 is refused without a change of state | a kk1 equal byte for byte to the accepted one is a copy; a kk1 whose E_I is in the ring of the last 64 seen (filled after a successful Open, the oldest pushed out) is a replay |
 | new handshake | after going stale, or when the record numbers ran out | a fresh kk1 that opens replaces the session if there is none, it is unconfirmed or it is stale; otherwise it is refused |
-| first records | right after kk2 a data record (real or dummy): the confirmation for the responder | real messages only after the confirmation, dummies at any time |
+| first records | right after kk2 a data record (real or dummy): the confirmation for the responder; may answer an opened ask of the responder with a new record | real messages only after the confirmation, dummies at any time; every dummy before the confirmation carries an ask |
 | going stale | 450 answered fetches (90 s at a 200 ms period) without an opened record of the responder | the same without a record of the initiator; a stale responder seals nothing, so the initiator goes stale too and starts a handshake the responder will accept |
 
 An opened record clears staleness. A session in which each side puts a record more often than
@@ -708,7 +708,7 @@ ctx_n   = NewContext(e2e/step, SID, [d], u32be(n))      d: 0x01 i2r, 0x02 r2i
 mk_n    = DeriveKey(ck_n, e2e/step/key,  ctx_n, 32)
 ck_n+1  = DeriveKey(ck_n, e2e/step/next, ctx_n, 32)     ck_n released at once
 record  = 03 | u32be(n) | AEAD(mk_n).Seal(nonce 0, inner, ad = 03 | u32be(n))
-inner   = flags (bit 0: dummy, the rest 0) | u16be(length) | body | zeroes, 371 bytes in all
+inner   = flags (bit 0: dummy, bit 1: ask, the rest 0) | u16be(length) | body | zeroes, 371 bytes in all
 ```
 
 - The sender assigns n when it seals and never uses it twice; a repeated record is a copy of the
@@ -727,6 +727,18 @@ inner   = flags (bit 0: dummy, the rest 0) | u16be(length) | body | zeroes, 371 
   new handshake. With a fetch every 200 ms this takes at most 2 x 90 s plus the 60 s wait for kk2.
 - A dummy record is empty. Non-zero padding, extra flag bits, a length above 368 and a dummy
   with a body are refused. A real record and a dummy one cost the same provider calls.
+- Bit 1 (ask) is set only together with bit 0 and only in the r2i direction: every dummy of the
+  responder before its confirmation carries it. Its confirming record may have been lost at the
+  mailbox when handed out, and the initiator may answer with a new record (ARCHITECTURE,
+  "Conversation"). Flags 02 and an ask in a record of the initiator are refused as a record that
+  does not open, without a change of state. The bytes of records without bit 1 are as before.
+- A discarded seal (a drain slot of the conversation): the sender seals a dummy with the work of an
+  ordinary record under a key off the chain, from the same ck_n with the direction d | 0x80 and,
+  for n, a counter of such seals, and erases the result. ck_n and n stay, so the numbers run on and
+  the receiver sees nothing of it. The direction gives this key to no record, the counter gives it
+  to one seal. A confirming record still due and an open ask stay as they were.
+- Mixed versions are not supported: a side that knows only bit 0 refuses an ask as a record that
+  does not open.
 - Forward secrecy per record. There is no post-compromise recovery (no DH ratchet); a new
   handshake after going stale gives it as a side effect, not on a schedule.
 

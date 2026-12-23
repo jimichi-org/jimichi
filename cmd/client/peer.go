@@ -80,6 +80,7 @@ type peerFlags struct {
 	suite, keymem, ca, mode         string
 	message, vault                  string
 	hops, count, missing            int
+	drainEvery                      int
 	fixed, auth, consistency        bool
 	harden                          bool
 	coverPuts, respond              bool
@@ -258,6 +259,7 @@ func startConversation(p jcrypto.CryptoProvider, f peerFlags, logger *log.Logger
 		Dial:       dial,
 		Rate:       f.rate,
 		CoverPuts:  f.coverPuts,
+		DrainEvery: f.drainEvery,
 		Keepalive:  keepalive,
 		StaleAfter: staleAfter,
 		RebuildFor: rebuildFor,
@@ -363,6 +365,10 @@ func checkPeer(p jcrypto.CryptoProvider, f peerFlags) (addrs []string, exit int,
 		return nil, 0, fmt.Errorf("-missing %d: must not be negative", f.missing)
 	case f.handshakeTimeout <= 0:
 		return nil, 0, fmt.Errorf("-handshake-timeout %v: must be positive", f.handshakeTimeout)
+	case f.drainEvery != 0 && f.drainEvery != 4 && f.drainEvery != 8 && f.drainEvery != 16:
+		return nil, 0, fmt.Errorf("-drain-every %d: want 0, 4, 8 or 16", f.drainEvery)
+	case f.drainEvery != 0 && !f.coverPuts:
+		return nil, 0, fmt.Errorf("-drain-every %d: only with -cover-puts", f.drainEvery)
 	case f.mailbox == "":
 		return nil, 0, errors.New("-peer needs -mailbox, the node that keeps the queues of the conversation")
 	}

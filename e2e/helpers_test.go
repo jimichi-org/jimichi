@@ -376,6 +376,7 @@ type view struct {
 	Epoch                          uint64
 	Established, Confirmed, Stale  bool
 	NeedsRecord, HSStored, Pending bool
+	Asked                          bool
 	StoredAt                       time.Time
 	Fetches                        int
 	Offer, Accepted, SID           []byte
@@ -392,6 +393,7 @@ func (s *Session) view() view {
 	defer s.mu.Unlock()
 	v.Established, v.Confirmed, v.Stale = s.established, s.confirmed, s.stale
 	v.NeedsRecord, v.HSStored, v.Pending = s.needsRecord, s.hsStored, s.hs != nil
+	v.Asked = s.asked
 	v.StoredAt, v.Fetches = s.storedAt, s.fetches
 	v.Accepted, v.SID = bytes.Clone(s.accepted), bytes.Clone(s.sid)
 	if s.send.ck != nil {

@@ -749,6 +749,10 @@ type statusReply struct {
 	HeldDropped        uint64  `json:"held_dropped"`
 	InboxDropped       uint64  `json:"inbox_dropped"`
 	Unanswered         uint64  `json:"unanswered"`
+	DrainSlots         uint64  `json:"drain_slots"`
+	Asks               uint64  `json:"asks"`
+	Answers            uint64  `json:"answers"`
+	AsksReceived       uint64  `json:"asks_received"`
 	RoundTrips         uint64  `json:"round_trips"`
 	LastRoundTripAt    string  `json:"last_round_trip_at,omitempty"`
 	LastRoundTripMS    *int64  `json:"last_round_trip_ms,omitempty"`
@@ -770,6 +774,7 @@ func (va *vaultAdmin) status(l *live, w http.ResponseWriter, _ *http.Request) {
 		ReplayedHandshakes: s.ReplayedHandshakes, Stale: s.Stale,
 		Rebuilds: st.Rebuilds, Refusals: st.Refusals, OutboxDropped: st.OutboxDropped, HeldDropped: st.HeldDropped,
 		InboxDropped: st.InboxDropped, Unanswered: st.Unanswered,
+		DrainSlots: st.DrainSlots, Asks: st.Asks, Answers: st.Answers, AsksReceived: s.AsksReceived,
 		RoundTrips: l.tk.trips.Load(),
 	}
 	if out.RoundTrips > 0 {
