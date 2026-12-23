@@ -94,18 +94,21 @@ func NewStore(p jcrypto.CryptoProvider, lim Limits, now func() time.Time) (*Stor
 	}, nil
 }
 
+var noCap [CapSize]byte
+
 // the shape of relay.Deliver: circuit is the identifier on the inbound link of
 // the exit, unique among its live circuits. The payload is zeroed before the
 // call returns and the reply is always ReplySize bytes
 func (s *Store) Deliver(circuit uint64, payload []byte) []byte {
 	// one hash on every request, whatever it holds, so the hash adds the same
-	// time to every reply; the rest of the work is bounded, not constant
-	var fetchCap [CapSize]byte
+	// time to every reply; the rest of the work is bounded, not constant. F is
+	// read in place: the stack can grow inside the hash, and a copy on it would
+	// stay in the old stack
+	fetchCap := noCap[:]
 	if len(payload) >= 3+CapSize {
-		copy(fetchCap[:], payload[3:3+CapSize])
+		fetchCap = payload[3 : 3+CapSize]
 	}
-	fetchID, hashErr := QueueID(s.p, fetchCap[:])
-	clear(fetchCap[:])
+	fetchID, hashErr := QueueID(s.p, fetchCap)
 
 	req, err := ParseRequest(payload)
 	defer clearRequest(&req)

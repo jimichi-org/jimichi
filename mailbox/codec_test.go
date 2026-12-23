@@ -5,12 +5,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"go/build"
+	"runtime/debug"
 	"strings"
 	"testing"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/internal/memscan"
 )
 
 func providerOf(t *testing.T, s jcrypto.Suite) jcrypto.CryptoProvider {
@@ -251,6 +253,70 @@ func TestQueueIDSecret(t *testing.T) {
 			if _, err := QueueIDSecret(p, f[:15]); !errors.Is(err, ErrCap) {
 				t.Fatalf("%v: a short capability gave %v", s, err)
 			}
+		}
+	}
+}
+
+// what the exit does on every request, without Secret: once F itself is
+// cleared, the process holds no part of it
+func TestQueueIDKeepsNoCapability(t *testing.T) {
+	if !memscan.Available {
+		t.Skip("the scan needs linux without the race detector")
+	}
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
+		p := providerOf(t, s)
+		secret := memscan.NewSecret(CapSize)
+		f := make([]byte, CapSize)
+		secret.Put(f)
+		release := memscan.Spread(func() {
+			if _, err := QueueID(p, f); err != nil {
+				t.Error(err)
+			}
+		})
+		clear(f)
+		n, err := secret.Count()
+		release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Errorf("%v: QueueID left %d pieces of 8 bytes of F", s, n)
+		}
+	}
+}
+
+// the same through Deliver, which holds F on its way to the hash. A request of
+// an unknown version is hashed like any other and refused before it is parsed,
+// so no copy of a parsed Request is counted
+func TestDeliverKeepsNoCapability(t *testing.T) {
+	if !memscan.Available {
+		t.Skip("the scan needs linux without the race detector")
+	}
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
+		st, err := NewStore(providerOf(t, s), DefaultLimits(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		secret := memscan.NewSecret(CapSize)
+		release := memscan.Spread(func() {
+			// on the heap, as the payload is at the exit
+			payload := bytes.Repeat([]byte{Version + 1}, RequestSize)
+			secret.Put(payload[3 : 3+CapSize])
+			st.Deliver(1, payload)
+		})
+		n, err := secret.Count()
+		release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Errorf("%v: Deliver left %d pieces of 8 bytes of F", s, n)
+		}
+		if c := st.Stats(); c.Bad == 0 || c.Bad != c.Requests {
+			t.Errorf("%v: %d of %d requests refused, want all", s, c.Bad, c.Requests)
 		}
 	}
 }

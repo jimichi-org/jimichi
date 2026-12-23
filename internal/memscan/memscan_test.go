@@ -1,0 +1,74 @@
+package memscan
+
+import (
+	"encoding/binary"
+	"testing"
+)
+
+var kept []byte
+
+func count(t *testing.T, s *Secret) int {
+	t.Helper()
+	n, err := s.Count()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// a 16-byte secret has 9 pieces of 8 bytes at 9 offsets, so one whole copy
+// counts 9; half of it, 1. With the words reversed the pieces that start at a
+// word are found: offsets 0, 4 and 8. A secret nobody wrote counts 0
+func TestCountOfKnownCopies(t *testing.T) {
+	if !Available {
+		t.Skip("the scan needs linux without the race detector")
+	}
+	s := NewSecret(16)
+	kept = make([]byte, 64)
+	if n := count(t, s); n != 0 {
+		t.Fatalf("%d pieces before the secret was written", n)
+	}
+	s.Put(kept[5:21])
+	if n := count(t, s); n != 9 {
+		t.Fatalf("a whole copy counts %d, want 9", n)
+	}
+	clear(kept[13:21])
+	if n := count(t, s); n != 1 {
+		t.Fatalf("half a copy counts %d, want 1", n)
+	}
+	s.Put(kept[5:21])
+	for i := 5; i < 21; i += 4 {
+		binary.LittleEndian.PutUint32(kept[i:], binary.BigEndian.Uint32(kept[i:]))
+	}
+	if n := count(t, s); n != 3 {
+		t.Fatalf("a copy with its words reversed counts %d, want 3", n)
+	}
+	clear(kept)
+	if n := count(t, s); n != 0 {
+		t.Fatalf("%d pieces after the copy was cleared", n)
+	}
+}
+
+//go:noinline
+func leave(s *Secret) {
+	var frame [256]byte
+	s.Put(frame[:16])
+	use(&frame)
+}
+
+//go:noinline
+func use(*[256]byte) {}
+
+// the copies a returned call left on its stack are found on every goroutine
+func TestSpreadKeepsDeadFrames(t *testing.T) {
+	if !Available {
+		t.Skip("the scan needs linux without the race detector")
+	}
+	s := NewSecret(16)
+	release := Spread(func() { leave(s) })
+	n := count(t, s)
+	release()
+	if n < 9*spreadDepths {
+		t.Fatalf("%d pieces on %d stacks, want 9 on each", n, spreadDepths)
+	}
+}

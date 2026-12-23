@@ -304,11 +304,21 @@ func (p *Provider) Verify(pub, msg, sig []byte) bool {
 
 func (p *Provider) Hash(data ...[]byte) []byte {
 	h := sha256.New()
+	secmem.EraseStack()
 	for _, d := range data {
 		h.Write(d)
 	}
-	return h.Sum(nil)
+	sum := h.Sum(nil)
+	// one byte and then a block: the block goes through the buffer of the digest,
+	// so zeroes replace the input there and in the registers of the compression
+	h.Reset()
+	h.Write(zeroes[:1])
+	h.Write(zeroes[:])
+	secmem.EraseStack()
+	return sum
 }
+
+var zeroes [sha256.BlockSize]byte
 
 type aead struct {
 	inner cipher.AEAD

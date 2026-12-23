@@ -45,6 +45,7 @@ func Run(t *testing.T, newProvider func() jcrypto.CryptoProvider) {
 	t.Run("AEADDestroy", func(t *testing.T) { testAEADDestroy(t, newProvider()) })
 	t.Run("Signatures", func(t *testing.T) { testSignatures(t, newProvider()) })
 	t.Run("HashIsStable", func(t *testing.T) { testHash(t, newProvider()) })
+	t.Run("HashKeepsNoInput", func(t *testing.T) { testHashKeepsNoInput(t, newProvider()) })
 }
 
 func testAEADRoundTrip(t *testing.T, p jcrypto.CryptoProvider) {

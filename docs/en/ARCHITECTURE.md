@@ -624,9 +624,9 @@ Handling one request:
   identifiers.
 - The array of a record is zeroed when it is fetched, when it expires, when its queue is evicted
   and when the node stops. The request the mailbox is given and the hash transcript are zeroed,
-  the opened frame of the exit layer under zeroing; the copy of F in the block buffer of the hash,
-  stack copies of the parsed request and, on GOST, the MGM working buffers of the exit layer
-  remain on the heap. The cell and the link buffer hold only the
+  the opened frame of the exit layer under zeroing; Hash leaves no copy of its input
+  ([CRYPTO](CRYPTO.md), "Known gaps"). Stack copies of the parsed request and, on GOST, the MGM
+  working buffers of the exit layer remain in memory. The cell and the link buffer hold only the
   ciphertext of the exit layer.
 - Work per request is bounded, not constant: one hash, operations on maps and lists, a copy of one
   record for a put or a fetched head, and at most -mailbox-depth removals of expired records at
