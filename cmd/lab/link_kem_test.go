@@ -13,13 +13,13 @@ import (
 )
 
 // report structs that name a suite and measure no link: the benchmarks of relay
-// and wire, the denial of a transcript and the container
-var withoutALink = map[string]bool{"benchRow": true, "benchExpected": true, "denyReport": true}
+// and wire, the denial of a transcript, the container and the password stretch
+var withoutALink = map[string]bool{"benchRow": true, "benchExpected": true, "denyReport": true, "VaultReport": true, "StretchTrial": true, "StretchManifest": true}
 
 // every row and every summary that names its suite names the KEM of its links
 func TestReportsNameTheLinkKEM(t *testing.T) {
 	seen := 0
-	for _, pattern := range []string{"*.go", "../../lab/keymem/report.go"} {
+	for _, pattern := range []string{"*.go", "../../lab/keymem/report.go", "../../lab/keymem/stretch.go", "../../lab/scenario/*.go"} {
 		names, err := filepath.Glob(pattern)
 		if err != nil {
 			t.Fatal(err)

@@ -48,6 +48,13 @@ func kemChoices(f *ast.File) (choices int, bad []string) {
 		}
 		return selected(e) == "link.KEMNone" || selected(e) == "lab.LinkKEM"
 	}
+	// the names classical takes on trust are held to their values here
+	named := func(e ast.Expr, value ast.Expr) {
+		id, ok := e.(*ast.Ident)
+		if ok && (id.Name == "LinkKEM" || id.Name == "linkKEM") && !classical(value) {
+			bad = append(bad, id.Name+" is not the classical link")
+		}
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CompositeLit:
@@ -70,6 +77,19 @@ func kemChoices(f *ast.File) (choices int, bad []string) {
 		case *ast.ValueSpec:
 			if _, ok := field[selected(n.Type)]; ok && len(n.Values) == 0 {
 				bad = append(bad, "a zero "+selected(n.Type))
+			}
+			for i, id := range n.Names {
+				var value ast.Expr
+				if i < len(n.Values) {
+					value = n.Values[i]
+				}
+				named(id, value)
+			}
+		case *ast.AssignStmt:
+			for i, e := range n.Lhs {
+				if len(n.Lhs) == len(n.Rhs) {
+					named(e, n.Rhs[i])
+				}
 			}
 		case *ast.CallExpr:
 			switch name := selected(n.Fun); name {
@@ -131,6 +151,11 @@ func TestKEMChoicesFindsAMissingChoice(t *testing.T) {
 		"var a = new(client.Config)":                      1,
 		"var a, b = link.Dial(nil, nil, nil, nil)":        1,
 		"var a = other.Config{}":                          0,
+		"const linkKEM = link.KEMNone":                    0,
+		"const linkKEM = link.KEMDefault":                 1,
+		"const LinkKEM = link.KEMMLKEM1024":               1,
+		"var linkKEM link.KEM":                            1,
+		"func f() { linkKEM := link.KEMDefault }":         1,
 	} {
 		f, err := parser.ParseFile(token.NewFileSet(), "x.go", head+src, parser.SkipObjectResolution)
 		if err != nil {

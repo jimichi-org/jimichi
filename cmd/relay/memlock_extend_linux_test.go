@@ -28,6 +28,9 @@ import (
 
 const asBoundAuthNode = "JIMICHI_TEST_AS_BOUND_AUTH_NODE"
 
+// the pages of 4 KiB docs/*/CRYPTO.md gives for one circuit through this node
+var documentedPeak = map[jcrypto.Suite]int{jcrypto.SuiteC25519: 17, jcrypto.SuiteGOST: 16}
+
 // the start of the node in its own process; its clock moves and its limit
 // changes by lines on standard input
 type boundAuthNode struct {
@@ -227,8 +230,8 @@ func TestExtendingNodeRunsAtTheMemlockMinimum(t *testing.T) {
 				peak = pages
 			}
 			t.Logf("%s: the least limit that carried a setup in both roles is %d pages, %d bytes; the minimum is %d", s, peak, peak*page, minMemlock)
-			if peak < 8 {
-				t.Fatal("the limit bounds nothing: a node of this kind holds eight pages before any link")
+			if want := documentedPeak[s]; page == 4096 && peak != want {
+				t.Fatalf("the peak is %d pages, CRYPTO and minMemlock say %d", peak, want)
 			}
 		})
 	}
