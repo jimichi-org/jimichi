@@ -230,9 +230,10 @@ English | [Русский](../ru/LIMITATIONS.md)
     measure secret, so an image of its memory can open the KEM half of a recent handshake;
   - the strength of the generator of the OS is not checked and conformance to FIPS 203 is not claimed;
   - a valid foreign NN or NK message costs the responder one more encapsulation, and an NN one can be
-    composed by anyone, without a key of the node, while a foreign setup costs a node one more key
-    generation and decapsulation; the cost is not measured. The existing limits on connections,
-    handshakes and setups hold it back;
+    composed by anyone, without a key of the node. A recorded first message replayed to the same node
+    costs as much, KK included: the responder does not remember first messages. The replay gives no
+    link. A foreign setup costs a node one more key generation and decapsulation. The cost is not
+    measured; the existing limits on connections, handshakes and setups hold it back;
   - the measurement series ran over the classical link, and the effect of the hybrid one on circuit setup
     is not measured.
 - A peer entry is checked once at admission under the existing time policy: roster membership, certificate and descriptor

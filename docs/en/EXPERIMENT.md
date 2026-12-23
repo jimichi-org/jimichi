@@ -532,8 +532,9 @@ none either: they measure no link.
 
 | Published numbers | Comparable |
 |---|---|
-| main, rates, paced, network profiles, the timing mark, perf | with runs at link_kem = none |
-| the relay and wire benchmarks, 7435107 | the link is not in them: BenchmarkSetupAtNode measures a setup without the link handshake |
+| main, rates, paced, network profiles, the timing mark | with runs at link_kem = none |
+| perf, 7435107 | as far as the link goes, with runs at link_kem = none; the changes of the cell path after 7435107 are listed in block 6 |
+| the relay and wire benchmarks, 7435107 | the link is not in them: BenchmarkSetupAtNode measures a setup without the link handshake; the changes of the cell path after 7435107 are listed in block 6 |
 | block 5 (the container), the sampling of paths | there is no link |
 | block 3, node observations ee804c8 and 8a7b140 | the classical link only |
 | block 4, key memory eddddb2 | cell keys and the classical link only; neither zero nor nonzero matches say anything about ML-KEM keys |

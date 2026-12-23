@@ -781,6 +781,8 @@ h and ck step by step, H = SHA-256, Enc(n, x) = the AEAD under the current k, nu
 - The modulus of ek is checked in Encapsulate, when the answer is written. In NK and KK garbage never
   reaches the KEM: a tag fails first. The first NN message has no tag, and any message with a valid ek
   costs the responder one encapsulation.
+- Either side refuses a K whose size is not SecretSize, so a KEM that hands out less never passes for a
+  hybrid.
 
 Lifetimes: the seed lives in secmem from the writing of the first message to the reading of the second,
 K only until MixKey; both are released on completion, on an error and on Close. Copies inside the

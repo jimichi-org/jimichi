@@ -1234,9 +1234,9 @@ under a real RLIMIT_MEMLOCK on both suites):
 | the same, with the circuit being rebuilt | 26 | 24 |
 
 GOST is one page higher at each point of a KK handshake: its MixKey holds its input and its output at
-once. The last row is a sum of peaks: the hybrid link handshake holds three pages more at the initiator
-than the classical one (the seed, K and its chaining), and GOST has no KEM. The bound of 104 KiB (26
-pages) is one for both suites.
+once. The last row is a sum of peaks: the hybrid NK handshake of the entry link holds three pages more
+at the initiator than the classical one (the seed, K and its chaining), and GOST has no KEM. The bound
+of 104 KiB (26 pages) is one for both suites.
 
 ## Circuit setup
 
