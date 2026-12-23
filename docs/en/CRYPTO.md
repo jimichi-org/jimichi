@@ -508,9 +508,10 @@ Limits:
 - The GOST suite has no KEM: it consists of GOST algorithms only.
 
 Known answers: a subset of C2SP Wycheproof (seed -> ek; seed and ct -> K, with all 22 cases of
-implicit rejection and every wrong length; ek and m -> ct and K, with every ek whose coefficient is
-out of range) in crypto/c25519/testdata with the address, the commit and the SHA-256 of the source
-files, and an example computed by a separate Python implementation of FIPS 203. The randomness m is
+implicit rejection and every wrong length; ek and m -> ct and K, with all 16 ModulusOverflow keys,
+which hold a coefficient out of range) in crypto/c25519/testdata with the address, the commit and
+the SHA-256 of the source files, and an example computed by a separate Python implementation of
+FIPS 203. The randomness m is
 set by crypto/mlkem/mlkemtest, which only tests may use. A source test forbids importing crypto/mlkem
 and crypto/hpke outside crypto/.
 
