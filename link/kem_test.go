@@ -708,6 +708,13 @@ func TestKEMFailureEndsTheHandshake(t *testing.T) {
 			if m.dial != nil || !errors.Is(m.dialErr, ErrHandshake) || !errors.Is(err, errSpy) || pi.live() != 0 {
 				t.Fatalf("a failing %s: %v / %v, %d secrets live", op, m.dialErr, m.accErr, pi.live())
 			}
+			other := m.accErr
+			if op == "encapsulate" {
+				other = m.dialErr
+			}
+			if !errors.Is(err, ErrLocal) || errors.Is(other, ErrLocal) {
+				t.Fatalf("a failing %s: the side it fails at says %v and the other %v, want ErrLocal of the first alone", op, err, other)
+			}
 		}
 	})
 }

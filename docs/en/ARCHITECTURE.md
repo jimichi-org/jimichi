@@ -344,7 +344,9 @@ handshake".
   its own address or a verified peer key never falls back to NK/NN. It refuses inbound NN and
   accepts NK as a client link. A setup naming an address outside the roster is refused without
   a connection (refused_extend); after a failed handshake no setup cell is sent to the next
-  node (failed_extend). Both count with the dropped setups as well.
+  node (failed_extend). A handshake, in either direction, that the node itself could not carry
+  through, such as with no page left to lock, says nothing about the neighbour and counts apart
+  (failed_local). A setup lost to any of the three counts with the dropped setups as well.
 - Without -auth a node extends to any address through NN and permits inbound NN. This is the
   explicit baseline: hiding headers from a passive observer without protection against a
   substituted neighbour. The original correlation harness uses this configuration; its results
@@ -1348,15 +1350,17 @@ Circuit teardown:
   another link is dropped, and so is a second control cell with an identifier already in use.
 - Closing a link anywhere closes the neighbouring links of the circuit in both directions, so the
   break reaches the client and the exit node.
-- A node closes a circuit itself when a cell arrives out of turn, a cell of another kind or one
-  it cannot wrap comes back, a cell finds no room in its queue, a cell cannot be written to either
-  neighbour, or the exit cannot seal a reply. The close takes the same path as a closed link and
-  is counted with the closed circuits. A node counts a circuit with the closed ones at most once,
-  however many of its parts notice the break.
+- A node closes a circuit itself when a cell arrives out of turn, a cell of another kind or one it
+  cannot wrap comes back, a frame on a link of the circuit does not open, a cell finds no room in
+  its queue, a cell cannot be written to either neighbour, or the exit cannot seal a reply. The
+  close takes the same path as a closed link and is counted with the closed circuits. A node counts
+  a circuit with the closed ones at most once, however many of its parts notice the break. A circuit
+  whose link the neighbour ended, by its own close or its own limit, is not counted, whether the
+  node meets that end in a read or in a write.
 - A link that has opened no circuit by the setup deadline after its handshake is closed.
 - A frame that cannot be written within the write deadline is such a failed write: the peer has
   stopped reading, and a node sending on its own clock would otherwise wait for it. It is counted
-  with the closed circuits and with the expired deadlines.
+  once with the closed circuits and once with the expired deadlines.
 - A circuit that carries no cell in either direction for the idle timeout, or that reaches its
   lifetime, is torn down by closing its inbound link and counted with the expired circuits, not
   with the closed ones. Link padding does not count as traffic.
@@ -1405,6 +1409,10 @@ set to -1 itself.
 | links from one address, -max-links-per-source | 32 | one peer cannot take every slot; a preceding relay is one address for every circuit it forwards. The client holds one circuit, one per contact is planned ([#96](https://github.com/jimichi-org/jimichi/issues/96)) |
 | new links from one address, -source-link-rate, -source-link-burst | 10 per second, bursts of up to 50 | every link costs a key pair and an agreement |
 | setups from one address, -source-setup-rate, -source-setup-burst | 0.2 per second, bursts of up to 10 | every setup costs an agreement with each onion key the node holds, a dial onwards and a tag kept as long as its key |
+| one request to the info port and the taking of its answer, -info-timeout | 5 s each | a client and a node give up on a request after the same 5 s; the header of a request has 5 s at most whatever the flag says |
+| idle connection to the info port, -info-idle-timeout | 3 s | shorter than the 5 s pause before a node asks a peer again, so a connection does not end under a request on its way |
+| open connections to the info port, -max-info-conns | 256 | about 20 KiB each, 5 MiB of a 128 MiB pod; a roster of 58 nodes needs at most 114, two per peer |
+| connections to the info port from one address, -max-info-conns-per-source | 16 | a client, a kubelet probe and a port-forward hold one each and a node two; the rest is for several of them behind one address |
 
 - A connection is admitted or refused when it is accepted, before any key agreement. A control
   cell is checked after the link handshake and before the agreement with the onion keys. A
@@ -1428,8 +1436,15 @@ set to -1 itself.
 - Every control cell spends a setup token before it is opened, so an address whose links have
   closed stays in the table until its setup bucket refills: up to 50 s at the default rate and
   burst.
+- A connection to the info port over a limit is closed when it is accepted, without an answer, and
+  counted (refused_info). A request header over 8 KiB, a fixed 4 KiB and the 4 KiB net/http reads
+  past it, gets status 431 and its connection is closed. The admin port listens on loopback only and
+  has no such limits.
 - Refusals and expired deadlines are added to the aggregated counters, without addresses or
   identifiers.
+- A node ends with status 2, before it makes a key, on a command line with an argument that is not
+  a flag, on a negative -period, -delay or -log-every, and on a -queue, -setup-cache, burst or rate
+  outside its range. The message names the flag, or the place of the stray argument.
 - A temporary accept error, such as running out of file descriptors, is retried with a pause from
   5 ms doubling up to 1 s. If accepting stops for good, the node exits with an error and the
   orchestrator restarts it; the health check reports ready only while the node accepts.
@@ -1768,9 +1783,9 @@ finds by the label of their deployments (app=relay).
   5 s a request may take, plus 1 s because the node compares whole seconds. A peer whose
   bundle the node does not hold, or holds outside that window, is left out of the mirror and
   counts as one of the nodes the client's -missing allows; the entry in the cache and the
-  extension of circuits to that peer still last until expires. A fetched bundle that the
-  mirror cannot hold yet does not displace one it holds, and the peer is asked again after the
-  5 s pause.
+  extension of circuits to that peer still last until expires. A bundle outside that window does not
+  displace one the mirror holds, whichever was published later, and the peer is asked again after
+  the 5 s pause.
 - The node's own bundle starts the same way: a certificate may begin up to Skew after the
   node's clock, and until that clock reaches the later of published and not_before,
   /descriptors answers 503. /descriptor serves the bundle as soon as it is signed: a peer lists
@@ -1909,7 +1924,7 @@ What is checked and how often:
 
 | Party | Fetches | From | When | Limits |
 |---|---|---|---|---|
-| node | GET /descriptor, the peer's own bundle | every roster peer | when the entry is missing or due, as before | 5 s, 16 KiB; the bundle is also a statement fed to the peer's record under the admission rule; one not newer than the held entry is not taken |
+| node | GET /descriptor, the peer's own bundle | every roster peer | when the entry is missing or due, as before | 5 s, 16 KiB; the bundle is also a statement fed to the peer's record under the admission rule; one behind the held entry in the order of adoption, or past its renewal (both below), is not taken |
 | node | GET /descriptors/peer, the peer's mirror, the same bytes as /descriptors | k = min(4, roster peers not refused at the start of the pass), drawn uniformly without replacement (client.Choose over crypto/rand); when no such peer is left the pass ends before the draw; a drawn peer refused during the pass, by a proof read earlier in it, is skipped when its turn comes | once per -consistency-every (1 min), inside the keepPeers loop after the refresh of the entries; the first pass one period after the roster | 5 s, 256 KiB, no redirects, strict parsing, one attempt |
 | client | GET /descriptors, the mirror of its entry | the entry only | at start and at every rebuild of a -peer client | as before; items may be proofs |
 
@@ -1943,14 +1958,29 @@ statement with every held bundle (at most 25 comparisons) and returns the first 
 
 Entry choice and adoption:
 
-- The entry for X is the newest live statement: newer means greater by the pair (epoch, published)
-  lexicographically, live means pki.Verify passes now. A statement not newer than the held entry is
-  not taken, from a direct fetch or from a mirror; the peer stays due and is asked again after the
-  pause, exactly as a re-fetched unchanged bundle is today.
-- A newer statement displaces the held entry under the existing mirror rule: not while the held one
-  is in the mirror and the new one cannot join it yet (its published is ahead of this node's clock).
-  due and expires come from the new one, so a direct fetch of X comes later, never sooner:
-  descriptor_requests does not grow because of adoption.
+- Only a live statement is adopted: live means pki.Verify passes now. Between it and the held entry
+  the order decides, the same for a direct fetch and for a mirror: a statement this node's mirror can
+  list now goes before one it cannot; then a live one goes before one that has run out; then the
+  newer goes first, greater by the pair (epoch, published) lexicographically. A statement behind the
+  held entry is not taken; the peer stays due and is asked again after the pause, exactly as a
+  re-fetched unchanged bundle is.
+- So a statement of X that a node's own mirror cannot list never keeps out one that it can.
+- A node signs again at half the lifetime. A bundle that X itself hands out 126 s or more (the mirror
+  margin) after that moment is not taken, class `descriptor past its renewal`, whether it comes in
+  X's /descriptor or in the item about X in X's own mirror; X stays due and is asked again every 5 s.
+  From the mirror of another peer such a bundle is taken. A bundle that ends with X's certificate is
+  exempt, as X signs no later one. Any other statement taken from X thus stays listed for at least
+  16/2 min - 2 x 126 s = 228 s, longer than the window W of the testbed (below), so it reaches every
+  honest mirror while the first one still lists it. Where W is longer, with a larger
+  -consistency-every or a roster of which a pass reads only a part, this does not follow. A bundle
+  that ends with the certificate has no such minimum: it reaches every honest mirror when the first
+  one takes it at least W + 126 s before that end.
+- A node checks its own descriptor once a minute, so one whose clock is more than 66 s behind may sign
+  again up to 54 s after that bound. A peer that holds nothing of it waits that long or takes its
+  statement from the mirror of another peer.
+- due and expires come from the adopted statement. A newer one puts the direct fetch of X off, so
+  descriptor_requests does not grow because of adoption. An older one, adopted because the held one
+  cannot be listed, may be due at once: X is then asked again every 5 s, as any due peer.
 - A node adopts into an empty slot as well: a peer with no entry (one that never answered, or whose
   fetch failed) gets the live, mirrorable statement a mirror carries. The direct fetch still runs
   while the peer is missing or due, so startup on a testbed where every peer answers is unchanged.
@@ -2099,7 +2129,7 @@ A valid certificate alone does not add a roster position: the operator chooses n
 | Source | Data |
 |---|---|
 | client | on the testbed the -peer clients: the lines of subsection "The -peer client", that is the round-trip time of every own message through the mailbox, every minute the state and the counters of the conversation, ends and rebuilds of the circuit by class only, the hashes of the own and of the pinned card, with no path, address, text or key; with -vault no card hash, role, counters line or round-trip line, which GET /status of the admin port gives instead (subsection "The -peer client with a container"). A client without -peer (cmd/client), per message: the size of the reply and the round-trip time, or a line when no reply comes within 5 s; at the end of the circuit the line `circuit closed`, or `circuit closed: client: reply refused: <check>` with the class of the reply or frame the client refused, naming neither a node nor a cell number, or `send: <class>` with the class of a failed send (with -fixed-chain the error itself, which can name the entry address and the local port); at start the name, fingerprint and certificate validity of every listed node whose bundle it verified, in the listed order (with -fixed-chain the descriptor validity as well), how many of the listed nodes were verified, and the number of hops; with a drawn chain never which nodes form it. In the lab harness, per run: the round-trip time of every message whose echo came back, matched by flow and sequence number, the number of messages a constant-rate schedule dropped, the number left unanswered, the number of clients that refused a reply or a link frame, and per flow whether and when its circuit closed; in the block 7 set also, for every data cell, whether it carries a message, from a wrapper of the client's provider (EXPERIMENT, block 7), a labelling the relays and the observer never see |
-| relay | aggregated counters on stdout once a minute and on loopback on request: accepted, forwarded, delivered, dropped, padding, delayed by the delay stage and of those held by the cell ahead (delayed, delay_held), closed circuits, refusals by limit, setups refused for an address outside the roster (refused_extend), setups whose next node did not finish the link handshake (failed_extend), expired deadlines, expired circuits, accept retries, state of the installed certificate (cert: none, valid, expired), roster size and peers with a valid cached descriptor (roster, peers), requests answered on the info port for the node's descriptor and for the mirror (descriptor_requests, mirror_requests), mirror requests answered to peers and peers refused by a proof of inconsistency (peer_mirror_requests, peers_refused), the epoch of the onion key and the failed attempts to rotate it (onion_epoch, onion_rotate_failed). With -exit mailbox also the mailbox counters (section "End-to-end layer and mailbox"), on loopback on request only, not on stdout. No flow identifiers or addresses. The counters are not published on the network: polled often, they would show which ticks carried a real cell. At start the fingerprint and the full hash of the signing key (identity=, identity_hash=), on certificate installation a line with the serial number and not_after, on roster installation a line with the number of nodes and ca_id, on every rotation of the onion key a line with the new epoch and no key material, on a failed rotation one line per kind of cause (pages not mapped, pages not locked, key not locked, key refused by the ring, other), a fixed class with no size and no text of the underlying error, with no new line while consecutive failures share the class and a line again for the first failure after a success, and one line per kind of cause, naming the peer by its roster address and carrying nothing the peer sent, when a peer's descriptor cannot be fetched or verified, the classes `descriptor shorter than the least lifetime` and `not a proof of inconsistency` among them; with -consistency also one line `peer <addr>: refused: <rule>` with one of the seven rule texts when a peer is refused by a proof of inconsistency, one line per kind of cause `peer <addr>: mirror: <class>` when a peer's mirror cannot be fetched or parsed, its proof does not verify or a bundle in it does not pass (the classes of one pass one line each, a class that stays is not logged again), one line `a peer serves a proof against this node: <rule>` per process when a peer's mirror carries a proof against the node itself, and at start with -auth=false one line `WARNING: -consistency needs -auth, the check is off` |
+| relay | aggregated counters on stdout once a minute and on loopback on request: accepted, forwarded, delivered, dropped, padding, delayed by the delay stage and of those held by the cell ahead (delayed, delay_held), closed circuits, refusals by limit, setups refused for an address outside the roster (refused_extend), setups whose next node did not finish the link handshake (failed_extend), link handshakes the node itself could not carry through (failed_local), expired deadlines, expired circuits, accept retries, state of the installed certificate (cert: none, valid, expired), roster size and peers with a valid cached descriptor (roster, peers), requests answered on the info port for the node's descriptor and for the mirror (descriptor_requests, mirror_requests), mirror requests answered to peers and peers refused by a proof of inconsistency (peer_mirror_requests, peers_refused), connections to the info port closed over its limits (refused_info), the epoch of the onion key and the failed attempts to rotate it (onion_epoch, onion_rotate_failed). With -exit mailbox also the mailbox counters (section "End-to-end layer and mailbox"), on loopback on request only, not on stdout. No flow identifiers or addresses. The counters are not published on the network: polled often, they would show which ticks carried a real cell. At start the fingerprint and the full hash of the signing key (identity=, identity_hash=), on certificate installation a line with the serial number and not_after, on roster installation a line with the number of nodes and ca_id, on every rotation of the onion key a line with the new epoch and no key material, on a failed rotation one line per kind of cause (pages not mapped, pages not locked, key not locked, key refused by the ring, other), a fixed class with no size and no text of the underlying error, with no new line while consecutive failures share the class and a line again for the first failure after a success, and one line per kind of cause, naming the peer by its roster address and carrying nothing the peer sent, when a peer's descriptor cannot be fetched or verified, the classes `descriptor shorter than the least lifetime`, `descriptor past its renewal` and `not a proof of inconsistency` among them; with -consistency also one line `peer <addr>: refused: <rule>` with one of the seven rule texts when a peer is refused by a proof of inconsistency, one line per kind of cause `peer <addr>: mirror: <class>` when a peer's mirror cannot be fetched or parsed, its proof does not verify or a bundle in it does not pass (the classes of one pass one line each, a class that stays is not logged again), one line `a peer serves a proof against this node: <rule>` per process when a peer's mirror carries a proof against the node itself, and at start with -auth=false one line `WARNING: -consistency needs -auth, the check is off` |
 | network | in the lab harness only, inside its process and without a packet capture, in both directions. In the echo topology: the moment every frame crosses the client-entry link and the last link between nodes, the one into the exit. In the conversation topology: the frame moments on the entry links of all 2K clients, over all their circuits; links between nodes are not observed there (EXPERIMENT, block 1). Under a network profile (EXPERIMENT, "Network profiles") also a round-trip probe of the profile's address before and after every run, and the OutSegs and RetransSegs counters of /proc/net/snmp in the netns of the lab process and the MTU of lo from /sys/class/net/lo/mtu, without a packet capture or netlink either |
 | memory | `lab -set keymem`: cooperative exact-byte matching of three client circuit cell keys only in Object payloads of a voluntary Go 1.27.5 export ([#24](https://github.com/jimichi-org/jimichi/issues/24), EXPERIMENT, block 4); only aggregate reports are retained; the registered Go 1.27.3 series is complete ([RESULTS](RESULTS.md#cooperative-key-memory-results)). The target `-target stretch` searches for the exact bytes of the container password, the H0 block, the HMAC states and the output W in the resident private pages of its own process as well, the series is recorded at cae1ad0 ([#158](https://github.com/jimichi-org/jimichi/issues/158)). The target `-target e2e` searches both views of a `-peer` client for the plaintext of a record and the fetch capability F, its series is planned ([#254](https://github.com/jimichi-org/jimichi/issues/254)). External relay-memory acquisition remains unmeasured and deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
 | processor | `lab -set perf` (EXPERIMENT, block 6): processor time of the testbed process and of the child node by getrusage, the /proc/stat columns of the run's CPUs (user, nice, system, idle, iowait, irq, softirq, steal), task time per CPU from /proc/schedstat, the time of the ksoftirqd threads when they are visible, the kernel's time accounting from /proc/config.gz or /boot, /proc/cmdline, /proc/timer_list and clocksource, the thread masks of the child node, whether a hypervisor is present; the aggregated counters of the child node over its stdin and stdout, with no flow identifiers. The child node is hardened as a relay on both memory levels (no dumps and no core dump, dumpable in the row), starts with an environment of PATH and GOTRACEBACK=none and writes nothing to disk, and its stderr stays in the parent's memory and goes out only on a failure: to the console and into failure.error of the summary, up to 64 KiB and up to its first stack (on a fatal error the Go runtime prints stacks with their arguments whatever GOTRACEBACK says, and they are cut). A heartbeat process of the same binary on the reserved CPU, outside the load's CPUs unless no CPU is left outside it (then stall_shared = true), and unpinned off linux, measures only the lateness of its own timer: no keys, nothing written to disk, and its stderr likewise goes out only on a failure, to the console and into failure.error, up to its first stack |

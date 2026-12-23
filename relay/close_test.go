@@ -128,6 +128,9 @@ func TestReplySealFailureClosesTheCircuit(t *testing.T) {
 	}
 }
 
+// how long a write waits in these tests for a neighbour that does not read
+const stall = 20 * time.Millisecond
+
 // a forward cell the relay cannot write on ends the circuit, and the relay
 // counts it with the circuits it closed; a link it closed itself is part of a
 // teardown already under way and is not counted again
@@ -137,7 +140,7 @@ func TestFailedForwardWriteBreaksTheCircuit(t *testing.T) {
 		closer func(next, peer *link.Conn)
 		broken bool
 	}{
-		{"the next node closed the link", func(_, peer *link.Conn) { _ = peer.Close() }, true},
+		{"the next node stopped reading", func(next, _ *link.Conn) { next.SetWriteTimeout(stall) }, true},
 		{"this node closed the link", func(next, _ *link.Conn) { _ = next.Close() }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -216,24 +219,27 @@ func tcpLinkPair(t *testing.T, p jcrypto.CryptoProvider) (dialled, accepted *lin
 
 func countBroken(s *Stats) func() { return func() { s.add(&s.Broken) } }
 
-// a paced link that breaks under the pacer counts as a circuit the node
-// closed; the pacer of a link the node closed itself counts nothing
+// a paced link whose neighbour stops reading counts as a circuit the node
+// closed; the pacer of a link that either side closed counts nothing, though no
+// read here meets the end before its write does
 func TestFailedPacedWriteBreaksTheCircuit(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
+		pair   func(*testing.T, jcrypto.CryptoProvider) (*link.Conn, *link.Conn)
 		closer func(out, peer *link.Conn)
 		broken uint64
 	}{
-		{"the neighbour closed the link", func(_, peer *link.Conn) { _ = peer.Close() }, 1},
-		{"this node closed the link", func(out, _ *link.Conn) { _ = out.Close() }, 0},
+		{"the neighbour stopped reading", linkPair, func(out, _ *link.Conn) { out.SetWriteTimeout(stall) }, 1},
+		{"the neighbour closed the link", tcpLinkPair, func(_, peer *link.Conn) { _ = peer.Close() }, 0},
+		{"this node closed the link", tcpLinkPair, func(out, _ *link.Conn) { _ = out.Close() }, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := c25519.New()
-			out, peer := tcpLinkPair(t, p)
+			out, peer := tc.pair(t, p)
+			tc.closer(out, peer)
 			stats := &Stats{}
 			pc := newPacer(out, 5*time.Millisecond, 4, stats, countBroken(stats))
 			defer pc.close()
-			tc.closer(out, peer)
 			select {
 			case <-pc.done:
 			case <-time.After(3 * time.Second):
@@ -253,8 +259,8 @@ func TestFailedBackwardWriteBreaksTheCircuit(t *testing.T) {
 	r := &Relay{}
 	hop, _ := oneHop(t, p, 7)
 	next, nextPeer := linkPair(t, p)
-	in, inPeer := linkPair(t, p)
-	_ = inPeer.Close()
+	in, _ := linkPair(t, p)
+	in.SetWriteTimeout(stall)
 	c := &circuit{hop: hop, in: in, next: next, inbound: 7, done: make(chan struct{})}
 	go r.backward(c)
 
@@ -280,11 +286,11 @@ func TestFailedReplyWriteBreaksTheCircuit(t *testing.T) {
 	p := c25519.New()
 	r := &Relay{}
 	hop, _ := oneHop(t, p, 7)
-	in, inPeer := linkPair(t, p)
-	_ = inPeer.Close()
+	in, _ := linkPair(t, p)
+	in.SetWriteTimeout(stall)
 	c := &circuit{hop: hop, in: in, inbound: 7}
 	if err := r.reply(c, nil); !errors.Is(err, errBroken) {
-		t.Fatalf("reply on a link the previous node closed: %v, want the circuit counted as broken", err)
+		t.Fatalf("reply to a previous node that does not read: %v, want the circuit counted as broken", err)
 	}
 }
 
@@ -292,22 +298,24 @@ func TestFailedReplyWriteBreaksTheCircuit(t *testing.T) {
 // never refuses one: a queue of 4 used to take cells 0-3 and refuse 4 and 5,
 // and the caller counted that refusal as a second break, so now all 6 go to
 // Dropped at once and close finds nothing left. The circuit counts once when
-// the neighbour closed the link and not at all when this node closed it
+// the neighbour stopped reading and not at all when either side closed the link
 func TestStoppedPacerTakesCellsAsDropped(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
+		pair   func(*testing.T, jcrypto.CryptoProvider) (*link.Conn, *link.Conn)
 		closer func(out, peer *link.Conn)
 		broken uint64
 	}{
-		{"the neighbour closed the link", func(_, peer *link.Conn) { _ = peer.Close() }, 1},
-		{"this node closed the link", func(out, _ *link.Conn) { _ = out.Close() }, 0},
+		{"the neighbour stopped reading", linkPair, func(out, _ *link.Conn) { out.SetWriteTimeout(stall) }, 1},
+		{"the neighbour closed the link", tcpLinkPair, func(_, peer *link.Conn) { _ = peer.Close() }, 0},
+		{"this node closed the link", tcpLinkPair, func(out, _ *link.Conn) { _ = out.Close() }, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := c25519.New()
-			out, peer := tcpLinkPair(t, p)
+			out, peer := tc.pair(t, p)
+			tc.closer(out, peer)
 			stats := &Stats{}
 			pc := newPacer(out, 5*time.Millisecond, 4, stats, countBroken(stats))
-			tc.closer(out, peer)
 			select {
 			case <-pc.done:
 			case <-time.After(3 * time.Second):
@@ -327,8 +335,8 @@ func TestStoppedPacerTakesCellsAsDropped(t *testing.T) {
 	}
 }
 
-// the backward pacer whose client went away counts the circuit; the 5 cells
-// that come back after it are dropped. Before, cells 40 and 41 filled the
+// the backward pacer whose client stopped reading counts the circuit; the 5
+// cells that come back after it are dropped. Before, cells 40 and 41 filled the
 // queue of 2, cell 42 was refused and backward counted a second break, and
 // close dropped the 2 queued: broken 2, dropped 2. Now broken 1, dropped 5
 func TestBackwardIntoAStoppedPacerCountsTheCircuitOnce(t *testing.T) {
@@ -336,14 +344,14 @@ func TestBackwardIntoAStoppedPacerCountsTheCircuitOnce(t *testing.T) {
 	r := &Relay{cfg: Config{Period: 5 * time.Millisecond, QueueCells: 2}}
 	hop, _ := oneHop(t, p, 7)
 	next, nextPeer := tcpLinkPair(t, p)
-	in, inPeer := tcpLinkPair(t, p)
+	in, _ := linkPair(t, p)
+	in.SetWriteTimeout(stall)
 	c := &circuit{hop: hop, in: in, next: next, inbound: 7, done: make(chan struct{})}
 	c.bwd = r.newPacer(c, in)
-	_ = inPeer.Close()
 	select {
 	case <-c.bwd.done:
 	case <-time.After(3 * time.Second):
-		t.Fatal("the pacer kept writing to a client that went away")
+		t.Fatal("the pacer kept writing to a client that does not read")
 	}
 	go r.backward(c)
 
@@ -396,8 +404,8 @@ func TestStoppedSenderAndBadBackwardCellCountOnce(t *testing.T) {
 			r := &Relay{cfg: tc.cfg}
 			hop, _ := oneHop(t, p, 7)
 			next, nextPeer := linkPair(t, p)
-			in, inPeer := linkPair(t, p)
-			_ = inPeer.Close()
+			in, _ := linkPair(t, p)
+			in.SetWriteTimeout(stall)
 			c := &circuit{hop: hop, in: in, next: next, inbound: 7, done: make(chan struct{})}
 			stopped := tc.start(t, r, c)
 			defer c.bwd.close()
@@ -405,7 +413,7 @@ func TestStoppedSenderAndBadBackwardCellCountOnce(t *testing.T) {
 			select {
 			case <-stopped:
 			case <-time.After(3 * time.Second):
-				t.Fatal("the node kept writing to a client that went away")
+				t.Fatal("the node kept writing to a client that does not read")
 			}
 			if b := r.stats.Snapshot().Broken; b != 1 || !c.broken.Load() {
 				t.Fatalf("after the failed write: broken %d, circuit marked %v; want 1 and true", b, c.broken.Load())

@@ -908,10 +908,10 @@ func TestSourceLimitsMustBeValid(t *testing.T) {
 }
 
 func TestIPv6SourceIsItsPrefix(t *testing.T) {
-	a := sourceOf(&net.TCPAddr{IP: net.ParseIP("2001:db8:1:2:aaaa::1"), Port: 1})
-	b := sourceOf(&net.TCPAddr{IP: net.ParseIP("2001:db8:1:2:bbbb::2"), Port: 2})
-	c := sourceOf(&net.TCPAddr{IP: net.ParseIP("2001:db8:1:3::1"), Port: 3})
-	v4 := sourceOf(&net.TCPAddr{IP: net.ParseIP("::ffff:192.0.2.7"), Port: 4})
+	a := SourceOf(&net.TCPAddr{IP: net.ParseIP("2001:db8:1:2:aaaa::1"), Port: 1})
+	b := SourceOf(&net.TCPAddr{IP: net.ParseIP("2001:db8:1:2:bbbb::2"), Port: 2})
+	c := SourceOf(&net.TCPAddr{IP: net.ParseIP("2001:db8:1:3::1"), Port: 3})
+	v4 := SourceOf(&net.TCPAddr{IP: net.ParseIP("::ffff:192.0.2.7"), Port: 4})
 	if a != b || a == c {
 		t.Fatalf("sources %v, %v, %v: one /64 must be one source", a, b, c)
 	}

@@ -76,7 +76,7 @@ func TestMeasureSetup(t *testing.T) {
 		}
 		n := int64(len(run.Circuits))
 		t.Logf("%v over %v, %d hops: %d circuits", c.suite, linkKEM(c.kem), c.hops, n)
-		if n == 0 || run.Failed != 0 || run.FailedExtend+run.Dropped+run.Broken+run.TimedOut+run.Expired+run.Refused != 0 {
+		if n == 0 || run.Failed != 0 || run.FailedExtend+run.FailedLocal+run.Dropped+run.Broken+run.TimedOut+run.Expired+run.Refused != 0 {
 			t.Errorf("%+v: %d circuits, %d failed, relays: %+v", c, n, run.Failed, run)
 		}
 		if run.LinkModes != c.modes || run.Relays != c.hops || len(windows) != 2 || !windows[0] || windows[1] {

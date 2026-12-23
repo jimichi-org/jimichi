@@ -68,6 +68,8 @@ func failureClass(err error, otherwise string) string {
 	return otherwise
 }
 
+var errPastRenewal = errors.New("descriptor past its renewal")
+
 func peerFetcher(web *http.Client, infoPort string) func(addr string) ([]byte, error) {
 	return func(addr string) ([]byte, error) {
 		url, err := fetch.URL(addr, infoPort, "/descriptor")
@@ -107,8 +109,7 @@ var (
 type peerEntry struct {
 	bundle []byte
 	peer   relay.Peer
-	// the statement the bundle makes, with the consistency check on: what a
-	// later statement of the peer has to be newer than to replace the entry
+	// the statement the bundle makes, with the consistency check on
 	stmt *pki.Verified
 	// unix seconds: when a client may take the bundle, the later of the
 	// descriptor's published time and the certificate's not_before, when the
@@ -224,6 +225,15 @@ func (c *peerCache) mirrored(e *peerEntry, now int64) bool {
 	return now >= e.from && now < e.expires-int64(mirrorMargin/time.Second)
 }
 
+// a node signs again at half the lifetime. A bundle it hands out later than this
+// could leave the mirror before the other nodes read it there; one taken in time
+// stays listed for 16/2 min - 2 x 126 s = 228 s at the least lifetime, longer
+// than the 201 s a statement needs to reach every mirror of the testbed. A final
+// one is due when it expires, so it never comes too late
+func (e *peerEntry) pastRenewal(now int64) bool {
+	return now >= e.due+int64(mirrorMargin/time.Second)
+}
+
 // Verify bounds the descriptor by its certificate, so expires alone ends the entry
 func verifiedPeer(p jcrypto.CryptoProvider, pol pki.Policy) func(string, []byte, time.Time) (*peerEntry, error) {
 	return func(addr string, bundle []byte, now time.Time) (*peerEntry, error) {
@@ -281,7 +291,7 @@ func (c *peerCache) refresh() bool {
 		if bundle, err := c.fetch(addr); err != nil {
 			cause = failureClass(err, "no answer")
 		} else {
-			cause = c.take(addr, bundle, now)
+			cause = c.take(addr, bundle, now, true)
 		}
 		c.mu.Lock()
 		if cause != "" {
@@ -312,10 +322,11 @@ func (c *peerCache) refresh() bool {
 
 // a bundle of a roster peer, fetched from it or read in a mirror. With the
 // check on it is first a statement for the peer's record, whose conflict
-// refuses the peer; then, live and newer than the held entry, it becomes the
-// entry. The result is the failure class, empty when the bundle was taken or
-// is simply not newer
-func (c *peerCache) take(addr string, bundle []byte, now time.Time) string {
+// refuses the peer; then, live and ahead of the held entry in the order of
+// displaces, it becomes the entry, unless the peer itself gave it past its
+// renewal. The result is the failure class, empty when the bundle was taken or
+// the held one stays
+func (c *peerCache) take(addr string, bundle []byte, now time.Time, direct bool) string {
 	c.mu.Lock()
 	e := c.entries[addr]
 	same := c.check && e != nil && now.Unix() < e.expires && bytes.Equal(e.bundle, bundle)
@@ -350,6 +361,9 @@ func (c *peerCache) take(addr string, bundle []byte, now time.Time) string {
 		return failureClass(err, "not verified")
 	}
 	fresh.stmt = stmt
+	if direct && c.check && fresh.pastRenewal(now.Unix()) {
+		return errPastRenewal.Error()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, refused := c.refused[addr]; refused {
@@ -357,18 +371,29 @@ func (c *peerCache) take(addr string, bundle []byte, now time.Time) string {
 	}
 	// read again: the refresh may have replaced the entry meanwhile
 	e = c.entries[addr]
-	if c.check && e != nil && e.stmt != nil && !verify.Newer(e.stmt, stmt) {
-		// the peer stays due and is asked again after the retry pause
-		return ""
-	}
-	// a bundle the mirror cannot hold yet does not displace one it holds
-	if e == nil || c.mirrored(fresh, now.Unix()) || !c.mirrored(e, now.Unix()) {
+	// a peer whose bundle is not taken stays due and is asked again after the
+	// retry pause
+	if e == nil || c.displaces(fresh, e, now.Unix()) {
 		c.entries[addr] = fresh
 		if c.check {
 			c.record(addr).Hold(stmt.Epoch)
 		}
 	}
 	return ""
+}
+
+// what the mirror can list goes first, then what is live, and only between
+// equals the later statement, so holding one that is not listed keeps out none
+// that is
+func (c *peerCache) displaces(fresh, held *peerEntry, now int64) bool {
+	listed := c.mirrored(fresh, now)
+	switch {
+	case listed != c.mirrored(held, now):
+		return listed
+	case now >= held.expires, held.stmt == nil:
+		return true
+	}
+	return verify.Newer(held.stmt, fresh.stmt)
 }
 
 // callers hold mu
@@ -408,7 +433,8 @@ func (c *peerCache) isRefused(addr string) bool {
 
 // one pass of the consistency check: the mirrors of up to crossPeers peers,
 // drawn among those not refused, every item of a roster peer fed to that
-// peer's record, a newer live statement adopted, a proof verified and acted on
+// peer's record, a live statement ahead of the entry adopted, a proof verified
+// and acted on
 func (c *peerCache) cross() {
 	c.mu.Lock()
 	candidates := make([]string, 0, len(c.addrs))
@@ -441,7 +467,7 @@ func (c *peerCache) cross() {
 		now := c.now()
 		causes := map[string]bool{}
 		for _, it := range entries {
-			if got := c.takeItem(it, now); got != "" {
+			if got := c.takeItem(q, it, now); got != "" {
 				causes[got] = true
 			}
 		}
@@ -469,9 +495,9 @@ func (c *peerCache) mirrorOutcome(q string, causes map[string]bool) {
 	c.failedMirror[q] = causes
 }
 
-// an item of a mirror about a roster peer other than this node; the result is
-// the failure class, empty when the item was taken or skipped
-func (c *peerCache) takeItem(it pki.MirrorEntry, now time.Time) string {
+// an item of the mirror of q about a roster peer other than this node; the
+// result is the failure class, empty when the item was taken or skipped
+func (c *peerCache) takeItem(q string, it pki.MirrorEntry, now time.Time) string {
 	if it.Addr == c.self {
 		c.accusation(it)
 		return ""
@@ -479,15 +505,17 @@ func (c *peerCache) takeItem(it pki.MirrorEntry, now time.Time) string {
 	if !c.listed[it.Addr] || c.isRefused(it.Addr) {
 		return ""
 	}
+	// what q says about itself is as direct as its /descriptor
+	direct := it.Addr == q
 	if it.Proof == nil {
-		return c.take(it.Addr, it.Bundle, now)
+		return c.take(it.Addr, it.Bundle, now, direct)
 	}
 	conflict, a, b, err := pki.VerifyProof(c.p, c.trust, it.Addr, *it.Proof)
 	if err != nil {
 		if errors.Is(err, pki.ErrNoConflict) {
 			// two statements the peer made all the same
 			for _, b := range [][]byte{it.Proof.A, it.Proof.B} {
-				c.take(it.Addr, b, now)
+				c.take(it.Addr, b, now, direct)
 			}
 		}
 		return pki.ErrNoConflict.Error()

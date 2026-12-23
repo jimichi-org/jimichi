@@ -287,8 +287,8 @@ func TestKEMClaimSeedsFollowTheKeymemClaims(t *testing.T) {
 // in turn: x(100) = 10 and x(101) = 30, so p50 = 20
 func TestSetupTimesKnownAnswer(t *testing.T) {
 	sec := time.Second
-	few := setupTimes(&lab.SetupRun{Circuits: []lab.SetupTime{{At: 0}, {At: 2 * sec}, {At: 4 * sec}, {At: 10 * sec}}, Failed: 1, FailedExtend: 2, LinkModes: "nk,kk"}, 10*time.Millisecond, 2*sec, 10*sec)
-	if few.SetupCircuits != 2 || few.SetupReadyP50 != nil || few.SetupFailed != 1 || few.SetupFailedExtend != 2 || few.SetupLinkModes != "nk,kk" || few.SetupGap != "10ms" {
+	few := setupTimes(&lab.SetupRun{Circuits: []lab.SetupTime{{At: 0}, {At: 2 * sec}, {At: 4 * sec}, {At: 10 * sec}}, Failed: 1, FailedExtend: 2, FailedLocal: 3, LinkModes: "nk,kk"}, 10*time.Millisecond, 2*sec, 10*sec)
+	if few.SetupCircuits != 2 || few.SetupReadyP50 != nil || few.SetupFailed != 1 || few.SetupFailedExtend != 2 || few.SetupFailedLocal != 3 || few.SetupLinkModes != "nk,kk" || few.SetupGap != "10ms" {
 		t.Errorf("%s", encode(t, few))
 	}
 	run := &lab.SetupRun{}
