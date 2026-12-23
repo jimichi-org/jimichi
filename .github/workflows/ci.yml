@@ -292,6 +292,17 @@ jobs:
             exit 1
           fi
           test "$(grep -c -- '--- PASS: TestKeymemStretchLive' "$log")" -eq 25
+      - name: optimized key memory of end-to-end plaintext
+        env:
+          GOEXPERIMENT: runtimesecret
+        run: |
+          log="$RUNNER_TEMP/keymem-e2e.log"
+          go test -count=1 -timeout 15m -v -run '^(TestKeymemE2ELive|TestKeymemE2EFindsWhatIsLeft)$' ./lab/keymem > "$log" || { cat "$log"; exit 1; }
+          cat "$log"
+          if grep -Fq -- '--- SKIP: TestKeymemE2E' "$log"; then
+            exit 1
+          fi
+          test "$(grep -c -- '--- PASS: TestKeymemE2E' "$log")" -eq 66
       # the threat model cites these as the check of key memory: the log must show
       # both as passed, and a rename that leaves the pattern matching nothing fails
       - name: key memory flags

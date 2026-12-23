@@ -546,7 +546,8 @@ lab and cmd/lab leave the KEM to the default of the suite.
   (`lda_auc kem=mlkem1024`); with none the print is as before.
 - The `lab/nodeview` report has no such field: its plan is frozen, and the setting follows from the
   revision and from the check of the handshake size (528) before a run. The reports of the deny and vault
-  sets and of the stretch target of keymem have none either: they measure no link. In the bench report
+  sets and of the stretch target of keymem have none either: they measure no link. The cell and e2e
+  targets of keymem name it, always none. In the bench report
   only the benchmarks of link measure one, and the KEM is named in the leaf.
 
 | Published numbers | Comparable |
@@ -1530,7 +1531,7 @@ an instrumented production workload; it does not validate the full A5 model.
 
 The stretch target ([#158](https://github.com/jimichi-org/jimichi/issues/158)): the series is recorded at
 revision cae1ad0, 720 of 720 trials evaluated, the results are in "Results of the stretch target"
-below.
+below. The e2e target ([#254](https://github.com/jimichi-org/jimichi/issues/254)) is implemented, its series is planned.
 
 | Component | Method |
 |---|---|
@@ -1579,7 +1580,8 @@ Each invocation fixes both policies and all three endpoints; `-repeats` accepts 
 Only `-set`, `-suite`, `-repeats`, `-seed`, `-rev`, `-out`, `-target` and help apply; other experiment flags
 and positional arguments are rejected. No arbitrary target, snapshot or search-pattern input exists.
 The Go entry point is `keymem.Run(context.Context, keymem.Config)`, with Suite, Repeats, Seed,
-Revision and Target fields, and `keymem.RunStretch` for the stretch target ([lab/keymem](../../lab/keymem)).
+Revision and Target fields, `keymem.RunStretch` for the stretch target and `keymem.RunE2E` for the e2e
+target ([lab/keymem](../../lab/keymem)).
 
 A unique directory below `-out` holds only `manifest.json`, `trials.jsonl` and `summary.json`
 (schema `keymem-cooperative-v1`). Rows retain every planned attempt; the summary is recomputable
@@ -1596,9 +1598,17 @@ erasure, erasure time or resistance to root follows. Exporter-induced/compiler c
 distinguished from library copies; transformed state and runtime-export omissions are not detected
 ([LIMITATIONS](LIMITATIONS.md), [CRYPTO](CRYPTO.md), "Known gaps").
 
-Under every policy, `none` included, these copies of F are zeroed: the QueueID transcript in
-crypto.NewContext, the copies its hash makes, and a payload the exit does not deliver. No feature
-of block 4 searches for them, and the baseline `none` otherwise stays the unprotected behaviour.
+Under every policy, `none` included, the code zeroes:
+
+| Copy | What it holds | Where |
+|---|---|---|
+| the QueueID transcript in crypto.NewContext and the copies its hash makes | F | client, exit, container |
+| the payload of a request, which conversation.send builds on every tick | F | client |
+| the body in the outbox after PutStored or when the conversation ends | plaintext | client |
+| a payload the exit does not deliver | F | exit, the client has none |
+
+No series of block 4 measures that wiping. The baseline `none` is the behaviour without the secmem
+measures, not without any zeroing.
 
 #### The stretch target: the password stretch and the container open
 
@@ -1774,6 +1784,110 @@ What the series does not show:
 - a 24-byte password, a harness process with one open, one build and one host: the numbers do not
   carry over to a long-lived client, passwords over 27 bytes (`blake2b_h0`) or other Go versions.
 
+#### The e2e target: end-to-end plaintext and the fetch capability
+
+Status: implemented, the series is planned ([#254](https://github.com/jimichi-org/jimichi/issues/254)).
+
+`lab -set keymem -target e2e` looks at what a `-peer` client leaves of the plaintext of a record and
+of the fetch capability F after one message each way, under the four policies of the stretch target
+and in the same two views R1 and R2. The schema is `keymem-e2e-v1`. The build, the parsing, the
+controls and the refusal without GOEXPERIMENT=runtimesecret are those of the stretch target.
+
+| Component | Method |
+|---|---|
+| Workload of the child | the path of `cmd/client -peer`: F is drawn straight into secmem, QueueIDSecret, NewIdentity, VerifyChain over CA-certified bundles, client.Dial through three real relays to a real mailbox.Store at the exit, conversation.Start with the client's defaults (request period 200 ms, a put in every request, no drain slots), Pair, Send, Messages. The link handshake is classical, `link_kem` = `none`: on c25519 this is not the client's default (mlkem1024 there); no key of the link is searched |
+| The contact | a second conversation in the controller (Protected) over a circuit of its own through the same relays |
+| Order | the child sends a body; the contact checks it and only then answers with a body of its own; the child hands the received body to the controller for the check and clears it, as the client does |
+| Bodies | 368 bytes, the longest a record carries: 32 random bytes in the middle, offset 168, zeroes around them |
+| Policies | `none`; Z = `offheap,lock,dontdump,zero`; S = `offheap,lock,dontdump,secret`; `all` |
+| Endpoints | `exchanged`: both bodies delivered, the conversation goes on; `closed-now`: the conversation and the identity closed, F released; `closed-1s`: no earlier than one monotonic second after that; `closed-gc`: closed, then one forced collection with its sweep (`runtime.GC`), the only one of the path |
+| Unit | a new process, new keys, relays and mailbox per trial; R2 first, then R1 |
+| Records | those of the stretch target, and the role of the child in the handshake, the requests it has sent by three moments (the endpoint, before R2, before R1), whether the child was closed by the same moments (`closed`), the collections by the return of its Send and by the clearing of the received body (`body_gc`) and `link_kem`; in the manifest loadavg before and after the series |
+
+Replies of a circuit come strictly in order, and the contact answers only after it has read the
+child's record. So at `exchanged` the child has already processed the mailbox's answer to its own put.
+A circuit that ends on either side excludes the trial (`workload_failed`): a rebuild changes the
+workload. Closed means: the conversation has ended, Send answers ErrClosed, the identity key answers
+ErrClosed, F is released. A trial whose child is closed before the end of the snapshots at `exchanged`,
+or at `closed-*` is not closed by them or sends a request after closing, is excluded
+(`lifecycle_failed`).
+
+| Feature | Pattern | Meaning |
+|---|---|---|
+| `fetch` | F, 16 bytes | a copy of the fetch capability outside a protected buffer |
+| `body_in` | the 32 bytes of the contact's body | plaintext left by opening a record and delivering it |
+| `body_out` | the 32 bytes of the child's body | plaintext left by sealing a record; the copy in the outbox shows only before PutStored, and at every endpoint it is already zeroed |
+| `live_marker`, `dead_marker`, `swept_marker`, `negative` | as in the stretch target; `dead_marker` is dropped at `exchanged`, `swept_marker` before F is drawn | controls and a diagnostic |
+
+Bounds of the features:
+- the child passes its body to Send from a buffer of the harness outside both views, cleared under
+  every policy, so a `body_out` match is a copy made by the system. The body Messages returns is
+  cleared under every policy too, as `cmd/client` does: a `body_in` match is another copy;
+- under `none` the secmem buffer of F lies on the heap: `fetch` at `exchanged` is always found, and
+  Release does not wipe it. It says nothing about the libraries there;
+- the QueueID transcript with the copies of its hash, the payload of a request and the body in the
+  outbox are zeroed under every policy (above): once zeroed these copies do not show under `none`
+  either, and their wiping shows in no
+  difference between policies;
+- `body_gc` is compared with the collection count before a snapshot. Equal to the first number: no
+  collection ran since the copies of the bodies appeared. Above the second by two or more: a whole one ran
+  after both copies were dropped, and so it did at `closed-gc`, where the forced one starts after the
+  close. Otherwise unknown: the last one may have started earlier. F has no
+  such moment, since a request makes a copy on every tick. With no collection S had no chance to erase
+  the heap, and the row says nothing about erasing it;
+- the workload is short, and normally the process ends before a collection frees the copies of the
+  bodies. So at the first three endpoints there may be no row after a collection at all: they show the
+  copies nobody has freed yet, and all - Z there is no estimate of what secret erases on the heap. That
+  is tested at `closed-gc`;
+- R1 does not dump freed objects: at `closed-gc` a zero in R1 says nothing of erasing, only R2 tells
+  freed memory that is erased from freed memory that is not. With a collection before the snapshots
+  `dead_marker` is no control but a diagnostic, whether a freed object outside Secret still shows in R2;
+- the harness holds the closed conversation until both snapshots end: a collection frees only what the
+  conversation itself has let go of;
+- the conversation is alive during the snapshots at `exchanged`, and a request holds F for a moment on
+  every tick: a match there may be such a copy. The recorded request counts show how many ticks fell in;
+- a match covers the whole pattern: copies cut into cipher blocks or registers are not found;
+- keys are not searched: neither record and chain keys nor the identity key. The target does not depend
+  on how they are derived or on the records of the handshake.
+
+Metric: the share of evaluated trials with a match, as in the stretch target, by suite, policy,
+endpoint, view and feature, with the Wilson interval at level 0.95 (`wilson_low` and `wilson_high` in
+summary.json, null without evaluated trials); descriptive, no p-values.
+
+Hypotheses, stated from the code before the series:
+- H1: none: at the first three endpoints all three features above zero in both views; `fetch` with the
+  caveat above. At `closed-gc` they are possible in R2: a collection does not erase what it frees.
+- H2: Z: the bodies and `fetch` zero at every endpoint on both suites: the QueueID hash leaves no copy
+  of its input under any policy (CRYPTO, "Libraries"), and zero clears the frame of wire.Circuit.Seal.
+  A `fetch` match would be the copy of a tick at `exchanged` or one the runtime left, in a moved
+  stack or in saved registers (CRYPTO, "Known gaps").
+- H3: S: `fetch` above zero in both views at the first three endpoints and possible in R2 at
+  `closed-gc`, since the frame of wire.Circuit.Seal is outside Secret and only zero clears it. The bodies
+  are possible at the first three endpoints and zero at `closed-gc` in both views: secret erases them
+  when a collection frees them. The comparison is none in R2 at the same endpoint: if the bodies are not
+  found there either, erasing is not shown.
+- H4: all: the bodies and `fetch` zero at every endpoint on both suites, zero wipes them and they need
+  no collection; at `exchanged` the copy of a tick is possible, as under Z.
+- Contributions are conditional, as in the stretch target: all - S is that of zero, all - Z that of
+  secret, its part on the heap only at `closed-gc`. By H2 and H4 all - Z is zero in every feature.
+- A half of H3 about a collection for which no row has one is reported as untested, not as
+  confirmed.
+
+Size: 2 suites x 4 policies x 4 endpoints x 30 repeats = 960 processes, on a quiet host with kind
+stopped, without rebuilding the binary meanwhile. loadavg in the manifest is the load of the Linux the
+series runs in, not of the Windows host; it is no threshold, and the shares are not a timing
+measurement:
+
+```
+GOEXPERIMENT=runtimesecret go build -o lab ./cmd/lab
+lab -set keymem -target e2e -suite c25519 -repeats 30 -seed 1 -rev <sha> -out artifacts
+lab -set keymem -target e2e -suite gost   -repeats 30 -seed 1 -rev <sha> -out artifacts
+```
+
+The directory `keymem-e2e-*` below `-out` holds `manifest.json`, `trials.jsonl` and `summary.json`.
+A build whose end-to-end handshake or drain differs is another workload: its rows are not pooled with
+these.
+
 The broader scenarios below remain unimplemented and unmeasured, deferred beyond v0.4.0
 ([#192](https://github.com/jimichi-org/jimichi/issues/192)). Existing node/client `-keymem` and
 `-harden` switches do not supply these measurements.
@@ -1784,7 +1898,7 @@ The broader scenarios below remain unimplemented and unmeasured, deferred beyond
 | External acquisition after the session | post-session persistence and the observed time window in the selected acquisition view |
 | Search on disk, in swap and in the image | whether selected key material is found |
 | Node key theft at a given age of recorded setup cells | fraction of recorded setups whose layer opens, against time from recording to theft, with and without onion key rotation |
-| Memory of a `-peer` client during a conversation | identity key, ratchet chains and fetch capability F |
+| Memory of a `-peer` client during a conversation | identity key and ratchet chains; the e2e target above covers F and the plaintext of a record |
 | Memory of a `-peer` client after keys move on | record key after opening and previous chain key after a ratchet step |
 | Client container after closing | remaining volume-key representations; the stretch target above partly covers the password, the stretch state and W |
 

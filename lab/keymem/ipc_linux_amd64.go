@@ -51,11 +51,15 @@ func (c childConfig) validate() error {
 	if c.Version != 1 || !noncePattern.MatchString(c.Nonce) || (c.Suite != "c25519" && c.Suite != "gost") || (c.Policy != "none" && c.Policy != "all") || (c.Checkpoint != "active" && c.Checkpoint != "closed-now" && c.Checkpoint != "closed-1s") || len(c.Anchor) > 256 || len(c.Relays) != 3 {
 		return errProtocolInvalid
 	}
-	a, e := pki.ParseAnchor(c.Anchor)
-	if e != nil || a.Suite.String() != c.Suite {
+	return validateRelays(c.Suite, c.Anchor, c.Relays)
+}
+
+func validateRelays(suite, anchor string, relays []relayPublic) error {
+	a, e := pki.ParseAnchor(anchor)
+	if e != nil || a.Suite.String() != suite {
 		return errProtocolInvalid
 	}
-	for _, r := range c.Relays {
+	for _, r := range relays {
 		host, port, e := net.SplitHostPort(r.Address)
 		if e != nil || host != "127.0.0.1" {
 			return errProtocolInvalid

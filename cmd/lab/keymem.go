@@ -32,7 +32,7 @@ func keymemCommand(f keymemFlags, stdout, stderr io.Writer) int {
 		}
 	}
 	s, e := suite.Parse(f.suite)
-	if e != nil || f.repeats < 1 || f.repeats > 100 || !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(f.revision) || f.positional != 0 || (f.target != "" && f.target != "cell" && f.target != "stretch") {
+	if e != nil || f.repeats < 1 || f.repeats > 100 || !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(f.revision) || f.positional != 0 || (f.target != "" && f.target != "cell" && f.target != "stretch" && f.target != "e2e") {
 		fmt.Fprintln(stderr, "keymem: invalid_config")
 		return 2
 	}
@@ -41,11 +41,18 @@ func keymemCommand(f keymemFlags, stdout, stderr io.Writer) int {
 	cfg := keymem.Config{Suite: s, Repeats: f.repeats, Seed: f.seed, Revision: f.revision, Target: f.target}
 	var dir string
 	var runErr error
-	if f.target == "stretch" {
+	switch f.target {
+	case "stretch":
 		var report keymem.StretchReport
 		report, runErr = keymem.RunStretch(ctx, cfg)
 		dir, e = report.Write(f.out)
-	} else {
+	case "e2e":
+		var report keymem.E2EReport
+		before := loadavg()
+		report, runErr = keymem.RunE2E(ctx, cfg)
+		report.Manifest.LoadBefore, report.Manifest.LoadAfter = before, loadavg()
+		dir, e = report.Write(f.out)
+	default:
 		var report keymem.Report
 		report, runErr = keymem.Run(ctx, cfg)
 		dir, e = report.Write(f.out)

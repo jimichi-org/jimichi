@@ -12,6 +12,7 @@ import (
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
+	"github.com/jimichi-org/jimichi/lab/metrics"
 )
 
 const (
@@ -22,6 +23,8 @@ const (
 	// what one attempt exports of the resident private pages at most
 	residentLimit = 256 << 20
 	frameTrailer  = 16
+	// closed, then one forced collection, the sweep included
+	pointClosedGC = "closed-gc"
 )
 
 var (
@@ -39,14 +42,16 @@ func stretchFeatures(s jcrypto.Suite) []string {
 	return append([]string{"password", "blake2b_h0"}, tail...)
 }
 
-func planStretch(c Config) []plannedCell {
+func planStretch(c Config) []plannedCell { return planViews(c, stretchPoints) }
+
+func planViews(c Config, points []string) []plannedCell {
 	rng := rand.New(rand.NewSource(c.Seed))
-	n := len(stretchPolicies) * len(stretchPoints)
+	n := len(stretchPolicies) * len(points)
 	out := make([]plannedCell, 0, c.Repeats*n)
 	for repeat := 0; repeat < c.Repeats; repeat++ {
 		block := make([]plannedCell, 0, n)
 		for _, policy := range stretchPolicies {
-			for _, point := range stretchPoints {
+			for _, point := range points {
 				block = append(block, plannedCell{Repeat: repeat, Policy: policy, Checkpoint: point})
 			}
 		}
@@ -400,6 +405,8 @@ func featureMatches(counts map[string]uint64) map[string]bool {
 type FeatureSummary struct {
 	TrialsWithMatch uint64   `json:"trials_with_match"`
 	Proportion      *float64 `json:"proportion"`
+	Low             *float64 `json:"wilson_low"`
+	High            *float64 `json:"wilson_high"`
 }
 
 type StretchSummary struct {
@@ -411,7 +418,8 @@ type StretchSummary struct {
 }
 
 // per suite, policy, point and representation: the share of evaluated trials
-// with a match of each feature, null where none was evaluated
+// with a match of each feature and its Wilson interval at level 0.95, null
+// where none was evaluated
 func aggregateStretch(rows []StretchTrial, features []string) map[string]StretchSummary {
 	out := map[string]StretchSummary{}
 	for _, t := range rows {
@@ -456,7 +464,8 @@ func aggregateStretch(rows []StretchTrial, features []string) map[string]Stretch
 	for key, s := range out {
 		for f, fs := range s.Features {
 			if s.Evaluated > 0 {
-				fs.Proportion = pointer(float64(fs.TrialsWithMatch) / float64(s.Evaluated))
+				ci := metrics.WilsonInterval(int(fs.TrialsWithMatch), int(s.Evaluated), 0.95)
+				fs.Proportion, fs.Low, fs.High = &ci.Point, &ci.Low, &ci.High
 			}
 			s.Features[f] = fs
 		}
@@ -539,10 +548,14 @@ func (r *StretchReport) finish() error {
 }
 
 func (r StretchReport) Write(out string) (string, error) {
+	return writeViews(out, "keymem-stretch-", r.Manifest, r.Trials, r.Summary)
+}
+
+func writeViews[T any](out, prefix string, manifest any, trials []T, summary any) (string, error) {
 	if err := os.MkdirAll(out, 0700); err != nil {
 		return "", errControllerFailed
 	}
-	dir, err := os.MkdirTemp(out, "keymem-stretch-")
+	dir, err := os.MkdirTemp(out, prefix)
 	if err != nil {
 		return "", errControllerFailed
 	}
@@ -560,11 +573,11 @@ func (r StretchReport) Write(out string) (string, error) {
 		}
 		return nil
 	}
-	if err = write("manifest.json", func(e *json.Encoder) error { return e.Encode(r.Manifest) }); err != nil {
+	if err = write("manifest.json", func(e *json.Encoder) error { return e.Encode(manifest) }); err != nil {
 		return dir, err
 	}
 	if err = write("trials.jsonl", func(e *json.Encoder) error {
-		for _, t := range r.Trials {
+		for _, t := range trials {
 			if err := e.Encode(t); err != nil {
 				return err
 			}
@@ -573,7 +586,7 @@ func (r StretchReport) Write(out string) (string, error) {
 	}); err != nil {
 		return dir, err
 	}
-	if err = write("summary.json", func(e *json.Encoder) error { return e.Encode(r.Summary) }); err != nil {
+	if err = write("summary.json", func(e *json.Encoder) error { return e.Encode(summary) }); err != nil {
 		return dir, err
 	}
 	return dir, nil
