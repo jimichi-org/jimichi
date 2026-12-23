@@ -277,3 +277,42 @@ func BenchmarkDerivePair(b *testing.B) {
 		reportCPU(b, start, ok)
 	})
 }
+
+// the three ML-KEM operations apart: in a hybrid handshake the initiator pays
+// generate and decapsulate, the responder encapsulate; only a suite with a KEM
+// has rows
+func BenchmarkKEM(b *testing.B) {
+	each(b, func(b *testing.B, p jcrypto.CryptoProvider) {
+		if !p.KEMInfo().Valid() {
+			b.Skip("the suite has no KEM")
+		}
+		priv, pub, err := p.GenerateKEM()
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer priv.Release()
+		secret, ct, err := p.Encapsulate(pub)
+		if err != nil {
+			b.Fatal(err)
+		}
+		secret.Release()
+		for _, op := range []struct {
+			name string
+			run  func() (*secmem.Buffer, error)
+		}{
+			{"generate", func() (*secmem.Buffer, error) { k, _, err := p.GenerateKEM(); return k, err }},
+			{"encapsulate", func() (*secmem.Buffer, error) { s, _, err := p.Encapsulate(pub); return s, err }},
+			{"decapsulate", func() (*secmem.Buffer, error) { return p.Decapsulate(priv, ct) }},
+		} {
+			b.Run(op.name, func(b *testing.B) {
+				for b.Loop() {
+					out, err := op.run()
+					if err != nil {
+						b.Fatal(err)
+					}
+					out.Release()
+				}
+			})
+		}
+	})
+}

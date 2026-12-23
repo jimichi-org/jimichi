@@ -1139,14 +1139,16 @@ func TestProcessExitsWithTheCodeOfTheCircuitEnd(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name string
+		kem  link.KEM
 		// what the entry does once the first message has reached it
 		answer func(conn *link.Conn, inbound uint64) error
 		code   int
 		line   string
 	}{
-		{"a reply nobody sealed", reply(0), 3, "circuit closed: client: reply refused: did not open"},
-		{"a reply under another identifier", reply(1), 3, "circuit closed: client: reply refused: bad header"},
-		{"the entry closes the link", func(conn *link.Conn, _ uint64) error { return conn.Close() }, 1, "circuit closed"},
+		{"a reply nobody sealed", link.KEMMLKEM1024, reply(0), 3, "circuit closed: client: reply refused: did not open"},
+		{"a reply under another identifier", link.KEMMLKEM1024, reply(1), 3, "circuit closed: client: reply refused: bad header"},
+		{"the entry closes the link", link.KEMMLKEM1024, func(conn *link.Conn, _ uint64) error { return conn.Close() }, 1, "circuit closed"},
+		{"the entry closes a classical link", link.KEMNone, func(conn *link.Conn, _ uint64) error { return conn.Close() }, 1, "circuit closed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := provider(t, jcrypto.SuiteC25519)
@@ -1188,7 +1190,7 @@ func TestProcessExitsWithTheCodeOfTheCircuitEnd(t *testing.T) {
 						return err
 					}
 					defer raw.Close()
-					conn, err := link.AcceptWithConfig(raw, p, link.AcceptConfig{Local: link.Local{StaticPriv: linkPriv, StaticPub: linkPub, Identity: nil}, AllowAnonymous: true})
+					conn, err := link.AcceptWithConfig(raw, p, link.AcceptConfig{Local: link.Local{StaticPriv: linkPriv, StaticPub: linkPub, Identity: nil}, AllowAnonymous: true, KEM: c.kem})
 					if err != nil {
 						return err
 					}
@@ -1220,9 +1222,13 @@ func TestProcessExitsWithTheCodeOfTheCircuitEnd(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, self,
-				"-nodes", strings.Join(addrs, ","), "-fixed-chain", "-info-port", infoPort,
-				"-suite", jcrypto.SuiteC25519.String(), "-auth=false", "-harden=false", "-keymem", "none", "-count", "1")
+			args := []string{"-nodes", strings.Join(addrs, ","), "-fixed-chain", "-info-port", infoPort,
+				"-suite", jcrypto.SuiteC25519.String(), "-auth=false", "-harden=false", "-keymem", "none", "-count", "1"}
+			// the hybrid cases leave the flag to its default
+			if c.kem == link.KEMNone {
+				args = append(args, "-link-kem", c.kem.String())
+			}
+			cmd := exec.CommandContext(ctx, self, args...)
 			cmd.Env = append(os.Environ(), asClient+"=1")
 			out, err := cmd.CombinedOutput()
 			_ = ln.Close()
@@ -1238,6 +1244,10 @@ func TestProcessExitsWithTheCodeOfTheCircuitEnd(t *testing.T) {
 			last := strings.SplitN(strings.TrimSpace(lines[len(lines)-1]), " ", 3)
 			if code := cmd.ProcessState.ExitCode(); code != c.code || len(last) != 3 || last[2] != c.line {
 				t.Fatalf("exit code %d, want %d and the last line %q:\n%s", code, c.code, c.line, out)
+			}
+			if !strings.Contains(string(out), ", link_kem="+c.kem.String()+"\n") ||
+				strings.Contains(string(out), "WARNING: -link-kem none") != (c.kem == link.KEMNone) {
+				t.Fatalf("the client does not name its link KEM %s:\n%s", c.kem, out)
 			}
 		})
 	}

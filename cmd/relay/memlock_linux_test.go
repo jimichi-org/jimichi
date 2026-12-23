@@ -231,7 +231,7 @@ func TestNodeUnderTheMemlockMinimumNamesTheLimit(t *testing.T) {
 			listen: taken.Addr().String(), info: "127.0.0.1:0", stats: "127.0.0.1:0",
 			descriptorTTL: time.Hour, onionRotate: time.Hour, lock: true,
 		}
-		err = serveNode(noKeys{p, t}, cfg, log.New(&out, "", 0), make(chan os.Signal))
+		err = serveNode(noKeys{CryptoProvider: p, t: t}, cfg, log.New(&out, "", 0), make(chan os.Signal))
 		if err == nil || !strings.Contains(err.Error(), "RLIMIT_MEMLOCK is") || errors.Is(err, secmem.ErrNotLocked) {
 			t.Fatalf("%s: serveNode under the minimum: %v\n%s", s, err, out.String())
 		}
@@ -264,17 +264,6 @@ func TestRotationClassOfMemoryFailures(t *testing.T) {
 			t.Fatalf("a failed mlock of %d bytes is logged as %q, want %q", size, got, secmem.ErrNotLocked)
 		}
 	}
-}
-
-// a provider that fails the test once a key is asked for
-type noKeys struct {
-	jcrypto.CryptoProvider
-	t *testing.T
-}
-
-func (p noKeys) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
-	p.t.Error("a key was made before the memlock minimum was checked")
-	return nil, nil, errors.New("no key")
 }
 
 const asBoundNode = "JIMICHI_TEST_AS_BOUND_NODE"

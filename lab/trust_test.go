@@ -254,6 +254,7 @@ func relayConfig(p jcrypto.CryptoProvider, linkPriv *secmem.Buffer, linkPub, ide
 		MaxLinksPerSource:      -1,
 		SourceLinkRate:         -1,
 		SourceSetupRate:        -1,
+		LinkKEM:                LinkKEM,
 	}
 }
 
@@ -326,7 +327,7 @@ func abortiveDial(ctx context.Context, network, addr string) (net.Conn, error) {
 }
 
 func echoOnce(p jcrypto.CryptoProvider, chain []client.Node, dial dialFunc) error {
-	c, err := client.Dial(client.Config{Provider: p, Chain: chain, Dial: dial})
+	c, err := client.Dial(client.Config{Provider: p, Chain: chain, Dial: dial, LinkKEM: LinkKEM})
 	if err != nil {
 		return err
 	}
@@ -354,7 +355,7 @@ func echoOnce(p jcrypto.CryptoProvider, chain []client.Node, dial dialFunc) erro
 
 // Refused() nil: the far side ended the link, the client refused nothing
 func endsUnanswered(p jcrypto.CryptoProvider, chain []client.Node) error {
-	c, err := client.Dial(client.Config{Provider: p, Chain: chain})
+	c, err := client.Dial(client.Config{Provider: p, Chain: chain, LinkKEM: LinkKEM})
 	if err != nil {
 		return err
 	}

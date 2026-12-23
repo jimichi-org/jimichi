@@ -10,6 +10,7 @@ import (
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
+	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/link"
 )
 
@@ -31,6 +32,21 @@ func (p *trackingProvider) keep(b *secmem.Buffer) *secmem.Buffer {
 func (p *trackingProvider) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
 	priv, pub, err := p.CryptoProvider.GenerateEphemeral()
 	return p.keep(priv), pub, err
+}
+
+func (p *trackingProvider) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	priv, pub, err := p.CryptoProvider.GenerateKEM()
+	return p.keep(priv), pub, err
+}
+
+func (p *trackingProvider) Encapsulate(peerPub []byte) (*secmem.Buffer, []byte, error) {
+	b, ct, err := p.CryptoProvider.Encapsulate(peerPub)
+	return p.keep(b), ct, err
+}
+
+func (p *trackingProvider) Decapsulate(priv *secmem.Buffer, ciphertext []byte) (*secmem.Buffer, error) {
+	b, err := p.CryptoProvider.Decapsulate(priv, ciphertext)
+	return p.keep(b), err
 }
 
 func (p *trackingProvider) NoiseDH(priv *secmem.Buffer, pub []byte) (*secmem.Buffer, error) {
@@ -72,8 +88,8 @@ func (p *trackingProvider) counts() (made, live int) {
 // page per link; the frame keys live on inside the AEADs only
 func TestHandshakeReleasesEverySecret(t *testing.T) {
 	eachMode(t, func(t *testing.T, p jcrypto.CryptoProvider, auth bool) {
-		// the size probes of the suite run before anything is counted
-		hello, _ := link.InitiatorHandshakeSize(p)
+		f := formatOn(p)
+		hello := f.size
 		priv, pub := keyPair(t, p)
 		var static []byte
 		// an ephemeral key, the agreements and two frame keys; the authenticated
@@ -82,6 +98,10 @@ func TestHandshakeReleasesEverySecret(t *testing.T) {
 		if auth {
 			static = pub
 			whole, cut = 6, 1
+		}
+		// the seed or not, the KEM secret and its two outputs
+		if f.ek > 0 {
+			whole += 3
 		}
 		expect := func(t *testing.T, name string, tp *trackingProvider, want int) {
 			t.Helper()
@@ -122,7 +142,7 @@ func TestHandshakeReleasesEverySecret(t *testing.T) {
 			a, b := net.Pipe()
 			go func() {
 				_, _ = io.ReadFull(b, make([]byte, hello))
-				_, _ = b.Write(make([]byte, 528))
+				_, _ = b.Write(make([]byte, hello))
 			}()
 			_ = a.SetDeadline(time.Now().Add(5 * time.Second))
 			if _, err := link.Dial(a, dialer, static, nil); !errors.Is(err, link.ErrHandshake) {
@@ -137,7 +157,11 @@ func TestHandshakeReleasesEverySecret(t *testing.T) {
 		// derived handshake keys are released when the response does not open
 		t.Run("the responder handshake does not open", func(t *testing.T) {
 			dialer := &trackingProvider{CryptoProvider: p}
-			frame, _ := link.FrameSize(p)
+			// the KEM ciphertext does not open, so its secret is never made
+			opened := whole
+			if f.ek > 0 {
+				opened -= 3
+			}
 			ephPriv, ephPub, err := p.GenerateEphemeral()
 			if err != nil {
 				t.Fatal(err)
@@ -146,13 +170,13 @@ func TestHandshakeReleasesEverySecret(t *testing.T) {
 			a, b := net.Pipe()
 			go func() {
 				_, _ = io.ReadFull(b, make([]byte, hello))
-				_, _ = b.Write(append(ephPub, make([]byte, frame-len(ephPub))...))
+				_, _ = b.Write(append(ephPub, make([]byte, hello-len(ephPub))...))
 			}()
 			_ = a.SetDeadline(time.Now().Add(5 * time.Second))
 			if _, err := link.Dial(a, dialer, static, nil); !errors.Is(err, link.ErrHandshake) {
 				t.Fatalf("Dial = %v, want %v", err, link.ErrHandshake)
 			}
-			expect(t, "the initiator", dialer, whole)
+			expect(t, "the initiator", dialer, opened)
 			_ = a.Close()
 			_ = b.Close()
 		})
@@ -161,7 +185,7 @@ func TestHandshakeReleasesEverySecret(t *testing.T) {
 			accepter := &trackingProvider{CryptoProvider: p}
 			a, b := net.Pipe()
 			zero := make([]byte, hello)
-			zero[0] = 4
+			zero[0] = f.version
 			if auth {
 				zero[1] = 1
 			}
@@ -178,4 +202,33 @@ func TestHandshakeReleasesEverySecret(t *testing.T) {
 			_ = b.Close()
 		})
 	})
+}
+
+// the KEM key and both its secrets count as made and as held
+func TestTrackingProviderSeesTheKEM(t *testing.T) {
+	inner, err := suite.New(jcrypto.SuiteC25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &trackingProvider{CryptoProvider: inner}
+	priv, pub, err := p.GenerateKEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, ct, err := p.Encapsulate(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.Decapsulate(priv, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range []*secmem.Buffer{nil, priv, sent, got} {
+		if b != nil {
+			b.Release()
+		}
+		if made, held := p.counts(); made != 3 || held != 3-i {
+			t.Fatalf("%d buffers made and %d held after %d releases, want 3 and %d", made, held, i, 3-i)
+		}
+	}
 }

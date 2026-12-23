@@ -564,7 +564,7 @@ func relayChild(c *childIO) (err error) {
 		deliver = func(_ uint64, b []byte) []byte { return b }
 	}
 	deliver = observeDeliver(col, p, deliver)
-	rc := relay.Config{Provider: op, Addr: loopback(port), StaticPriv: linkPriv, StaticPub: linkPub, Identity: id.Public(), Onion: ring, Deliver: deliver, Period: time.Duration(cfg.settings.RelayPeriodNS), MaxHandshakes: 32, MaxLinks: 512, MaxHandshakesPerSource: -1, MaxLinksPerSource: -1, SourceLinkRate: -1, SourceSetupRate: -1, AllowAnonymous: false, Peers: func(addr string) (relay.Peer, bool) { peer, ok := peers[addr]; return peer, ok }, Dial: ownedDial(ports, col)}
+	rc := relay.Config{Provider: op, Addr: loopback(port), StaticPriv: linkPriv, StaticPub: linkPub, Identity: id.Public(), Onion: ring, Deliver: deliver, Period: time.Duration(cfg.settings.RelayPeriodNS), MaxHandshakes: 32, MaxLinks: 512, MaxHandshakesPerSource: -1, MaxLinksPerSource: -1, SourceLinkRate: -1, SourceSetupRate: -1, AllowAnonymous: false, LinkKEM: linkKEM, Peers: func(addr string) (relay.Peer, bool) { peer, ok := peers[addr]; return peer, ok }, Dial: ownedDial(ports, col)}
 	node, e := relay.New(rc)
 	if e != nil {
 		return fail(ReasonEnrollment)

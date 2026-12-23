@@ -34,7 +34,8 @@ type coverFlags struct {
 	// the place of the next run in the invocation
 	order *int
 	// the clock the step check reads; nil is the time since cover started
-	now func() time.Duration
+	now  func() time.Duration
+	plan coverPlan
 }
 
 // at a mean gap of 200 ms both send about ten cells a second per flow, half
@@ -44,6 +45,43 @@ func coverVariants() []variant {
 		{"add-1x", lab.Config{CoverEvery: 200 * time.Millisecond, LabelCells: true}},
 		{"fixed-2x", lab.Config{Mode: client.ConstantRate, Rate: 100 * time.Millisecond, LabelCells: true}},
 	}
+}
+
+// the slot of fixed-2x with relays on their own clocks; nodes tick 5% faster
+// than the client, the ratio of the stand's 190 ms against 200 ms
+func bothLevel() variant {
+	slot := 100 * time.Millisecond
+	return variant{"both-2x", lab.Config{Mode: client.ConstantRate, Rate: slot, RelayPeriod: slot * 95 / 100, LabelCells: true}}
+}
+
+// the levels of an invocation, the one that claims equivalence and the family
+// of the tests that pair them by repeat; one invocation makes one claim
+type coverPlan struct {
+	name   string
+	levels []variant
+	claim  string
+	family string
+	pairs  []string
+}
+
+// clock compares fixed-2x with the same client under relay clocks, so its
+// family holds the values the clocks change: D and TV are on g_prev, which
+// the client writes on the tapped link either way
+func coverPlans() []coverPlan {
+	v := coverVariants()
+	return []coverPlan{
+		{name: "modes", levels: v, claim: "fixed-2x", family: "modes", pairs: []string{"lda_auc", "ks_excess", "tv_excess"}},
+		{name: "clock", levels: []variant{v[1], bothLevel()}, claim: "both-2x", family: "clock", pairs: []string{"lda_auc", "feature_auc_r_next"}},
+	}
+}
+
+func coverPlanNamed(name string) (coverPlan, bool) {
+	for _, p := range coverPlans() {
+		if p.name == name {
+			return p, true
+		}
+	}
+	return coverPlan{}, false
 }
 
 func clockStep(now func() time.Duration, n int) time.Duration {
@@ -73,6 +111,19 @@ func (f *featureAUC) fields() []**float64 {
 	return []**float64{&f.GPrev, &f.GNext, &f.Dev, &f.RNext, &f.RIdx}
 }
 
+type featureRuns struct {
+	GPrev int `json:"g_prev"`
+	GNext int `json:"g_next"`
+	Dev   int `json:"dev"`
+	RNext int `json:"r_next"`
+	RIdx  int `json:"r_idx"`
+}
+
+// in metrics.FeatureNames order
+func (f *featureRuns) fields() []*int {
+	return []*int{&f.GPrev, &f.GNext, &f.Dev, &f.RNext, &f.RIdx}
+}
+
 type coverRow struct {
 	Role        string `json:"role"`
 	Traffic     string `json:"traffic"`
@@ -80,6 +131,7 @@ type coverRow struct {
 	BaseSeed    int64  `json:"base_seed"`
 	Seed        int64  `json:"seed"`
 	Suite       string `json:"suite"`
+	LinkKEM     string `json:"link_kem"`
 	Mode        string `json:"mode"`
 	Rate        string `json:"rate"`
 	CoverEvery  string `json:"cover_every"`
@@ -109,13 +161,14 @@ type coverRow struct {
 	CoverCells     *int `json:"cover_cells"`
 	UndefinedCells *int `json:"undefined_cells"`
 
-	AUC        *float64   `json:"lda_auc"`
-	AUCLow     *float64   `json:"lda_auc_ci_low"`
-	AUCHigh    *float64   `json:"lda_auc_ci_high"`
-	CIMethod   string     `json:"lda_auc_ci_method"`
-	FeatureAUC featureAUC `json:"feature_auc"`
-	Unused     []string   `json:"unused_features"`
-	Degenerate string     `json:"degenerate"`
+	AUC          *float64   `json:"lda_auc"`
+	AUCLow       *float64   `json:"lda_auc_ci_low"`
+	AUCHigh      *float64   `json:"lda_auc_ci_high"`
+	CIMethod     string     `json:"lda_auc_ci_method"`
+	CIDegenerate bool       `json:"ci_degenerate"`
+	FeatureAUC   featureAUC `json:"feature_auc"`
+	Unused       []string   `json:"unused_features"`
+	Degenerate   string     `json:"degenerate"`
 
 	KS         *float64 `json:"ks_distance"`
 	KSNull     *float64 `json:"ks_null"`
@@ -194,13 +247,23 @@ func cover(cfg coverFlags, stdout, stderr io.Writer) int {
 	stamp := time.Now().UTC().Format("20060102-150405")
 	fmt.Fprintf(stdout, "%-8s %-9s %3s %5s %5s %5s %26s %6s %6s %6s %6s\n",
 		"role", "traffic", "rep", "pay", "cov", "und", "lda auc [95% ci]", "ks", "ks0", "tv", "tv0")
+	if cfg.plan.name == "" {
+		cfg.plan = coverPlans()[0]
+	}
 	var rows []coverRow
-	for _, v := range coverVariants() {
-		level, status := coverLevelRows(cfg, v, step, stdout, stderr)
-		if status != 0 {
+	if cfg.plan.name == "clock" {
+		var status int
+		if rows, status = alternatedRows(cfg, step, stdout, stderr); status != 0 {
 			return status
 		}
-		rows = append(rows, level...)
+	} else {
+		for _, v := range cfg.plan.levels {
+			level, status := coverLevelRows(cfg, v, step, stdout, stderr)
+			if status != 0 {
+				return status
+			}
+			rows = append(rows, level...)
+		}
 	}
 	cfg.load.finish()
 	for i := range rows {
@@ -211,7 +274,7 @@ func cover(cfg coverFlags, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "report: %v\n", err)
 		return 1
 	}
-	sum := summariseCover(rows, cfg.corridor, cfg.claims)
+	sum := summarisePlan(rows, cfg.plan, cfg.corridor, cfg.claims)
 	sum.netStatic = staticOf(cfg.net.profile, cfg.hops)
 	if setup := cfg.load.setup(); setup != nil {
 		setup.Outcome = coverOutcome(rows)
@@ -232,11 +295,67 @@ type labelledRun struct {
 }
 
 func coverLevelRows(cfg coverFlags, v variant, step time.Duration, stdout, stderr io.Writer) ([]coverRow, int) {
+	rows, claim, status := coverTraining(cfg, v, step, stdout, stderr)
+	if status != 0 {
+		return nil, status
+	}
+	for rep := 0; rep < cfg.repeats; rep++ {
+		r, status := coverClaim(cfg, v, rep, claim, step, stdout, stderr)
+		if status != 0 {
+			return nil, status
+		}
+		rows = append(rows, r)
+	}
+	for i := range rows {
+		rows[i].noDirection, rows[i].levelUnused = claim.reason, featureNames(claim.unused)
+	}
+	return rows, 0
+}
+
+// the training runs of every level in the order of the plan, then each repeat
+// runs the levels in an order drawn for it, so a drift of the host over a
+// level does not enter the difference of a pair
+func alternatedRows(cfg coverFlags, step time.Duration, stdout, stderr io.Writer) ([]coverRow, int) {
+	var rows []coverRow
+	claims := make([]direction, len(cfg.plan.levels))
+	for i, v := range cfg.plan.levels {
+		training, claim, status := coverTraining(cfg, v, step, stdout, stderr)
+		if status != 0 {
+			return nil, status
+		}
+		rows, claims[i] = append(rows, training...), claim
+	}
+	for rep := 0; rep < cfg.repeats; rep++ {
+		for _, i := range levelOrder(cfg.seed, rep, len(cfg.plan.levels)) {
+			r, status := coverClaim(cfg, cfg.plan.levels[i], rep, claims[i], step, stdout, stderr)
+			if status != 0 {
+				return nil, status
+			}
+			rows = append(rows, r)
+		}
+	}
+	for i := range rows {
+		for j, v := range cfg.plan.levels {
+			if rows[i].Traffic == v.label {
+				rows[i].noDirection, rows[i].levelUnused = claims[j].reason, featureNames(claims[j].unused)
+			}
+		}
+	}
+	return rows, 0
+}
+
+func levelOrder(seed int64, repeat, levels int) []int {
+	return rand.New(rand.NewSource(lab.Derive(seed, lab.StreamLevelOrder, uint64(repeat)))).Perm(levels)
+}
+
+// the training runs of a level scored leave-one-out, and the direction of the
+// claim runs trained on all usable ones
+func coverTraining(cfg coverFlags, v variant, step time.Duration, stdout, stderr io.Writer) ([]coverRow, direction, int) {
 	var training []labelledRun
 	for t := 0; t < cfg.train; t++ {
 		r, status := coverRun(cfg, v, "training", t, lab.Derive(cfg.seed, lab.StreamTraining, uint64(t)), step, stderr)
 		if status != 0 {
-			return nil, status
+			return nil, direction{}, status
 		}
 		training = append(training, r)
 	}
@@ -247,27 +366,23 @@ func coverLevelRows(cfg coverFlags, v variant, step time.Duration, stdout, stder
 		}
 	}
 	claim := trainDirection(usable)
-
-	var rows []coverRow
-	for _, r := range leaveOneOut(training) {
-		rows = append(rows, r)
+	rows := leaveOneOut(training)
+	for _, r := range rows {
 		printCoverRow(stdout, r)
 	}
-	for rep := 0; rep < cfg.repeats; rep++ {
-		r, status := coverRun(cfg, v, "claim", rep, lab.Derive(cfg.seed, uint64(rep)), step, stderr)
-		if status != 0 {
-			return nil, status
-		}
-		if !r.row.LabelMismatch {
-			score(&r.row, claim, r.cells)
-		}
-		rows = append(rows, r.row)
-		printCoverRow(stdout, r.row)
+	return rows, claim, 0
+}
+
+func coverClaim(cfg coverFlags, v variant, rep int, claim direction, step time.Duration, stdout, stderr io.Writer) (coverRow, int) {
+	r, status := coverRun(cfg, v, "claim", rep, lab.Derive(cfg.seed, uint64(rep)), step, stderr)
+	if status != 0 {
+		return coverRow{}, status
 	}
-	for i := range rows {
-		rows[i].noDirection, rows[i].levelUnused = claim.reason, featureNames(claim.unused)
+	if !r.row.LabelMismatch {
+		score(&r.row, claim, r.cells)
 	}
-	return rows, 0
+	printCoverRow(stdout, r.row)
+	return r.row, 0
 }
 
 // the AUC the pilot sizes the series by: each usable training run scored with
@@ -308,7 +423,7 @@ func coverRun(cfg coverFlags, v variant, role string, repeat int, seed int64, st
 	cfg.load.after(lr)
 	if nr.NetSetupFailed {
 		fmt.Fprintf(stderr, "%s %s %d: a flow could not be set up under %s, the run is counted as broken\n", v.label, role, repeat, cfg.net.profile.Name)
-		row := coverRow{Traffic: v.label, Seed: c.Seed, Suite: c.Suite.String(), Mode: modeName(c.Mode), Rate: c.Rate.String(),
+		row := coverRow{Traffic: v.label, Seed: c.Seed, Suite: c.Suite.String(), LinkKEM: lab.LinkKEM.String(), Mode: modeName(c.Mode), Rate: c.Rate.String(),
 			CoverEvery: c.CoverEvery.String(), RelayPeriod: c.RelayPeriod.String(), Jitter: c.Jitter.String(), Send: c.SendEvery.String(),
 			Duration: c.Duration.String(), Flows: c.Flows, Hops: c.Hops, FlowClosed: []bool{}, FlowClosedAfter: []string{}}
 		coverStamp(&row, cfg, role, repeat, step, order, before, nr)
@@ -368,6 +483,7 @@ func coverBase(run *lab.Run, traffic string) coverRow {
 		Traffic:     traffic,
 		Seed:        cfg.Seed,
 		Suite:       cfg.Suite.String(),
+		LinkKEM:     lab.LinkKEM.String(),
 		Mode:        modeName(cfg.Mode),
 		Rate:        cfg.Rate.String(),
 		CoverEvery:  cfg.CoverEvery.String(),
@@ -550,6 +666,7 @@ func score(row *coverRow, d direction, c metrics.Cells) {
 	shifted, permuted := nullLabels(c, row.Seed)
 	s := scoreRun(d, c, row.Flows, shifted, permuted)
 	row.AUC, row.AUCLow, row.AUCHigh, row.CIMethod = opt(s.auc), opt(s.low), opt(s.high), s.method
+	row.CIDegenerate = defined(row.AUCLow) && defined(row.AUCHigh) && *row.AUCLow == *row.AUCHigh
 	for j, f := range row.FeatureAUC.fields() {
 		*f = opt(s.features[j])
 	}
@@ -635,6 +752,7 @@ func optTest(t metrics.Test, holm float64) coverTest {
 // value
 type coverLevel struct {
 	Traffic          string   `json:"traffic"`
+	LinkKEM          string   `json:"link_kem"`
 	Mode             string   `json:"mode"`
 	Rate             string   `json:"rate"`
 	CoverEvery       string   `json:"cover_every"`
@@ -652,30 +770,33 @@ type coverLevel struct {
 	NetSetupFailedRuns int `json:"net_setup_failed_runs"`
 	CleanRuns          int `json:"clean_runs"`
 	DegenerateRuns     int `json:"degenerate_runs"`
+	CIDegenerateRuns   int `json:"ci_degenerate_runs"`
 
 	// the clean runs each median rests on: a degenerate run has no AUC, and a
 	// run without one class has no D or TV
-	AUCRuns      int        `json:"lda_auc_runs"`
-	KSRuns       int        `json:"ks_runs"`
-	AUC          interval   `json:"lda_auc"`
-	AUCMin       *float64   `json:"lda_auc_min"`
-	AUCMax       *float64   `json:"lda_auc_max"`
-	CorridorLow  *float64   `json:"auc_corridor_low"`
-	CorridorHigh *float64   `json:"auc_corridor_high"`
-	Corridor     *string    `json:"auc_corridor"`
-	FeatureAUC   featureAUC `json:"feature_auc_median"`
-	KS           interval   `json:"ks_distance"`
-	KSNull       interval   `json:"ks_null"`
-	TV           interval   `json:"tv"`
-	TVNull       interval   `json:"tv_null"`
-	PayloadCells int        `json:"payload_cells"`
-	CoverCells   int        `json:"cover_cells"`
+	AUCRuns      int         `json:"lda_auc_runs"`
+	KSRuns       int         `json:"ks_runs"`
+	AUC          interval    `json:"lda_auc"`
+	AUCMin       *float64    `json:"lda_auc_min"`
+	AUCMax       *float64    `json:"lda_auc_max"`
+	CorridorLow  *float64    `json:"auc_corridor_low"`
+	CorridorHigh *float64    `json:"auc_corridor_high"`
+	Corridor     *string     `json:"auc_corridor"`
+	FeatureAUC   featureAUC  `json:"feature_auc_median"`
+	FeatureRuns  featureRuns `json:"feature_auc_runs"`
+	KS           interval    `json:"ks_distance"`
+	KSNull       interval    `json:"ks_null"`
+	TV           interval    `json:"tv"`
+	TVNull       interval    `json:"tv_null"`
+	PayloadCells int         `json:"payload_cells"`
+	CoverCells   int         `json:"cover_cells"`
 
-	CellTPR       *float64 `json:"cell_tpr_at_fpr_0.01"`
-	CellNegatives *int     `json:"cell_negatives"`
-	CellBaseRate  *float64 `json:"cell_base_rate"`
-	CellPrecision *float64 `json:"cell_precision"`
-	Multiplier    *float64 `json:"bandwidth_multiplier_median"`
+	CellTPR        *float64 `json:"cell_tpr_at_fpr_0.01"`
+	CellNegatives  *int     `json:"cell_negatives"`
+	CellBaseRate   *float64 `json:"cell_base_rate"`
+	CellPrecision  *float64 `json:"cell_precision"`
+	Multiplier     *float64 `json:"bandwidth_multiplier_median"`
+	MultiplierRuns int      `json:"bandwidth_multiplier_runs"`
 
 	// over the clean claim runs; unflagged is the level without the flagged
 	// claim runs, its training runs kept
@@ -689,7 +810,9 @@ type coverLevel struct {
 
 type coverSummary struct {
 	Set       string       `json:"set"`
+	Plan      string       `json:"plan,omitempty"`
 	Suite     string       `json:"suite"`
+	LinkKEM   string       `json:"link_kem"`
 	Hops      int          `json:"hops"`
 	Flows     int          `json:"flows"`
 	ClockStep string       `json:"clock_step"`
@@ -712,22 +835,32 @@ func corridor(auc []float64, s float64, claims int) (low, high float64, verdict 
 
 func defined(p *float64) bool { return p != nil }
 
+func summariseCover(rows []coverRow, s float64, claims int) coverSummary {
+	return summarisePlan(rows, coverPlans()[0], s, claims)
+}
+
+// what shares a median: levels over links with another KEM do not
+type coverKey struct{ traffic, kem string }
+
+func (r coverRow) level() coverKey   { return coverKey{r.Traffic, kemOf(r.LinkKEM)} }
+func (l coverLevel) level() coverKey { return coverKey{l.Traffic, l.LinkKEM} }
+
 // every level twice: over all rows, and with the flagged claim runs left out;
 // the tests and Holm stay those of all rows
-func summariseCover(rows []coverRow, s float64, claims int) coverSummary {
-	sum := summariseCoverRows(rows, s, claims)
+func summarisePlan(rows []coverRow, plan coverPlan, s float64, claims int) coverSummary {
+	sum := summariseCoverRows(rows, plan, s, claims)
 	var kept []coverRow
 	for _, r := range rows {
 		if r.Role == "training" || !r.LoadFlagged {
 			kept = append(kept, r)
 		}
 	}
-	unflagged := summariseCoverRows(kept, s, claims)
+	unflagged := summariseCoverRows(kept, plan, s, claims)
 	for i := range sum.Levels {
 		l := &sum.Levels[i]
 		for _, r := range rows {
 			switch {
-			case r.Traffic != l.Traffic:
+			case r.level() != l.level():
 			case r.Role == "training":
 				if r.LoadFlagged {
 					l.TrainingRunsFlagged++
@@ -745,7 +878,7 @@ func summariseCover(rows []coverRow, s float64, claims int) coverSummary {
 			}
 		}
 		for _, u := range unflagged.Levels {
-			if u.Traffic == l.Traffic {
+			if u.level() == l.level() {
 				l.Unflagged = &u
 			}
 		}
@@ -767,17 +900,17 @@ func deref(p *string) string {
 
 // G and H_peak against the AUC of the clean claim runs, pooled over levels
 func coverOutcome(rows []coverRow) []loadOutcome {
-	var order []string
-	byLevel := map[string]*loadPairs{}
+	var order []coverKey
+	byLevel := map[coverKey]*loadPairs{}
 	for _, r := range rows {
 		if r.Role != "claim" || !r.clean() || r.AUC == nil {
 			continue
 		}
-		p, ok := byLevel[r.Traffic]
+		p, ok := byLevel[r.level()]
 		if !ok {
 			p = &loadPairs{}
-			byLevel[r.Traffic] = p
-			order = append(order, r.Traffic)
+			byLevel[r.level()] = p
+			order = append(order, r.level())
 		}
 		p.add(r.loadMark, *r.AUC)
 	}
@@ -788,29 +921,33 @@ func coverOutcome(rows []coverRow) []loadOutcome {
 	return loadOutcomes("lda_auc", lines)
 }
 
-// only the constant-rate level claims equivalence: the block asks whether a
-// constant rate hides the moment of sending, so an invocation makes one claim
-func summariseCoverRows(rows []coverRow, s float64, claims int) coverSummary {
+// only the claim level of the plan claims equivalence: the block asks whether
+// a constant rate hides the moment of sending, so an invocation makes one claim
+func summariseCoverRows(rows []coverRow, plan coverPlan, s float64, claims int) coverSummary {
 	sum := coverSummary{Set: "cover", CorridorS: s, Claims: claims, Levels: []coverLevel{}, Tests: []coverTest{}}
-	if len(rows) > 0 {
-		sum.Suite, sum.Hops, sum.Flows, sum.ClockStep = rows[0].Suite, rows[0].Hops, rows[0].Flows, rows[0].ClockStep
+	if plan.name != "modes" {
+		sum.Plan = plan.name
 	}
-	var order []string
-	groups := map[string][]coverRow{}
+	if len(rows) > 0 {
+		sum.Suite, sum.LinkKEM, sum.Hops, sum.Flows, sum.ClockStep = rows[0].Suite, kemOf(rows[0].LinkKEM), rows[0].Hops, rows[0].Flows, rows[0].ClockStep
+	}
+	var order []coverKey
+	groups := map[coverKey][]coverRow{}
 	for _, r := range rows {
-		if _, seen := groups[r.Traffic]; !seen {
-			order = append(order, r.Traffic)
+		k := r.level()
+		if _, seen := groups[k]; !seen {
+			order = append(order, k)
 		}
-		groups[r.Traffic] = append(groups[r.Traffic], r)
+		groups[k] = append(groups[k], r)
 	}
 	claimRows := make([][]coverRow, len(order))
 	var nullFamily []coverTest
 	var nullTests []metrics.Test
-	for i, traffic := range order {
-		g := groups[traffic]
+	for i, k := range order {
+		g, traffic := groups[k], k.traffic
 		l := coverLevel{
-			Traffic: traffic, Mode: g[0].Mode, Rate: g[0].Rate, CoverEvery: g[0].CoverEvery,
-			EquivalenceClaim: g[0].Mode == modeName(client.ConstantRate),
+			Traffic: traffic, LinkKEM: k.kem, Mode: g[0].Mode, Rate: g[0].Rate, CoverEvery: g[0].CoverEvery,
+			EquivalenceClaim: traffic == plan.claim,
 			NoDirection:      g[0].noDirection, Unused: g[0].levelUnused,
 		}
 		var auc, ks, ksNull, tv, tvNull, mult []float64
@@ -848,6 +985,9 @@ func summariseCoverRows(rows []coverRow, s float64, claims int) coverSummary {
 			l.CleanRuns++
 			if r.Degenerate != "" {
 				l.DegenerateRuns++
+			}
+			if r.CIDegenerate {
+				l.CIDegenerateRuns++
 			}
 			for _, v := range []struct {
 				p   *float64
@@ -893,11 +1033,15 @@ func summariseCoverRows(rows []coverRow, s float64, claims int) coverSummary {
 		for j, f := range l.FeatureAUC.fields() {
 			*f = opt(metrics.Median(features[j]))
 		}
+		for j, n := range l.FeatureRuns.fields() {
+			*n = len(features[j])
+		}
 		l.KS = optInterval(metrics.QuantileInterval(ks, 0.5, 0.95))
 		l.KSNull = optInterval(metrics.QuantileInterval(ksNull, 0.5, 0.95))
 		l.TV = optInterval(metrics.QuantileInterval(tv, 0.5, 0.95))
 		l.TVNull = optInterval(metrics.QuantileInterval(tvNull, 0.5, 0.95))
 		l.Multiplier = opt(metrics.Median(mult))
+		l.MultiplierRuns = len(mult)
 		if len(pooled) > 0 {
 			tpr := metrics.TPRAtFPR(pooled, 0.01)
 			trues := 0
@@ -923,8 +1067,11 @@ func summariseCoverRows(rows []coverRow, s float64, claims int) coverSummary {
 		}
 	}
 	sum.Tests = append(sum.Tests, family(nullFamily, nullTests)...)
-	if len(order) == 2 {
-		sum.Tests = append(sum.Tests, modes(claimRows[0], claimRows[1])...)
+	// both levels over the link of the summary: a pair across two KEMs would
+	// compare the links and not the levels
+	a, b := slices.Index(order, coverKey{plan.levels[0].label, sum.LinkKEM}), slices.Index(order, coverKey{plan.levels[1].label, sum.LinkKEM})
+	if a >= 0 && b >= 0 {
+		sum.Tests = append(sum.Tests, pairFamily(plan.family, plan.pairs, claimRows[a], claimRows[b])...)
 	}
 	return sum
 }
@@ -939,8 +1086,22 @@ func family(names []coverTest, tests []metrics.Test) []coverTest {
 	return out
 }
 
+func excess(v, null *float64) *float64 {
+	if !defined(v) || !defined(null) {
+		return nil
+	}
+	return opt(*v - *null)
+}
+
+var pairValues = map[string]func(coverRow) *float64{
+	"lda_auc":            func(r coverRow) *float64 { return r.AUC },
+	"ks_excess":          func(r coverRow) *float64 { return excess(r.KS, r.KSNull) },
+	"tv_excess":          func(r coverRow) *float64 { return excess(r.TV, r.TVNull) },
+	"feature_auc_r_next": func(r coverRow) *float64 { return r.FeatureAUC.RNext },
+}
+
 // the two levels pair by repeat: claim run r of both shares its seed
-func modes(a, b []coverRow) []coverTest {
+func pairFamily(name string, values []string, a, b []coverRow) []coverTest {
 	byRepeat := func(rows []coverRow) map[int]coverRow {
 		m := map[int]coverRow{}
 		for _, r := range rows {
@@ -961,23 +1122,10 @@ func modes(a, b []coverRow) []coverTest {
 		order = append(order, r)
 	}
 	slices.Sort(order)
-	excess := func(v, null *float64) *float64 {
-		if !defined(v) || !defined(null) {
-			return nil
-		}
-		return opt(*v - *null)
-	}
-	values := []struct {
-		name string
-		of   func(coverRow) *float64
-	}{
-		{"lda_auc", func(r coverRow) *float64 { return r.AUC }},
-		{"ks_excess", func(r coverRow) *float64 { return excess(r.KS, r.KSNull) }},
-		{"tv_excess", func(r coverRow) *float64 { return excess(r.TV, r.TVNull) }},
-	}
 	var names []coverTest
 	var tests []metrics.Test
 	for _, v := range values {
+		of := pairValues[v]
 		var x, y []float64
 		for _, r := range order {
 			p, okA := ra[r]
@@ -985,12 +1133,12 @@ func modes(a, b []coverRow) []coverTest {
 			if !okA || !okB || !p.clean() || !q.clean() {
 				continue
 			}
-			if vp, vq := v.of(p), v.of(q); defined(vp) && defined(vq) {
+			if vp, vq := of(p), of(q); defined(vp) && defined(vq) {
 				x, y = append(x, *vp), append(y, *vq)
 			}
 		}
 		tests = append(tests, metrics.Wilcoxon(x, y))
-		names = append(names, coverTest{Family: "modes", Name: v.name, Pairs: len(x), DroppedPairs: len(order) - len(x)})
+		names = append(names, coverTest{Family: name, Name: v, Pairs: len(x), DroppedPairs: len(order) - len(x)})
 	}
 	return family(names, tests)
 }
@@ -1014,13 +1162,20 @@ func printCoverRow(w io.Writer, r coverRow) {
 	if r.LabelMismatch {
 		note = "labels disagree"
 	}
+	if r.CIDegenerate {
+		note = strings.TrimPrefix(note+"; ci collapsed", "; ")
+	}
 	fmt.Fprintf(w, "%-8s %-9s %3d %5s %5s %5s %8s [%6s, %6s] %6s %6s %6s %6s %s\n",
 		r.Role, r.Traffic, r.Repeat, dashInt(r.PayloadCells), dashInt(r.CoverCells), dashInt(r.UndefinedCells),
 		dash(r.AUC), dash(r.AUCLow), dash(r.AUCHigh), dash(r.KS), dash(r.KSNull), dash(r.TV), dash(r.TVNull), note)
 }
 
 func printCoverSummary(w io.Writer, sum coverSummary) {
-	fmt.Fprintf(w, "\nsuite %s, clock step %s, corridor s %v, claims %d\n", sum.Suite, sum.ClockStep, sum.CorridorS, sum.Claims)
+	plan := ""
+	if sum.Plan != "" {
+		plan = ", plan " + sum.Plan
+	}
+	fmt.Fprintf(w, "\nsuite %s, clock step %s, corridor s %v, claims %d%s\n", sum.Suite, sum.ClockStep, sum.CorridorS, sum.Claims, plan)
 	printLoadHeader(w, sum.Load)
 	fmt.Fprintf(w, "%-5s %-9s %4s %5s %4s %4s %26s %26s %6s %6s %6s %6s %s\n",
 		"", "traffic", "runs", "clean", "lab", "deg", "lda auc median [95% ci]", "corridor", "ks", "ks0", "tv", "tv0", "unused")
@@ -1043,6 +1198,13 @@ func printCoverSummary(w io.Writer, sum coverSummary) {
 		if l.KSRuns == 1 {
 			note += "  ks and tv of one run: its values, not medians"
 		}
+		if l.CIDegenerateRuns > 0 {
+			note += fmt.Sprintf("  lda auc ci collapsed in %d runs", l.CIDegenerateRuns)
+		}
+		// without flagged runs unflagged is the level itself, marked already
+		if l.LoadFlaggedRuns > 0 && l.Unflagged != nil && l.Unflagged.AUCRuns == 1 {
+			note += "  unflagged: one run, its value"
+		}
 		u := coverLevel{}
 		if l.Unflagged != nil {
 			u = *l.Unflagged
@@ -1058,7 +1220,7 @@ func printCoverSummary(w io.Writer, sum coverSummary) {
 			t.Family, t.Name, t.Pairs, t.DroppedPairs, dash(t.Statistic), dash(t.P), dash(t.Effect), dash(t.Holm))
 	}
 	fmt.Fprintln(w, "lab: runs whose labels disagree with the frames or the messages; they, broken and limited runs stay out of every value")
-	printLoadFooter(w, sum.Load)
+	printLoadFooter(w, sum.Load, "auc unflagged")
 }
 
 func verdictOr(p *string) string {

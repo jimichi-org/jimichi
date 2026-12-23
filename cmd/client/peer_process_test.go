@@ -83,6 +83,7 @@ type peerBed struct {
 	info     *infoServer
 	relays   []*relay.Relay
 	lns      []net.Listener
+	gates    []*gate
 	// the slowest round trip of the probe, the build of its circuit, and the
 	// request period they give
 	roundTrip, build, rate time.Duration
@@ -93,6 +94,81 @@ type peerBed struct {
 	// requests that fetch, per queue, and every fetch capability the mailbox saw
 	fetches map[[mailbox.IDSize]byte]int
 	caps    map[[mailbox.CapSize]byte]bool
+}
+
+// the listener of a relay that can drop every link it has and keep the next
+// ones from the relay: their dials connect and their hellos stay unanswered
+type gate struct {
+	net.Listener
+	out  chan net.Conn
+	done chan struct{}
+
+	mu     sync.Mutex
+	shut   bool
+	passed []net.Conn
+	parked []net.Conn
+}
+
+func newGate(ln net.Listener) *gate {
+	g := &gate{Listener: ln, out: make(chan net.Conn), done: make(chan struct{})}
+	go func() {
+		defer close(g.done)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			g.mu.Lock()
+			if g.shut {
+				g.parked = append(g.parked, c)
+				g.mu.Unlock()
+				continue
+			}
+			g.passed = append(g.passed, c)
+			g.mu.Unlock()
+			g.out <- c
+		}
+	}()
+	return g
+}
+
+func (g *gate) Accept() (net.Conn, error) {
+	select {
+	case c := <-g.out:
+		return c, nil
+	case <-g.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (g *gate) cut() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.shut = true
+	for _, c := range g.passed {
+		_ = c.Close()
+	}
+	g.passed = nil
+}
+
+func (g *gate) waiting() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.parked)
+}
+
+func (g *gate) open() {
+	g.mu.Lock()
+	parked := g.parked
+	g.shut, g.parked, g.passed = false, nil, append(g.passed, parked...)
+	g.mu.Unlock()
+	for _, c := range parked {
+		select {
+		case g.out <- c:
+		case <-g.done:
+			_ = c.Close()
+		}
+	}
 }
 
 type talker struct {
@@ -131,11 +207,13 @@ func newPeerBed(t *testing.T, s jcrypto.Suite) *peerBed {
 		if err != nil {
 			t.Fatal(err)
 		}
-		go func() { _ = r.Serve(ln) }()
+		gate := newGate(ln)
+		go func() { _ = r.Serve(gate) }()
 		t.Cleanup(func() {
 			r.Close()
 			_ = ln.Close()
 		})
+		bed.gates = append(bed.gates, gate)
 		b, err := pki.Unsigned(p, pub, pub)
 		if err != nil {
 			t.Fatal(err)
@@ -621,6 +699,8 @@ func TestPeerFlagRefusalIsCodeTwoBeforeTheNetwork(t *testing.T) {
 		{"a mailbox off the list", []string{"-mailbox", "127.0.0.1:1"}},
 		{"a long message", []string{"-message", strings.Repeat("m", maxText+1)}},
 		{"a bad keymem", []string{"-keymem", "everything"}},
+		{"an unknown link KEM", []string{"-link-kem", "mlkem768"}},
+		{"ML-KEM on GOST", []string{"-suite", "gost", "-link-kem", "mlkem1024"}},
 	} {
 		extra := c.extra
 		t.Run(c.name, func(t *testing.T) {
@@ -665,6 +745,39 @@ func TestPeerWithoutAChainExitsOne(t *testing.T) {
 	if logsAnAddress(out, bed.addrs) {
 		t.Fatalf("the refusal names a node:\n%s", out)
 	}
+}
+
+// a client set to the classical link against hybrid nodes says so, builds no
+// circuit and tries nothing else; the start line of one set as the nodes are
+// names the KEM
+func TestPeerWithAnotherLinkKEMBuildsNoCircuit(t *testing.T) {
+	bed := newPeerBed(t, jcrypto.SuiteC25519)
+	accepted := func() (n uint64) {
+		for _, r := range bed.relays {
+			n += r.Stats().Snapshot().Accepted
+		}
+		return n
+	}
+	probed := accepted()
+	pr := bed.start(t, "classical", nil, "-harden=false", "-keymem", "none", "-link-kem", "none")
+	code := pr.exit(t, 60*time.Second)
+	out := pr.out.String()
+	if code != 1 || !strings.Contains(out, "refusing to build the circuit: "+link.ErrHandshake.Error()+"\n") {
+		t.Fatalf("exit code %d:\n%s", code, out)
+	}
+	if !strings.Contains(out, "WARNING: -link-kem none, ") || logsAnAddress(out, bed.addrs) {
+		t.Fatalf("no warning, or a line names a node:\n%s", out)
+	}
+	if n := accepted() - probed; n != 0 {
+		t.Fatalf("the nodes took %d cells of a client they refuse", n)
+	}
+
+	pr = bed.start(t, "hybrid", nil, "-harden=false", "-keymem", "none")
+	pr.admin(t)
+	if out := pr.out.String(); !regexp.MustCompile(`(?m) circuit of 3 hops among 3 listed nodes to the mailbox, request period \S+, link_kem=mlkem1024$`).MatchString(out) || strings.Contains(out, "-link-kem") {
+		t.Fatalf("the start of a hybrid client:\n%s", out)
+	}
+	pr.stop(t)
 }
 
 // a circuit that cannot be built again within the rebuild bound ends the

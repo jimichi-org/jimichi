@@ -1139,8 +1139,8 @@ func TestRotatingNodeReleasesItsKeys(t *testing.T) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.keys) != 5 {
-		t.Fatalf("%d keys made, want the static, the onion and the identity key and one for each of the two key pair checks", len(p.keys))
+	if len(p.keys) != 6 {
+		t.Fatalf("%d keys made, want the KEM key of the start check, the static, the onion and the identity key and one for each of the two key pair checks", len(p.keys))
 	}
 	for i, k := range p.keys {
 		if k.Bytes() != nil {

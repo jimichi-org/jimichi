@@ -237,7 +237,7 @@ func runChild() int {
 		chain[i] = client.Node{Addr: v.Addr, StaticPub: v.OnionPub, LinkPub: v.LinkPub, Identity: v.Identity}
 	}
 	tracked = &trackedProvider{CryptoProvider: p, oracle: files[1]}
-	cl, e = client.Dial(client.Config{Provider: tracked, Chain: chain, Mode: client.Immediate})
+	cl, e = client.Dial(client.Config{Provider: tracked, Chain: chain, Mode: client.Immediate, LinkKEM: linkKEM})
 	if e != nil {
 		return fail(childClass(e, "workload_failed"))
 	}

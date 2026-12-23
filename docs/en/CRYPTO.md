@@ -13,6 +13,7 @@ next to its key, and a client on another suite refuses to start.
 |---|---|---|
 | Ephemeral pair | GOST R 34.10-2012, 256 bit, paramSetA (TC26) | X25519 |
 | Key agreement | VKO_GOSTR3410_2012_256 (R 50.1.113-2016; RFC 7836, 4.3.1), UKM from the transcript hash, then the KDF | X25519, then HKDF-SHA-256 with the transcript hash |
+| KEM | none, ErrNoKEM | ML-KEM-1024 (FIPS 203) |
 | KDF | KDF_GOSTR3411_2012_256 (R 50.1.113-2016; RFC 7836, 4.5) | HKDF-SHA-256 (RFC 5869) |
 | AEAD | Kuznyechik-MGM (R 1323565.1.026-2019), 16-byte nonce, 16-byte tag | XChaCha20-Poly1305, 24-byte nonce, 16-byte tag |
 | Signature | GOST R 34.10-2012, 256 bit | Ed25519 |
@@ -21,6 +22,12 @@ next to its key, and a client on another suite refuses to start.
 | Key from a password | PBKDF2 (R 50.1.111-2016; RFC 8018) with HMAC_GOSTR3411_2012_512 | Argon2id (RFC 9106), t = 3, 64 MiB, p = 4 |
 
 Different nonce sizes and overheads are visible through the interface: wire hardcodes no sizes.
+
+The ephemeral pair, the key agreement, the signature and the public half of a pair from a secret
+rest on one 256-bit elliptic curve per suite; the KDF, the AEAD, the hash, the key from a password
+and the KEM do not. Only c25519 has a KEM and only the link handshake uses it, so as a whole neither
+suite is post-quantum. What fails with the curve at each layer and what is planned: THREAT_MODEL,
+"What rests on the elliptic curves".
 
 ## Interface
 
@@ -34,11 +41,24 @@ type HandshakeInfo struct {
 	NonceSize, TagSize int
 }
 
+type KEMInfo struct {
+	Name string
+	PrivateKeySize, PublicKeySize int
+	CiphertextSize, SecretSize int
+}
+
+func (k KEMInfo) Valid() bool
+
 type CryptoProvider interface {
 	Suite() Suite
 	HandshakeInfo() HandshakeInfo
 	NoiseDH(priv *secmem.Buffer, peerPub []byte) (*secmem.Buffer, error)
 	NoiseKDF2(ck, input *secmem.Buffer) (first, second *secmem.Buffer, err error)
+
+	KEMInfo() KEMInfo
+	GenerateKEM() (priv *secmem.Buffer, pub []byte, err error)
+	Encapsulate(peerPub []byte) (secret *secmem.Buffer, ciphertext []byte, err error)
+	Decapsulate(priv *secmem.Buffer, ciphertext []byte) (*secmem.Buffer, error)
 
 	GenerateEphemeral() (priv *secmem.Buffer, pub []byte, err error)
 	Agree(priv *secmem.Buffer, peerPub []byte, ctx Context) (*secmem.Buffer, error)
@@ -89,6 +109,8 @@ var (
 	ErrBadLabel, ErrBadContext             error
 	ErrNoScalar                            error // DerivePair on GOST: all 128 candidates out of range
 	ErrBadPassword                         error
+	ErrNoKEM                               error // the suite has no KEM
+	ErrBadCiphertext                       error // the length of a KEM ciphertext
 )
 ```
 
@@ -100,7 +122,8 @@ Decisions taken:
   exchange, the suite and the scheme version. The provider refuses the zero Context and a context
   of another suite. These contextual operations require a transcript; NoiseDH and NoiseKDF2
   implement the separate production profile below. The layout and the formulas
-  are under "Key derivation".
+  are under "Key derivation". The KEM operations take no Context and return a raw secret (section
+  "KEM").
 - The provider builds the KDF label from the scheme version, the suite and the purpose. A caller
   passes the purpose only and cannot supply a label string of its own.
 - MixKey chains a second agreement onto the first: the result depends on both secrets and stays
@@ -336,7 +359,8 @@ Setup: the client and the node build the same `ctx = NewContext(p, "setup", ...)
 A node holding two onion keys builds a context for each of them: a
 layer built for the key of one epoch does not open under the key of another.
 
-The link delegates every agreement, hash operation and Split to the shared noise machine:
+The link delegates every agreement, hash operation and Split to the shared noise machine. The
+classical patterns, on GOST and on c25519 with the KEM of the link off:
 
 | Pattern | First message | Second message |
 |---|---|---|
@@ -349,6 +373,7 @@ uses `NoiseKDF2(ck, nil)` and creates both direction AEADs transactionally. Tran
 nonce 0 with zero prefix and LE64 counter. The responder cannot send before authenticating the
 initiator's first transport frame, including padding. Its early write returns `ErrUnconfirmed`.
 The second handshake flight confirms the responder to the initiator. No extra flight is added.
+The hybrid patterns, the default on c25519, add the KEM tokens: "Hybrid link handshake".
 
 The key pair check, exchange `relay/keycheck`: the node generates a one-time pair and, under a
 context made of the public key being checked and the one-time public key, agrees a secret from
@@ -375,8 +400,8 @@ or PasswordKey, and the source checks of noise, e2e and conversation hold this.
 - The scheme version (now `v2`) changes with any change to the transcript layout, to the
   formulas, or to the name or size of an existing purpose. Versions are not compatible with each
   other, and there is no version negotiation: nodes and clients are updated together. KDF
-  version v2 is separate from link handshake version 0x04; the cell version byte (wire.Version)
-  does not change with the handshake.
+  version v2 is separate from the link handshake version (0x04 classical, 0x05 hybrid); the cell
+  version byte (wire.Version) does not change with the handshake.
 - A new purpose does not change the version: it adds a row to the label table and a golden
   vector in crypto/providertest.
 - Golden vectors in crypto/providertest pin Agree, MixKey, DeriveKey and transcripts on fixed
@@ -420,6 +445,78 @@ context, the label, the public key; in PasswordKey the password first, then the 
 | transcript parts | 1 to 255, each 1 to 65535 bytes | ErrBadContext |
 | peerPub | the length; a point of small order (on c25519 X25519 itself refuses it); in GOST also a point off the curve or with a coordinate not below p | ErrBadPublicKey |
 | scalar sampling of DerivePair, GOST only | all 128 candidates outside [1, q-1], probability below 2^-128 | ErrNoScalar |
+
+The KEM operations have arguments and errors of their own, listed under "KEM".
+
+## KEM
+
+Only c25519 has a key encapsulation mechanism: ML-KEM-1024 of FIPS 203 from crypto/mlkem of the
+standard library. The link handshake calls it ("Hybrid link handshake"); circuit setup, the
+end-to-end layer and the signatures stay classical.
+
+| KEMInfo | c25519 | GOST |
+|---|---|---|
+| Name | MLKEM1024 | empty |
+| PrivateKeySize, the seed d \|\| z | 64 | 0 |
+| PublicKeySize, the encapsulation key ek | 1568 | 0 |
+| CiphertextSize, ct | 1568 | 0 |
+| SecretSize, K | 32 | 0 |
+
+| Operation | Steps in c25519 |
+|---|---|
+| GenerateKEM | 64 bytes of crypto/rand straight into a secmem buffer; the seed expanded into the library key; ek; the expanded key wiped |
+| Encapsulate | ek parsed with the length and modulus checks (FIPS 203, 7.2); the output buffer; the encapsulation; K copied into the buffer; the library slice wiped over its whole capacity |
+| Decapsulate | the argument checks; the output buffer; the seed expanded; the decapsulation; K copied into the buffer; the library slice and the expanded key wiped |
+
+- K is raw output, like that of NoiseDH: it is fit only as an input of NoiseKDF2 or of MixKey with a
+  Context, never as a key. The protocol binds it to the transcript, so the KEM has no label of its
+  own and the scheme version v2 stays. The provider does not hash ek and ct with K: no hybrid KEM is
+  offered outside.
+- Outside the provider the private key is the seed d || z in secmem (FIPS 203, 3.3 allows the seed
+  to be stored). The expanded key never leaves the provider and lives for one call.
+- A zero KEMInfo means the suite has no KEM: all three operations return nil and ErrNoKEM before
+  any check or allocation. A KEMInfo that is neither zero nor Valid is a provider error, not a suite
+  without a KEM.
+- The output buffer is made before the operation itself, so a memory failure leaves no secret
+  computed. On any error every output is nil, and the inputs stay as they are.
+
+| Argument | Rule | Error |
+|---|---|---|
+| priv | a live buffer of exactly 64 bytes | ErrBadKeySize |
+| ek | exactly 1568 bytes, every coefficient below 3329 | ErrBadPublicKey |
+| ct | exactly 1568 bytes | ErrBadCiphertext |
+| a ct of the right length, foreign or damaged | no error: another K, the same one on a repeat (implicit rejection, FIPS 203, algorithm 18) | none |
+
+The last row means that a substituted ct is caught not by the provider but by the first tag under a
+key that K went into.
+
+Why 1024 rather than 768: FIPS 203, section 8, advises a first deployment to take the largest
+parameter set it can. The same section names 768 as the default and allows the others where more
+strength is needed. The classical half of an exchange stays at the 128-bit level, so the exchange as
+a whole is not called category 5.
+
+Why not a ready hybrid:
+
+| Option | Why it is refused |
+|---|---|
+| crypto/hpke, MLKEM768X25519 | 768 only; a second X25519 next to the Noise agreement; a KDF and a context of its own inside Noise |
+| crypto/hpke, MLKEM1024P384 | a second curve |
+| a hash of our own over the two secrets | a home-made combiner; the KDF of Noise itself chains the secrets |
+
+Limits:
+- Conformance to FIPS 203 is not claimed. The standard (3.3) requires intermediate data to be
+  destroyed, while copies inside the library remain (section "Known gaps"), and it requires a random
+  bit generator of at least 256 bits of strength for ML-KEM-1024, while the provider does not check
+  the strength of the generator of the OS.
+- The GOST suite has no KEM: it consists of GOST algorithms only.
+
+Known answers: a subset of C2SP Wycheproof (seed -> ek; seed and ct -> K, with all 22 cases of
+implicit rejection and every wrong length; ek and m -> ct and K, with all 16 ModulusOverflow keys,
+which hold a coefficient out of range) in crypto/c25519/testdata with the address, the commit and
+the SHA-256 of the source files, and an example computed by a separate Python implementation of
+FIPS 203. The randomness m is set by crypto/mlkem/mlkemtest, which only tests may use. A source test
+allows outside crypto/ only crypto/rand of the standard cryptography (and crypto/sha256 in tests) and
+only golang.org/x/sys of the third-party modules, so a KEM cannot be imported past the provider.
 
 ## Signatures
 
@@ -618,13 +715,117 @@ allows 65519 plaintext transport bytes. Oversize input fails before processing o
 It is shared by actual links, handshake cipher operations and tagged standard-vector transport.
 Both split methods commit only after complete success and release handshake secrets. Statics
 remain borrowed. Patterns and persistent public state are copied; only canonical NN/NK/KK are
-accepted. Production rejects external MixHash and Bound calls.
+accepted, and their hfs variants where the suite has a KEM. Production rejects external MixHash and
+Bound calls.
 
 The `noisevectors` adapter changes only fixed ephemeral inputs, AEAD to standard ChaChaPoly,
 and cipher metadata. Public `NewNoise` and `SplitTransport` run the same production transitions
 for Cacophony NN/NK/KK ciphertexts, final hash and transport vectors. Independent fixtures use
 both production providers directly. These composition checks do not independently prove the
 primitives, and standard vectors do not validate GOST.
+
+### Hybrid link handshake
+
+On c25519 the link handshake is hybrid by default: one ML-KEM-1024 exchange on an ephemeral key joins
+the X25519 agreements. The construction is the Hybrid Forward Secrecy extension
+([noise_hfs_spec](https://github.com/noiseprotocol/noise_hfs_spec), revision 1, sections 4 and 5; its
+status is unofficial/unstable): the tokens e1 and ekem1 in the same patterns. The measure is switched
+by the KEM of the link (the flag -link-kem: suite, mlkem1024, none); GOST has no KEM and its link stays
+as it was.
+
+| Pattern | Pre-messages | First message | Second message |
+|---|---|---|---|
+| NNhfs | none | e, e1 | e, ee, ekem1 |
+| NKhfs | <- s | e, es, e1 | e, ee, ekem1 |
+| KKhfs | -> s, <- s | e, es, e1, ss | e, ee, ekem1, se |
+
+| Token | Sender | Receiver |
+|---|---|---|
+| e1 | (seed, ek) = GenerateKEM; send EncryptAndHash(ek) | ek = DecryptAndHash |
+| ekem1 | (K, ct) = Encapsulate(ek); send EncryptAndHash(ct); then MixKey(K) | ct = DecryptAndHash; K = Decapsulate(seed, ct); MixKey(K) |
+
+The name is `Noise_<NN|NK|KK>hfs_25519+MLKEM1024_JimichiXChaChaPoly_SHA256`. MixKey(K) is the same
+`NoiseKDF2(ck, K)` the agreements use; there is no combiner of our own.
+
+h and ck step by step, H = SHA-256, Enc(n, x) = the AEAD under the current k, number n and AD = h:
+
+| Step | ck, k | h |
+|---|---|---|
+| start | ck = h = H(name) | H(h, prologue); NK: H(h, S_R); KK: H(h, S_I), H(h, S_R) |
+| e | | H(h, e_I) |
+| es (NK, KK) | NoiseKDF2(ck, DH), n = 0 | |
+| e1 | | c1 = Enc(0, ek), H(h, c1); NN has no key yet: H(h, ek) |
+| ss (KK) | NoiseKDF2(ck, DH), n = 0 | |
+| payload 1 | | c2 = Enc(n, zeros), n = 1 in NK and 0 in KK, H(h, c2); in NN the zeros are clear |
+| e | | H(h, e_R) |
+| ee | NoiseKDF2(ck, DH), n = 0 | |
+| ekem1 | after sending, NoiseKDF2(ck, K), n = 0 | c3 = Enc(0, ct) under the key from ee, H(h, c3) |
+| se (KK) | NoiseKDF2(ck, DH), n = 0 | |
+| payload 2 | | c4 = Enc(0, zeros), H(h, c4) |
+| Split | i2r, r2i = NoiseKDF2(ck, nil) | SID = h |
+
+- The KK order follows the text of section 5: e1 goes after the first token that gives a key, "so that
+  the public key will be encrypted". The IKhfs row of the table in that section agrees; its KKhfs row
+  (e, e1, es, ss) does not, and under it ek would travel in the clear. The word "hfs" where the text
+  means e1 is a misprint. The order of the table gives the same Split keys and another h, so the tests
+  compare h and the messages, not the keys alone.
+- Section 4 does not state the order inside ekem1. It is derived: the receiver needs ct before MixKey,
+  so ct opens under the earlier key, and the sender encrypts it before MixKey.
+- ek and ct enter h and do not enter ck. K itself depends on ek (FIPS 203, algorithm 17). A substituted
+  ek or ct is caught by the tag c4 before the initiator gets a link.
+- The initiator does not confirm the SID of the responder: the first frame opens with empty associated
+  data and confirms ck only. The SID of a responder must not serve as a channel binding; link drops it.
+- One attempt per seed. When the initiator of a hybrid handshake does not take the second message, for
+  whatever reason, the state is closed: seed, e, ck and k are released, and a retry returns ErrState. An
+  ephemeral pair serves one execution (SP 800-227, 4.2). This is the exception to the rule that a
+  refusal changes nothing; the classical patterns and the end-to-end layer allow a retry as before.
+- The modulus of ek is checked in Encapsulate, when the answer is written. In NK and KK garbage never
+  reaches the KEM: a tag fails first. The first NN message has no tag, and any message with a valid ek
+  costs the responder one encapsulation.
+- Either side refuses a K whose size is not SecretSize, so a KEM that hands out less never passes for a
+  hybrid.
+
+Lifetimes: the seed lives in secmem from the writing of the first message to the reading of the second,
+K only until MixKey; both are released on completion, on an error and on Close. Copies inside the
+library remain ("Known gaps").
+
+The security argument, with C the ck before ekem1; the step NoiseKDF2(C, K) starts with PRK = HMAC(C, K):
+
+| | The curve falls, ML-KEM holds | ML-KEM falls, X25519 holds |
+|---|---|---|
+| The adversary knows | the recording, every agreement, C, ek, ct | the recording and K |
+| Step 1 | K is indistinguishable from random: IND-CCA2 (FIPS 203, 3.2) | C is pseudorandom after ee, the assumption Noise already makes |
+| Step 2 | the secret is the HMAC message, the key C is known and always 32 bytes: HMAC as a swap-PRF ([eprint 2023/861](https://eprint.iacr.org/2023/861), theorem 11) | the secret is the HMAC key: an ordinary PRF (the same paper, theorem 10) |
+| Step 3 | se, Split and the frame keys: a PRF on a secret ck | the same |
+| Result | the frame keys stay closed | no worse than the classical link |
+
+A combiner over the ciphertexts (SP 800-227, 4.6.3) is not needed: no hybrid KEM is offered outside, an
+ML-KEM pair serves one handshake, and a changed ek or ct breaks h. No "NIST-approved combiner" is
+claimed: Noise extracts the secrets along a chain, not all at once (SP 800-227, 4.6.2). The nearest
+published results are the nested combiner N ([eprint 2018/903](https://eprint.iacr.org/2018/903), 3.3)
+and PQNoise ([eprint 2022/539](https://eprint.iacr.org/2022/539)); neither covers these patterns
+literally.
+
+Assumptions:
+- no proof of NKhfs and KKhfs themselves with X25519 and ML-KEM was found; the argument above is a
+  composition;
+- HMAC-SHA-256 is a PRF both by its key and by its message, against a quantum adversary as well;
+- XChaCha20-Poly1305 stands in for a Noise cipher, as in the classical profile;
+- HFS is not a standard; the KK order and the order inside ekem1 are chosen as stated above;
+- the generator of the OS is sound: GenerateKEM and Encapsulate draw from crypto/rand, and the strength
+  of at least 256 bits FIPS 203 (3.3) requires for ML-KEM-1024 is not checked;
+- static keys are not hidden from an adversary who broke the curve: ek is encrypted under the key from
+  es, so the tag c1 tests a candidate node key. This reveals nothing new: the KK address is clear in the
+  header and the address of a node is visible as its IP;
+- the authentication of a node stays on X25519 and Ed25519. The measure does not stop an adversary who
+  breaks the curve during the handshake: that takes post-quantum signatures
+  ([#259](https://github.com/jimichi-org/jimichi/issues/259)) and a static KEM in NK and KK
+  ([#263](https://github.com/jimichi-org/jimichi/issues/263)).
+
+Known answers: the full messages, h and ck after every token and the Split keys of the three patterns
+were computed by a separate Python implementation (FIPS 203 from the text of the standard, X25519 and
+ChaCha20-Poly1305 of the cryptography package) and are kept in noise/testdata/hybrid.json; the link
+tests pin the same handshakes under the real prologue.
 
 ### KK handshake
 
@@ -660,7 +861,7 @@ data record), stale. The epoch grows with every change of session.
 | waiting | kk2 is awaited for 60 s from the moment kk1 was stored, otherwise a new handshake with a fresh e_I | none |
 | copies | a kk2 equal byte for byte to the accepted one is a copy; any other kk2 is refused without a change of state | a kk1 equal byte for byte to the accepted one is a copy; a kk1 whose E_I is in the ring of the last 64 seen (filled after a successful Open, the oldest pushed out) is a replay |
 | new handshake | after going stale, or when the record numbers ran out | a fresh kk1 that opens replaces the session if there is none, it is unconfirmed or it is stale; otherwise it is refused |
-| first records | right after kk2 a data record (real or dummy): the confirmation for the responder | real messages only after the confirmation, dummies at any time |
+| first records | right after kk2 a data record (real or dummy): the confirmation for the responder; may answer an opened ask of the responder with a new record | real messages only after the confirmation, dummies at any time; every dummy before the confirmation carries an ask |
 | going stale | 450 answered fetches (90 s at a 200 ms period) without an opened record of the responder | the same without a record of the initiator; a stale responder seals nothing, so the initiator goes stale too and starts a handshake the responder will accept |
 
 An opened record clears staleness. A session in which each side puts a record more often than
@@ -703,7 +904,7 @@ ctx_n   = NewContext(e2e/step, SID, [d], u32be(n))      d: 0x01 i2r, 0x02 r2i
 mk_n    = DeriveKey(ck_n, e2e/step/key,  ctx_n, 32)
 ck_n+1  = DeriveKey(ck_n, e2e/step/next, ctx_n, 32)     ck_n released at once
 record  = 03 | u32be(n) | AEAD(mk_n).Seal(nonce 0, inner, ad = 03 | u32be(n))
-inner   = flags (bit 0: dummy, the rest 0) | u16be(length) | body | zeroes, 371 bytes in all
+inner   = flags (bit 0: dummy, bit 1: ask, the rest 0) | u16be(length) | body | zeroes, 371 bytes in all
 ```
 
 - The sender assigns n when it seals and never uses it twice; a repeated record is a copy of the
@@ -722,6 +923,18 @@ inner   = flags (bit 0: dummy, the rest 0) | u16be(length) | body | zeroes, 371 
   new handshake. With a fetch every 200 ms this takes at most 2 x 90 s plus the 60 s wait for kk2.
 - A dummy record is empty. Non-zero padding, extra flag bits, a length above 368 and a dummy
   with a body are refused. A real record and a dummy one cost the same provider calls.
+- Bit 1 (ask) is set only together with bit 0 and only in the r2i direction: every dummy of the
+  responder before its confirmation carries it. Its confirming record may have been lost at the
+  mailbox when handed out, and the initiator may answer with a new record (ARCHITECTURE,
+  "Conversation"). Flags 02 and an ask in a record of the initiator are refused as a record that
+  does not open, without a change of state. The bytes of records without bit 1 are as before.
+- A discarded seal (a drain slot of the conversation): the sender seals a dummy with the work of an
+  ordinary record under a key off the chain, from the same ck_n with the direction d | 0x80 and,
+  for n, a counter of such seals, and erases the result. ck_n and n stay, so the numbers run on and
+  the receiver sees nothing of it. The direction gives this key to no record, the counter gives it
+  to one seal. A confirming record still due and an open ask stay as they were.
+- Mixed versions are not supported: a side that knows only bit 0 refuses an ask as a record that
+  does not open.
 - Forward secrecy per record. There is no post-compromise recovery (no DH ratchet); a new
   handshake after going stale gives it as a side effect, not on a schedule.
 
@@ -972,7 +1185,11 @@ multiplication. The cost is the same as for a check by the tag of a region: one 
   allows, four more that it gives back right before it makes the next key: one for the key,
   three for its key pair check. It takes them at start, after the pair checks of its keys, after
   each rotation and, if there was no room then, again once the replaced key is released. It does
-  not take a new onion key whose page is not locked.
+  not take a new onion key whose page is not locked. The limit is sized for one setup at a time:
+  one circuit through a rotating node with -auth, which answers the client and extends the circuit
+  itself, peaks at 17 pages on c25519 with the hybrid link and at 16 on GOST (68 and 64 KiB; a test under
+  the real limit fails on any other peak). A foreign handshake running along
+  with an extension is outside it, with the KEM of the link and without it.
 - Every measure is switched by configuration, so its contribution can be measured:
 
 | Flag | What it turns on |
@@ -1056,6 +1273,15 @@ The measure secret (secmem.Secret over runtime/secret):
   on the heap, while the node signing key lives as long as the process. The copies inside SHA-512
   and edwards25519 remain and are listed under "Known gaps". A test checks the public key and the
   signatures against ed25519.NewKeyFromSeed.
+- ML-KEM-1024 in c25519: crypto/mlkem. The expanded key is a struct of 12416 bytes on the Go heap
+  with d, z and the vector s, behind the single pointer of mlkem.DecapsulationKey1024, and the
+  library gives no way to wipe it. The provider checks the shape before the expansion (type,
+  package, one pointer, size), compares the first 64 bytes with the seed in constant time after it,
+  and clears all 12416 bytes after the operation unless zeroing is off at that moment. With another
+  shape GenerateKEM and Decapsulate refuse (`c25519: crypto/mlkem key layout changed`) under any
+  policy. The K of an encapsulation is a slice with a capacity of 64 bytes, whose second half is the
+  randomness r, so the slice is cleared over its whole capacity. Internal tests check the shape, the
+  clearing with zeroing on and off, the refusal of a substituted shape, and the capacity.
 - PasswordKey in c25519: golang.org/x/crypto/argon2 (IDKey). The 64 MiB matrix lies on the Go
   heap and the four lanes run in goroutines of their own, so the processor time is about four
   times the wall time. The stretch runs under secmem.Secret, and the lane goroutines inherit the
@@ -1102,6 +1328,9 @@ the copies live long:
 | crypto/ecdh | the X25519 scalar, the node's link and onion keys, the client identity key and the DerivePair private key while its public key is computed included, and the shared secret, the static-static one (ss) included, which is the same for every handshake of a pair of static keys before the KDF | until the freed heap memory is reused, which can be after the key itself was released |
 | x/crypto hkdf, crypto/hmac | the HMAC pads (key XOR a constant) holding the PRK, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the ratchet chain keys; the SHA-256 state holding the X25519 shared secret and the second secret of MixKey; the last derived block, mk_n included, and in DerivePair the unclamped private key, equivalent to it | until the heap memory is reused; the provider zeroes its own copy of the PRK unless zeroing is off (-keymem none or a list without zero); in the end-to-end layer (records and the handshake, both sides) and the container the calls run under secmem.Secret, and the heap is erased when freed: in the container by a forced collection before Open, Prepare and Write return, in the end-to-end layer at the next natural collection |
 | Ed25519 generation and signing | the SHA-512 state with the seed or the nonce prefix, a copy of the scalar in edwards25519 | until the heap memory is reused; generation and signing always wipe their own scalars and digests, -keymem none included |
+| crypto/mlkem, expansion of the seed (GenerateKEM and again Decapsulate; `kemKeyGen1024`) | σ, the second half of the SHA3-512 output over d: it gives back s and e, so it is equivalent to the decapsulation key; the PRF output for s and e; e in NTT form; products with s; the SHA-3 and SHAKE states with d and σ | until the heap or stack memory is reused; the provider wipes the expanded key itself (d, z, s) unless zeroing is off, never these copies |
+| crypto/mlkem, decapsulation (`kemDecaps1024`, `pkeDecrypt1024`, the re-encryption in `pkeEncrypt1024`) | the product with s, w, m', K' and r, the polynomials made from r, the SHA-3 and SHAKE states with m' and z; for a valid ct K' is K itself | the same; the provider wipes the slice returned with K |
+| crypto/mlkem, encapsulation (`kemEncaps1024`, `pkeEncrypt1024`) | m, the polynomials y, e1 and e2, the SHA-3 states with m; m and the public ek give back K | the same; the provider wipes the slice with K and r |
 | Kuznyechik (crypto/gost/internal/kuznyechik) | the round keys in the cipher struct on the Go heap, the first two being the key itself | the whole life of the circuit or link; Destroy wipes them unless zeroing is off (-keymem none or a list without zero) |
 | gogost, KDF | the HMAC-Streebog pads holding the VKO secret, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the ratchet chain keys, and the DerivePair secret, one state per call; the Streebog message buffer holding the second secret of MixKey; the last block Streebog computed, kept in the working buffer of the hash and in a temporary block after Sum, half of which is the output: a copy of the KEK, of every Agree, MixKey and DeriveKey output and of every DerivePair candidate, the last of which is the private key taken | until the heap memory is reused; the provider assembles the MixKey seed in a secmem buffer and, unless zeroing is off (-keymem none or a list without zero), zeroes the slices the library returns, not the buffers inside it; in the end-to-end layer and the container under secmem.Secret, as in the hkdf row |
 | gogost, MGM (hop, link, record) | the MGM working buffers (bufP, bufC, padded, sum) with the plaintext and the ciphertext of a layer or frame | for a hop and a link until the heap memory is reused; for an end-to-end record and a container region under secmem.Secret |
@@ -1112,6 +1341,9 @@ the copies live long:
 | end-to-end layer | plaintexts: the body passed to Seal, the body Receive returns, bodies in the Messages channel unread when the conversation ends (e2e zeroes its own record buffer and allocates it under secmem.Secret) | with the caller; the copy Receive returns is allocated under Secret and erased once the receiver drops it, and by contract the receiver zeroes it; a body the full inbox does not take is zeroed |
 | -peer client and mailbox | the copy of a body in the outbox until PutStored and the records held before pinning (ciphertext), which the conversation driver zeroes once stored or when the conversation ends; stack copies of mailbox.Request with F; at the mailbox the copy of F in the block buffer of the QueueID hash (on c25519 on the stack of the handler goroutine, on GOST on the heap), and on GOST the MGM working buffers of the exit layer (the gogost MGM row); the cell and the link buffer hold only the ciphertext of the exit layer | until the heap memory is reused; the copies of a request in client.Client (the queue of the fixed schedule: after the seal, when a full queue drops one, and at Close), a reply its full channel drops and the frame of wire.Circuit.Seal are zeroed under zeroing, so is the opened frame of the exit's OpenLast; a payload the exit does not deliver (a replayed cell, an exit without Deliver) and the QueueID transcript always |
 | -exit echo, the relay default | the delivered payload, which the exit sends back as its reply; the frame sealReply wraps it in; the plaintext reply OpenExit gives the client and the last opened layer it was cut from, which OpenExit does not zero under any policy | until the heap memory is reused; cmd/client does not zero the reply, which would gain nothing: it holds the message for the whole run; the mailbox exit zeroes the payload it is given |
+
+Once the seed is released, copies of the decapsulation key remain in memory: wiping the expanded key
+does not reach them, and the KEM operations do not run under secmem.Secret.
 
 gogost arithmetic on math/big is not constant time. The node's link and onion keys could leak
 through VKO timing to an adversary who times the node's responses; side-channel attacks are
@@ -1202,7 +1434,19 @@ end up in a core dump. Locking all process memory is planned
 
 The target `-target stretch` of the same assay (EXPERIMENT, block 4) searches for the password,
 the BLAKE2b block H0, the HMAC-Streebog blocks with ipad and opad and the stretch output W after
-vault.Open in two representations; it has no series yet.
+vault.Open in two representations. The series cae1ad0, 30 processes per endpoint:
+
+| Policy | c25519 | GOST |
+|---|---|---|
+| none | the password and W 30 of 30, H0 22 to 29 of 30 | the password, ipad, opad and W 30 of 30 |
+| offheap,lock,dontdump,zero | W 30 of 30, H0 at most 3 of 30 | not found |
+| offheap,lock,dontdump,secret | W 30 of 30 | the password, ipad, opad and W 30 of 30 |
+| all | not found | not found |
+
+The table is the view of resident private pages; not found means 0 of 30 at every endpoint, upper
+bound 0.114. These are two views of the own process and exact contiguous bytes only: the Argon2id
+matrix, the U blocks and T_1, k_s and the identity key were not searched, swap was not observed, and
+there was no external memory acquisition.
 
 The cooperative `lab -set keymem` assay (EXPERIMENT, block 4) counts only exact representations
 of three client circuit cell keys in parsed Object payloads of a voluntary Go 1.27.5 export.

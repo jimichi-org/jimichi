@@ -2,6 +2,7 @@ package wire_test
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
@@ -31,6 +32,19 @@ func (c *callCounter) NoiseDH(priv *secmem.Buffer, peerPub []byte) (*secmem.Buff
 func (c *callCounter) NoiseKDF2(ck, input *secmem.Buffer) (*secmem.Buffer, *secmem.Buffer, error) {
 	c.n("NoiseKDF2")
 	return c.p.NoiseKDF2(ck, input)
+}
+func (c *callCounter) KEMInfo() jcrypto.KEMInfo { c.n("KEMInfo"); return c.p.KEMInfo() }
+func (c *callCounter) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	c.n("GenerateKEM")
+	return c.p.GenerateKEM()
+}
+func (c *callCounter) Encapsulate(peerPub []byte) (*secmem.Buffer, []byte, error) {
+	c.n("Encapsulate")
+	return c.p.Encapsulate(peerPub)
+}
+func (c *callCounter) Decapsulate(priv *secmem.Buffer, ciphertext []byte) (*secmem.Buffer, error) {
+	c.n("Decapsulate")
+	return c.p.Decapsulate(priv, ciphertext)
 }
 func (c *callCounter) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
 	c.n("GenerateEphemeral")
@@ -133,4 +147,40 @@ func TestCellPathCreatesNoKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+// the counter names every KEM operation, so a KEM call on the cell path would
+// not go by unseen
+func TestCallCounterSeesTheKEM(t *testing.T) {
+	for _, base := range []jcrypto.CryptoProvider{c25519.New(), gost.New()} {
+		p := &callCounter{p: base, calls: make(map[string]int)}
+		callKEM(t, p)
+		for _, name := range []string{"KEMInfo", "GenerateKEM", "Encapsulate", "Decapsulate"} {
+			if p.calls[name] != 1 {
+				t.Errorf("%s: %d calls of %s counted, want 1", base.Suite(), p.calls[name], name)
+			}
+		}
+	}
+}
+
+func callKEM(t *testing.T, p jcrypto.CryptoProvider) {
+	t.Helper()
+	info := p.KEMInfo()
+	priv, pub, err := p.GenerateKEM()
+	sent, ct, errE := p.Encapsulate(pub)
+	got, errD := p.Decapsulate(priv, ct)
+	if !info.Valid() {
+		for _, err := range []error{err, errE, errD} {
+			if !errors.Is(err, jcrypto.ErrNoKEM) {
+				t.Fatalf("%v, want %v", err, jcrypto.ErrNoKEM)
+			}
+		}
+		return
+	}
+	if err != nil || errE != nil || errD != nil {
+		t.Fatal(err, errE, errD)
+	}
+	priv.Release()
+	sent.Release()
+	got.Release()
 }

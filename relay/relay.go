@@ -83,6 +83,10 @@ type Config struct {
 	// authentication
 	Peers          func(addr string) (Peer, bool)
 	AllowAnonymous bool
+
+	// the KEM of its links in both directions, which every node and client of a
+	// network must set alike; zero takes the one of the suite
+	LinkKEM link.KEM
 }
 
 type Peer = link.Peer
@@ -137,7 +141,8 @@ type Counters struct {
 	// kind or one it could not wrap, a cell with no room in its queue, a cell it
 	// could not write to either neighbour, or a reply the exit could not seal.
 	// a write that ran into its deadline is such a failed write and is counted
-	// here and in TimedOut; a circuit closed for idleness or age is not
+	// here and in TimedOut; a circuit closed for idleness or age is not. each
+	// circuit counts at most once, whichever part of the node finds it broken
 	Broken uint64
 
 	AcceptRetries uint64
@@ -192,6 +197,7 @@ type circuit struct {
 	bwd      *pacer
 	fwdDelay *delayer
 	bwdDelay *delayer
+	broken   atomic.Bool
 
 	born time.Time
 	// time since born of the last cell either way, on the monotonic clock
@@ -218,6 +224,9 @@ func New(cfg Config) (*Relay, error) {
 	}
 	if cfg.Peers != nil && !pki.ValidAddr(cfg.Addr) {
 		return nil, errors.New("relay: authenticated links need the local roster address")
+	}
+	if cfg.LinkKEM, err = cfg.LinkKEM.Resolve(cfg.Provider); err != nil {
+		return nil, fmt.Errorf("relay: %w: %w", link.ErrHandshake, err)
 	}
 	cfg.StaticPub = bytes.Clone(cfg.StaticPub)
 	cfg.Identity = bytes.Clone(cfg.Identity)
@@ -399,7 +408,7 @@ func (r *Relay) handle(conn net.Conn, src netip.Addr) {
 	}
 	lc, err := link.AcceptWithConfig(conn, r.cfg.Provider, link.AcceptConfig{
 		Local: link.Local{StaticPriv: r.cfg.StaticPriv, StaticPub: r.cfg.StaticPub, Identity: r.cfg.Identity, Addr: r.cfg.Addr},
-		Peers: r.cfg.Peers, AllowAnonymous: r.cfg.AllowAnonymous,
+		Peers: r.cfg.Peers, AllowAnonymous: r.cfg.AllowAnonymous, KEM: r.cfg.LinkKEM,
 	})
 	r.handshakeDone(src)
 	if err != nil {
@@ -429,7 +438,7 @@ func (r *Relay) handle(conn net.Conn, src netip.Addr) {
 		}
 		if err := r.route(&cell, lc, src); err != nil {
 			if errors.Is(err, errBroken) {
-				r.stats.add(&r.stats.Broken)
+				r.brokeOn(lc)
 				return
 			}
 			r.stats.add(&r.stats.Dropped)
@@ -582,6 +591,26 @@ func writeFailure(err error) error {
 
 func lostToTeardown(err error) bool { return errors.Is(err, net.ErrClosed) }
 
+// every part of the node that finds a circuit broken comes here, and only the
+// first counts it
+func (r *Relay) broke(c *circuit) {
+	if c.broken.CompareAndSwap(false, true) {
+		r.stats.add(&r.stats.Broken)
+	}
+}
+
+func (r *Relay) brokeOn(lc *link.Conn) {
+	r.mu.Lock()
+	id, ok := r.owners[lc]
+	c := r.circuits[id]
+	r.mu.Unlock()
+	if !ok || c == nil {
+		r.stats.add(&r.stats.Broken)
+		return
+	}
+	r.broke(c)
+}
+
 // a circuit dies with the link it came in on; closing the link onwards makes the
 // next relay do the same, so a break anywhere reaches both ends of the chain
 func (r *Relay) teardown(from *link.Conn) {
@@ -631,25 +660,25 @@ func (r *Relay) backward(c *circuit) {
 		// check, and any break in it ends the circuit
 		hdr, err := cell.Header()
 		if err != nil || hdr.Kind != wire.KindData || !c.bwdSeq.Next(hdr.Counter) {
-			r.stats.add(&r.stats.Broken)
+			r.broke(c)
 			return
 		}
 		out, err := c.hop.Wrap(&cell, c.inbound)
 		if err != nil {
-			r.stats.add(&r.stats.Broken)
+			r.broke(c)
 			return
 		}
 		c.touch()
 		if c.bwdDelay != nil {
 			if !c.bwdDelay.push(out, true) {
-				r.stats.add(&r.stats.Broken)
+				r.broke(c)
 				return
 			}
 			continue
 		}
 		if c.bwd != nil {
 			if !c.bwd.push(out, true) {
-				r.stats.add(&r.stats.Broken)
+				r.broke(c)
 				return
 			}
 			continue
@@ -657,7 +686,7 @@ func (r *Relay) backward(c *circuit) {
 		if err := c.writeBack(out); err != nil {
 			r.stats.timeout(err)
 			if !lostToTeardown(err) {
-				r.stats.add(&r.stats.Broken)
+				r.broke(c)
 			}
 			return
 		}
@@ -725,8 +754,8 @@ func (r *Relay) setup(cell *wire.Cell, hdr wire.Header, from *link.Conn, src net
 	r.mu.Unlock()
 
 	if c.isExit {
-		c.bwd = r.newPacer(from)
-		c.bwdDelay = r.newDelayer(from, c.bwd, c.writeBack)
+		c.bwd = r.newPacer(c, from)
+		c.bwdDelay = r.newDelayer(c, from, c.bwd, c.writeBack)
 		r.watch(c)
 		return nil
 	}
@@ -762,8 +791,6 @@ func (r *Relay) extend(c *circuit, layer *wire.SetupLayer, index int) error {
 	var peer Peer
 	if r.cfg.Peers != nil {
 		known, ok := r.cfg.Peers(layer.NextAddr)
-		// link.Dial reads a missing key as an anonymous link, so an empty one
-		// counts as unknown
 		if !ok || len(known.LinkPub) == 0 {
 			r.stats.add(&r.stats.RefusedExtend)
 			return errNotPeer
@@ -791,14 +818,13 @@ func (r *Relay) extend(c *circuit, layer *wire.SetupLayer, index int) error {
 	}
 	// KK binds both roster identities and static keys before the setup leaves;
 	// the explicit baseline has no peer roster and uses NN
-	var conn *link.Conn
+	dial := link.DialConfig{Anonymous: true, KEM: r.cfg.LinkKEM}
 	if r.cfg.Peers != nil {
-		conn, err = link.DialPeer(raw, r.cfg.Provider, link.Local{
+		dial = link.DialConfig{Local: &link.Local{
 			StaticPriv: r.cfg.StaticPriv, StaticPub: r.cfg.StaticPub, Identity: r.cfg.Identity, Addr: r.cfg.Addr,
-		}, peer)
-	} else {
-		conn, err = link.Dial(raw, r.cfg.Provider, nil, nil)
+		}, Peer: peer, KEM: r.cfg.LinkKEM}
 	}
+	conn, err := link.DialWithConfig(raw, r.cfg.Provider, dial)
 	if err != nil {
 		if errors.Is(err, link.ErrHandshake) {
 			r.stats.add(&r.stats.FailedExtend)
@@ -824,26 +850,26 @@ func (r *Relay) extend(c *circuit, layer *wire.SetupLayer, index int) error {
 	c.nextRaw = raw
 	// both pacers start only once the circuit is complete here, so a failed
 	// extend has no writer on the inbound link left to stop
-	c.fwd = r.newPacer(conn)
-	c.bwd = r.newPacer(c.in)
-	c.fwdDelay = r.newDelayer(conn, c.fwd, c.write)
-	c.bwdDelay = r.newDelayer(c.in, c.bwd, c.writeBack)
+	c.fwd = r.newPacer(c, conn)
+	c.bwd = r.newPacer(c, c.in)
+	c.fwdDelay = r.newDelayer(c, conn, c.fwd, c.write)
+	c.bwdDelay = r.newDelayer(c, c.in, c.bwd, c.writeBack)
 	go r.backward(c)
 	return nil
 }
 
-func (r *Relay) newPacer(out *link.Conn) *pacer {
+func (r *Relay) newPacer(c *circuit, out *link.Conn) *pacer {
 	if r.cfg.Period <= 0 {
 		return nil
 	}
-	return newPacer(out, r.cfg.Period, r.cfg.QueueCells, &r.stats)
+	return newPacer(out, r.cfg.Period, r.cfg.QueueCells, &r.stats, func() { r.broke(c) })
 }
 
-func (r *Relay) newDelayer(out *link.Conn, next *pacer, write func(*wire.Cell) error) *delayer {
+func (r *Relay) newDelayer(c *circuit, out *link.Conn, next *pacer, write func(*wire.Cell) error) *delayer {
 	if r.cfg.Delay <= 0 {
 		return nil
 	}
-	return newDelayer(r.cfg.Delay, r.cfg.QueueCells, &r.stats, out, func(q queued) error {
+	return newDelayer(r.cfg.Delay, r.cfg.QueueCells, &r.stats, out, func() { r.broke(c) }, func(q queued) error {
 		if next != nil {
 			if !next.push(q.cell, q.forwarded) {
 				return errQueueFull

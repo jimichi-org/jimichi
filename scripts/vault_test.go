@@ -101,7 +101,7 @@ case "$args" in
     for c in a b; do [ -e "$STAND/$c.deployed" ] && echo "client-$c-$(st $c.gen 0)"; done; true ;;
   *"get pod relay-"*"-o go-template"*) printf '1|relay|-suite;$(JIMICHI_SUITE);|jimichi-config/suite' ;;
   *"get pod client-"*"-o go-template"*) printf '1|client|-suite;$(JIMICHI_SUITE);|jimichi-config/suite' ;;
-  *"logs pod/relay-"*) echo "2026/11/27 12:00:00 relay listening on 0.0.0.0:9000 suite=c25519, roster 5" ;;
+  *"logs pod/relay-"*) echo "2026/11/27 12:00:00 relay listening on 0.0.0.0:9000 suite=c25519, link_kem=mlkem1024, roster 5" ;;
   *"get deployment client-"*)
     [ -e "$STAND/$which.deployed" ] || exit 1
     printf 'app=client,client=%s,' "$which" ;;
@@ -180,7 +180,7 @@ reply() { code="$1"; text="$2"; }
 opened() {
   echo "$1" >"$STAND/$which.vol"
   line "vault opened"
-  line "circuit of 3 hops among 5 listed nodes to the mailbox, request period 200ms"
+  line "circuit of 3 hops among 5 listed nodes to the mailbox, request period 200ms, link_kem=mlkem1024"
 }
 if [ -n "${INTERRUPT:-}" ] && [ "$method $path" = "PUT /vault/init" ]; then
   while [ ! -s "$STAND/main" ]; do sleep 0.1; done

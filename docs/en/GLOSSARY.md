@@ -13,6 +13,9 @@ English | [Русский](../ru/GLOSSARY.md)
 | Rogue node | a node the adversary holds: a compromised one or one inserted with a valid certificate |
 | Fixed chain | the first nodes of the list in the listed order instead of a random choice, for measurements that need a known path |
 | Ephemeral key | a key that lives for one session; its buffer is zeroed afterwards, while the copies the libraries made stay on the heap until that memory is reused (CRYPTO, "Known gaps") |
+| KEM | key encapsulation mechanism: from the public key of the recipient the sender makes a secret and a ciphertext, and the recipient gets the same secret out of the ciphertext with the private key (CRYPTO, "KEM") |
+| ML-KEM | the lattice KEM of FIPS 203; ML-KEM-1024 in the c25519 suite, the GOST suite has no KEM |
+| Hybrid | an exchange whose key is derived from two secrets, a classical agreement and a KEM, so that exposing the key takes breaking both halves |
 | UKM | the VKO factor binding an agreed secret to a session; in the GOST suite it is the first 8 bytes of the transcript hash |
 | Transcript | the public data of one key exchange in an unambiguous layout: the version, the parameters of the exchange, the public keys of both sides and, when nodes are authenticated, the identity key of the node (CRYPTO, "Key derivation") |
 | Key context | the transcript hash together with the suite (Context); it enters every agreement and every key derivation, and the provider derives no key without it |
@@ -27,6 +30,8 @@ English | [Русский](../ru/GLOSSARY.md)
 | Load mark | load_flagged of a row: foreign cores above a limit in the guest or on the host, or a gap in the host record; the run stays in the medians, with the median without the marked runs next to them |
 | Unlinkability | the property that an observer cannot link sender and recipient |
 | Forward secrecy | compromise of a long-term key does not expose past sessions |
+| Post-quantum | of a primitive: expected to hold against an adversary with a large quantum computer; of the primitives here only ML-KEM-1024 is, in the link handshake on c25519, so neither suite is as a whole (THREAT_MODEL, "What rests on the elliptic curves") |
+| Hybrid scheme | a classical and a post-quantum primitive combined so that the result holds while at least one of them does; the link handshake on c25519 is one (CRYPTO, "Hybrid link handshake"), the other layers are planned ([#261](https://github.com/jimichi-org/jimichi/issues/261)) |
 | KK pattern | a handshake in which both sides know each other's static keys in advance: each of the two messages carries a fresh ephemeral key and mixes in agreements with the peer's keys; in the end-to-end layer these are the records kk1 and kk2 (CRYPTO, "End-to-end layer") |
 | Hash ratchet | the key chain of one direction: every step derives a record key and the next chain key and wipes the previous one, so compromise of the current key does not expose past records; it gives no post-compromise recovery |
 | KCI | key compromise impersonation: whoever knows a side's private key poses as someone else to that side; in KK this forges kk1, and the session rules reduce it to resetting a session that is absent, unconfirmed or stale |
@@ -36,8 +41,10 @@ English | [Русский](../ru/GLOSSARY.md)
 | Queue | the queue of records of one client at the mailbox; its identifier is the first 16 bytes of the hash of the fetch capability, and the first put into it creates it |
 | Fetch capability (F) | 16 random bytes of the queue owner: whoever knows them takes records off the queue; the mailbox sees F in every request and keeps only the queue identifier |
 | Record | an end-to-end ciphertext of a constant 392 bytes: the handshake record kk1 or kk2, or data under a ratchet key |
-| Dummy record | a data record with an empty body that the client puts when no message waits; the mailbox and the nodes cannot tell it from a real one |
+| Dummy record | a data record with an empty body that the client puts when no message waits; after the responder's confirmation neither the mailbox nor the nodes can tell it from a real one by the record itself; before it the mailbox knows that the responder's data records are dummies (ARCHITECTURE, subsection "Conversation") |
 | Sticky record | the one record a client puts as copies of the same bytes on every tick until the mailbox answers that it stored it: a handshake record or the probe after a refused put |
+| Drain slot | a request with cover puts whose tag is D - 1 modulo D (-drain-every): it carries no put, so a backlog in the peer's queue drains; if the tick would have sealed a new record, the slot does the same work and erases the result, and no record number is taken (ARCHITECTURE, "Conversation") |
+| Responder's ask | bit 1 of the flags of a dummy record of the responder before its confirmation; without cover puts the responder puts one after a lost fetch, and the initiator may answer with a new record, at most 2 times per epoch (CRYPTO, "Hash ratchet") |
 | Contact card | the public data of a client for one contact: the suite, the mailbox address, the queue and the static key; the text `<suite>:<base64>`, its hash card_hash |
 | Pin | the client takes a contact card once per process and afterwards refuses any other and stops |
 | Client container | a client file of a constant size, 8224 bytes: the salt and two regions, each holding a volume or an empty volume. The file holds no keys, while the file and a volume password reproduce the identity key and F (ARCHITECTURE, "Client container") |
@@ -73,12 +80,13 @@ English | [Русский](../ru/GLOSSARY.md)
 | Cooperative known-secret exposure assay | exact-byte matching of three known client cell keys in one evaluated runtime-export Object view; no unknown-key discovery, external acquisition or proof of erasure (EXPERIMENT, block 4) |
 | ROC, AUC | the error curve and the area under it, the measure of success of the correlation attack and of the cell distinguisher |
 | Discriminant | a linear rule that turns the features of a cell into one number, its score: w = S_t^-1 (mu1 - mu0), trained on the training runs (EXPERIMENT, "Traffic indistinguishability") |
+| Silent flow | a flow of the silent set that is open for the whole window and sends by the client mode, cover or slots, while the harness hands it no message; the silent flows are drawn at random from a seed stream of their own (EXPERIMENT, block 7) |
 | Cell labels | the truth "the cell carries a message" for every data cell of a client; a wrapper of the client's provider in the lab gives it, and the observer has no access to it (EXPERIMENT, block 7) |
 | Rank of the true sender | for an exit flow, the number of entry flows scoring no lower than the true one, averaged over the exit flows; 1 when the true one is the only best |
 | Degree of anonymity | the entropy of the adversary's distribution of the sender divided by log2 F, from 0 to 1; computed from ranks, an upper bound, and from the posterior distribution (EXPERIMENT, "Linking sender and recipient") |
 | Effective anonymity set size | 2^H, the number of equally likely candidates with the same entropy H, from 1 to F |
 | Bootstrap | a resampling method for confidence intervals |
-| Echo topology | the measured path in which the last relay of the chain returns each message as an echo; the main, rates and paced sets (block 1), cover (block 7), mark, perf and the three-relay echo of keymem run over it (EXPERIMENT) |
+| Echo topology | the measured path in which the last relay of the chain returns each message as an echo; the main, rates and paced sets (block 1), cover and silent (block 7), mark, perf and the three-relay echo of keymem run over it (EXPERIMENT) |
 | Conversation topology | the measured path of K conversations: 2K -peer clients over one chain of Hops relays whose last relay holds the mailbox, with taps only on the entry links of the clients (EXPERIMENT, block 1, "Conversation topology") |
 | Side A, side B | the load roles of a conversation: A sends messages, B answers each one; the protocol picks the initiator of the end-to-end layer, not the harness |
 | Client entry | the TCP connection of a client to the first relay; after a circuit rebuild a new connection through the same tap |

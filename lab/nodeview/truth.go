@@ -157,7 +157,8 @@ func (p *privateCapture) beforeSeal(tag keyTag, nonce, plain, ad []byte) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(plain) != 371 || len(ad) != 5 || ad[0] != 3 || plain[0] > 1 {
+	// flags 03 are the dummy of a responder not yet confirmed, which asks
+	if len(plain) != 371 || len(ad) != 5 || ad[0] != 3 || plain[0] != 0 && plain[0] != 1 && plain[0] != 3 {
 		p.latch(ReasonLabel)
 		return
 	}
@@ -172,7 +173,7 @@ func (p *privateCapture) beforeSeal(tag keyTag, nonce, plain, ad []byte) {
 		p.latch(ReasonContract)
 		return
 	}
-	p.dummy[tag.context] = plain[0] == 1
+	p.dummy[tag.context] = plain[0]&1 == 1
 }
 func (p *privateCapture) afterSeal(tag keyTag, nonce, out, ad []byte) {
 	if tag.purpose != "setup" && tag.purpose != "e2e/step/key" {

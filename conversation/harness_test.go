@@ -232,8 +232,10 @@ type testPeer struct {
 	c        *Conversation
 	up, down int
 	paused   bool
-	got      []string
-	events   []Event
+	// runs the tick of the peer when set, to look at it from both sides
+	around func(tick func())
+	got    []string
+	events []Event
 	// the ticks Dial was called on, and what it answers
 	dials   []int
 	dialErr error
@@ -348,7 +350,11 @@ func (n *testNet) step() {
 	}
 	for _, pr := range n.peers {
 		if !pr.paused {
-			pr.c.onTick()
+			if pr.around != nil {
+				pr.around(pr.c.onTick)
+			} else {
+				pr.c.onTick()
+			}
 			pr.settle()
 		}
 	}

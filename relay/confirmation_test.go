@@ -15,6 +15,7 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/noise"
 	"github.com/jimichi-org/jimichi/wire"
 )
@@ -120,13 +121,15 @@ func TestPeerFirstFlightAndPaddingCreateNoCircuit(t *testing.T) {
 					ipriv.Release()
 					local = compromisedResponder{p, s.r.cfg.StaticPriv, ipub, s.pub}
 				}
-				header := append([]byte{4, 2, byte(len(selected))}, []byte(selected)...)
-				hs, err := noise.NewNoise(noise.NoiseConfig{Provider: p, Pattern: noise.KK, Initiator: true, Prologue: linkPrologue(p, "kk", header), Local: local, RemoteStatic: s.pub})
+				version, size := HelloFormat(p, link.KEMDefault)
+				header := append([]byte{version, 2, byte(len(selected))}, []byte(selected)...)
+				pattern, payload := kkHello(p, len(header), len(ipub))
+				hs, err := noise.NewNoise(noise.NoiseConfig{Provider: p, Pattern: pattern, Initiator: true, Prologue: linkPrologue(p, "kk", header), Local: local, RemoteStatic: s.pub})
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer hs.Close()
-				first, err := hs.WriteMessage(make([]byte, 528-len(header)-len(ipub)-16))
+				first, err := hs.WriteMessage(make([]byte, payload))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -151,7 +154,7 @@ func TestPeerFirstFlightAndPaddingCreateNoCircuit(t *testing.T) {
 				if _, err := raw.Write(flight); err != nil {
 					t.Fatal(err)
 				}
-				answer := make([]byte, 528)
+				answer := make([]byte, size)
 				if _, err := io.ReadFull(raw, answer); err != nil {
 					t.Fatal(err)
 				}

@@ -63,7 +63,7 @@ func TestPeersProveBothKeysAndKeepBorrowedStatics(t *testing.T) {
 			if srv == nil {
 				t.Fatal("no accepted peer")
 			}
-			if rec.seen.Len() != 528 || !bytes.Equal(rec.seen.Bytes()[:3], []byte{4, 2, byte(len(i.Addr))}) || string(rec.seen.Bytes()[3:3+len(i.Addr)]) != i.Addr {
+			if f := formatOn(p); rec.seen.Len() != f.size || !bytes.Equal(rec.seen.Bytes()[:3], []byte{f.version, 2, byte(len(i.Addr))}) || string(rec.seen.Bytes()[3:3+len(i.Addr)]) != i.Addr {
 				t.Fatal("KK flight lost its fixed size or roster selector")
 			}
 			go func() { _ = cli.WriteCell(sample(19)) }()
@@ -124,7 +124,7 @@ func TestPeerRefusesUntrustedKeysIdentitiesAndSelectors(t *testing.T) {
 				if err := <-done; !errors.Is(err, link.ErrHandshake) {
 					t.Fatalf("AcceptWithConfig: %v, want refusal", err)
 				}
-				if _, sent := m.totals(); sent != 528 {
+				if _, sent := m.totals(); sent != formatOn(p).size {
 					t.Fatalf("refused initiator wrote %d bytes, want one flight", sent)
 				}
 				_ = a.Close()
@@ -240,24 +240,46 @@ func TestProtectedListenerNeedsAPeerResolver(t *testing.T) {
 	})
 }
 
+// each header is refused on its three bytes: a foreign version before its mode is
+// looked at, and a mode or a length that does not fit under the right version.
+// The control shows that the version of this table is the one the listener takes
 func TestListenerRefusesLegacyAndMalformedHeaders(t *testing.T) {
-	p := peerProvider(t)
-	_, r := peerLocals(t, p)
-	for _, header := range [][]byte{{0, 0, 0}, {1, 1, 0}, {2, 1, 0}, {3, 3, 0}, {3, 1, 1}, {3, 0, 1}, {3, 2, wire.AddrSize + 1}} {
-		a, b := net.Pipe()
-		go func() { _, _ = a.Write(header); _ = a.Close() }()
-		m := &meter{Conn: b}
-		_, err := link.AcceptWithConfig(m, p, link.AcceptConfig{Local: r, AllowAnonymous: true, Peers: func(string) (link.Peer, bool) {
-			t.Error("malformed header reached peer lookup")
-			return link.Peer{}, false
-		}})
-		if !errors.Is(err, link.ErrHandshake) {
-			t.Fatalf("header %x: %v", header, err)
-		}
-		if _, sent := m.totals(); sent != 0 {
-			t.Fatalf("header %x got %d answer bytes", header, sent)
-		}
-		_ = b.Close()
+	for _, kem := range []link.KEM{link.KEMNone, link.KEMMLKEM1024} {
+		t.Run(kem.String(), func(t *testing.T) {
+			p := peerProvider(t)
+			_, r := peerLocals(t, p)
+			f := formats[kem]
+			try := func(header []byte) (read, sent int, err error) {
+				a, b := net.Pipe()
+				defer b.Close()
+				go func() { _, _ = a.Write(header); _, _ = a.Write(make([]byte, 1)); _ = a.Close() }()
+				m := &meter{Conn: b}
+				_, err = link.AcceptWithConfig(m, p, link.AcceptConfig{Local: r, KEM: kem, AllowAnonymous: true, Peers: func(string) (link.Peer, bool) {
+					t.Error("malformed header reached peer lookup")
+					return link.Peer{}, false
+				}})
+				read, sent = m.totals()
+				return read, sent, err
+			}
+			for _, header := range [][]byte{{f.version, 0, 0}, {f.version, 1, 0}, {f.version, 2, 9}, {f.version, 2, wire.AddrSize}} {
+				if read, _, err := try(header); read != 4 || !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+					t.Fatalf("header %x: %d bytes read, %v: want the wait for the rest", header, read, err)
+				}
+			}
+			refused := [][]byte{{0, 0, 0}, {1, 1, 0}, {2, 1, 0}, {3, 1, 0}, {6, 1, 0}, {0xff, 1, 0},
+				{f.version, 3, 0}, {f.version, 1, 1}, {f.version, 0, 1}, {f.version, 2, 0}, {f.version, 2, wire.AddrSize + 1}}
+			for other, g := range formats {
+				if other != kem {
+					refused = append(refused, []byte{g.version, 0, 0}, []byte{g.version, 1, 0}, []byte{g.version, 2, 9})
+				}
+			}
+			for _, header := range refused {
+				read, sent, err := try(header)
+				if !errors.Is(err, link.ErrHandshake) || read != 3 || sent != 0 {
+					t.Fatalf("header %x: %d bytes read, %d sent, %v; want a refusal on three bytes", header, read, sent, err)
+				}
+			}
+		})
 	}
 }
 
@@ -327,7 +349,8 @@ func TestReplayedPeerFlightCannotOpenItsOldTransport(t *testing.T) {
 		captured := bytes.Clone(rec.seen.Bytes())
 		_ = c.Close()
 		_ = s.Close()
-		if len(captured) != 1056 {
+		size := formatOn(p).size
+		if len(captured) != size+528 {
 			t.Fatalf("captured %d bytes, want one flight and one frame", len(captured))
 		}
 		a, b = net.Pipe()
@@ -346,13 +369,13 @@ func TestReplayedPeerFlightCannotOpenItsOldTransport(t *testing.T) {
 			var got wire.Cell
 			done <- c.ReadCell(&got)
 		}()
-		if _, err := a.Write(captured[:528]); err != nil {
+		if _, err := a.Write(captured[:size]); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := io.ReadFull(a, make([]byte, 528)); err != nil {
+		if _, err := io.ReadFull(a, make([]byte, size)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := a.Write(captured[528:]); err != nil {
+		if _, err := a.Write(captured[size:]); err != nil {
 			t.Fatal(err)
 		}
 		if err := <-done; !errors.Is(err, link.ErrFrame) {

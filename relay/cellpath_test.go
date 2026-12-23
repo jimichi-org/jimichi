@@ -46,6 +46,21 @@ func (p *keyCountingProvider) NoiseKDF2(ck, input *secmem.Buffer) (*secmem.Buffe
 	return p.CryptoProvider.NoiseKDF2(ck, input)
 }
 
+func (p *keyCountingProvider) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	p.count("GenerateKEM")
+	return p.CryptoProvider.GenerateKEM()
+}
+
+func (p *keyCountingProvider) Encapsulate(peerPub []byte) (*secmem.Buffer, []byte, error) {
+	p.count("Encapsulate")
+	return p.CryptoProvider.Encapsulate(peerPub)
+}
+
+func (p *keyCountingProvider) Decapsulate(priv *secmem.Buffer, ciphertext []byte) (*secmem.Buffer, error) {
+	p.count("Decapsulate")
+	return p.CryptoProvider.Decapsulate(priv, ciphertext)
+}
+
 func (p *keyCountingProvider) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
 	p.count("GenerateEphemeral")
 	return p.CryptoProvider.GenerateEphemeral()
@@ -116,6 +131,14 @@ func TestEchoPathCreatesNoKey(t *testing.T) {
 		}
 		echo()
 		before := w.snapshot()
+		// the one link of the circuit ran the KEM once where the suite has it, so
+		// the counter would see it on the echo path as well
+		links := map[bool]int{true: 1, false: 0}[p.KEMInfo().Valid()]
+		for _, name := range []string{"GenerateKEM", "Encapsulate", "Decapsulate"} {
+			if n := int(before[name]); n != links {
+				t.Fatalf("%d calls of %s while the circuit was built, want %d", n, name, links)
+			}
+		}
 		for range 100 {
 			echo()
 		}
@@ -123,6 +146,31 @@ func TestEchoPathCreatesNoKey(t *testing.T) {
 		for name, n := range after {
 			if n != before[name] {
 				t.Errorf("%s: %d calls during 100 echoes, want 0", name, n-before[name])
+			}
+		}
+	})
+}
+
+// zero KEM calls on the echo path mean something only while the counter sees
+// them
+func TestKeyCountingProviderSeesTheKEM(t *testing.T) {
+	onEverySuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		w := &keyCountingProvider{CryptoProvider: p}
+		priv, pub, _ := w.GenerateKEM()
+		sent, ct, _ := w.Encapsulate(pub)
+		got, _ := w.Decapsulate(priv, ct)
+		for _, b := range []*secmem.Buffer{priv, sent, got} {
+			if (b != nil) != p.KEMInfo().Valid() {
+				t.Fatal("the counter changed what the KEM returns")
+			}
+			if b != nil {
+				b.Release()
+			}
+		}
+		calls := w.snapshot()
+		for _, name := range []string{"GenerateKEM", "Encapsulate", "Decapsulate"} {
+			if calls[name] != 1 {
+				t.Errorf("%d calls of %s counted, want 1", calls[name], name)
 			}
 		}
 	})
