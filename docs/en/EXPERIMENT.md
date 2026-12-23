@@ -1461,6 +1461,10 @@ suite/policy/checkpoint, with no exclusions. Counts, binary provenance and host-
 are in the [README](../../README.md#cooperative-key-memory-results). It observes exposure during
 an instrumented production workload; it does not validate the full A5 model.
 
+The stretch target ([#158](https://github.com/jimichi-org/jimichi/issues/158)): the series is recorded at
+revision cae1ad0, 720 of 720 trials evaluated, the results are in "Results of the stretch target"
+below.
+
 | Component | Method |
 |---|---|
 | Workload | a fresh client process dials three real relays over authenticated links, verifies their CA-certified bundles, sends `jimichi/keymem/v1` and requires its exact echo; production CryptoProvider, client, wire, link and relay paths |
@@ -1581,13 +1585,13 @@ Bounds of the features:
   from the library;
 - the Argon2id matrix, the U blocks and T_1 are not searched by exact pattern: a pattern needs
   BLAKE2b or Streebog in the lab, and there are no implementations of our own. The secmem tests
-  show the runtime erasing heap and stack on an object of their own; only the series shows the
-  real states of PasswordKey erased.
+  show the runtime erasing heap and stack on an object of their own; only the series speaks of the
+  real states of PasswordKey, and only by the features of the table.
 
 Metric and hypotheses:
 - share = trials_with_match / evaluated by suite, policy, endpoint, representation and feature;
   planned, evaluated, excluded with reasons; an empty denominator gives null. Descriptive, no
-  p-values.
+  p-values; a share has the Wilson interval at level 0.95.
 - H1: none, R2, opened: the state features above zero; `password` with the caveat above.
 - H2: Z, R2: small states (BLAKE2b, HMAC) may stay in spans in use.
 - H3: S: without the forced collection a residue is possible at every endpoint, in R1 and in R2.
@@ -1598,7 +1602,7 @@ Metric and hypotheses:
   collection, all - Z under zero that of secret. offheap, lock and dontdump are shared and not
   separated; the contribution of zero without offheap and the interaction are not estimated.
 
-Plan: 2 suites x 4 policies x 3 endpoints x 30 repeats = 720 processes. The series runs on a quiet
+Size: 2 suites x 4 policies x 3 endpoints x 30 repeats = 720 processes. The series runs on a quiet
 host with kind stopped, without rebuilding the binary meanwhile:
 
 ```
@@ -1608,8 +1612,100 @@ lab -set keymem -target stretch -suite gost   -repeats 30 -seed 1 -rev <sha> -ou
 ```
 
 The directory `keymem-stretch-*` below `-out` holds `manifest.json`, `trials.jsonl` and
-`summary.json`. Swap is not measured. There are no numbers yet; they enter the README and this
-text only after the series and its check.
+`summary.json`. Swap is not measured.
+
+#### Results of the stretch target
+
+Series cae1ad0, the night of 2026-12-22 to 2026-12-23 UTC, Go 1.27.4 with
+GOEXPERIMENT=runtimesecret, linux/amd64 in a Docker container, seed 1, one run per suite. 720 of 720
+trials are evaluated in both representations, with no exclusions and no page skipped on EFAULT.
+`live_marker` and `dead_marker` are found in 30 of 30 and `negative` in 0 of 30 in every cell. Host
+load was not recorded in this series.
+
+The tables give the number of trials with a match out of 30. Three numbers separated by slashes are
+the endpoints opened, closed-now and closed-1s; one number means it is the same at all three.
+Collections: natural and forced per process by the endpoint opened.
+
+Suite c25519:
+
+| Policy | View | `password` | `blake2b_h0` | `w` | Collections, nat. / forced |
+|---|---|---|---|---|---|
+| none | R1 | 30 | 0 | 30 | 1 / 0 |
+| none | R2 | 30 | 22 / 28 / 29 | 30 | 1 / 0 |
+| Z | R1 | 0 | 0 | 0 | 1 / 2 |
+| Z | R2 | 0 | 2 / 0 / 3 | 30 | 1 / 2 |
+| S | R1 | 0 | 0 | 30 | 1 / 0 |
+| S | R2 | 0 | 0 | 30 | 1 / 0 |
+| all | R1 | 0 | 0 | 0 | 1 / 2 |
+| all | R2 | 0 | 0 | 0 | 1 / 2 |
+
+`password` does not count copies inside `blake2b_h0`, and a `blake2b_h0` match itself contains the
+password in the clear: under Z in R2 that is 2, 0 and 3 processes of 30.
+
+Suite GOST, R1 and R2 give the same numbers:
+
+| Policy | `password` | `hmac_ipad` | `hmac_opad` | `w` | Collections, nat. / forced |
+|---|---|---|---|---|---|
+| none | 30 | 30 | 30 | 30 | 0 / 0 |
+| Z | 0 | 0 | 0 | 0 | 0 / 2 |
+| S | 30 | 30 | 30 | 30 | 0 / 0 |
+| all | 0 | 0 | 0 | 0 | 0 / 2 |
+
+- The collection counts are the same in all 30 processes of a cell and do not change between opened,
+  the R2 snapshot and the R1 snapshot. The two forced collections are ReturnFreed in PasswordKey and
+  after vault.Open.
+- The Wilson interval at level 0.95 ("Statistics") for one cell: 0 of 30 gives [0, 0.114], 30 of 30
+  [0.886, 1], 2 of 30 [0.018, 0.213], 3 of 30 [0.035, 0.256]. A zero does not rule out a share of up
+  to 0.114 at an endpoint. Endpoints, views and features are not pooled into one sample: views and
+  features come from the same processes.
+- The diagnostic `swept_marker`: on GOST 30 of 30 under none and S, 0 of 30 under Z and all; on
+  c25519 0 of 30 everywhere except none in R2 (0 / 0 / 2). On c25519 a residue outside Secret goes
+  away without the forced collection too, so the marker shows the effect of that collection only on
+  GOST.
+
+What each policy leaves behind:
+
+| Policy | c25519 | GOST |
+|---|---|---|
+| none | the password, H0 (in R2 only), W | the password, ipad, opad, W |
+| Z | W in every process and H0 now and then, in R2 only | nothing of what is searched |
+| S | W in both views | the password, ipad, opad, W in both views |
+| all | nothing of what is searched | nothing of what is searched |
+
+| Hypothesis | Outcome |
+|---|---|
+| H1 | confirmed: none, R2, opened: `blake2b_h0` 22 of 30, `hmac_ipad` and `hmac_opad` 30 of 30; `password` 30 of 30 with the caveat on the caller's buffer |
+| H2 | on c25519 there is a residue: `blake2b_h0` 2, 0 and 3 of 30; on GOST none was observed. Outside the hypothesis: `w`, the output of the stretch, 30 of 30 on c25519 |
+| H3 | confirmed: `w` on c25519 and all four features on GOST, at every endpoint, in R1 and R2 |
+| H4 | consistent: 0 of 30 for every feature at every endpoint of both suites, upper bound 0.114 |
+| H5 | consistent: in R1 all and Z give 0 of 30 for every feature; S in R1 leaves `w` on c25519 with one natural collection and every feature on GOST with no collection at all |
+
+What the series shows:
+- the contribution of zero and the forced collection under secret (all - S): `w` on c25519 and all
+  four features on GOST go from 30 of 30 to 0 of 30, in both views. The measure secret alone is not
+  enough: the heap is erased only when it is freed. On GOST no collection ran before the snapshot;
+  on c25519 one did, and W outlived it or appeared after it: the moment of the collection within the
+  open is not recorded;
+- the contribution of secret under zero (all - Z): on c25519 in R2 `w` goes from 30 of 30 to 0 of 30.
+  The difference in `blake2b_h0` (at most 3 of 30 against 0) is not resolved by a series of this
+  size. On GOST the contribution of secret is not visible in these features: Z already gives zero;
+- a zero in R1 does not mean erasure: under Z on c25519 `w` is 0 of 30 in R1 and 30 of 30 in R2 of
+  the same processes.
+
+What the series does not show:
+- there are two views, and the process takes both of its own memory: this is not external memory
+  acquisition. The secmem buffers under dontdump lie outside both views, so the difference between
+  none and the other policies partly means exclusion from the view;
+- only exact contiguous bytes are searched: the Argon2id matrix, the U blocks and T_1, k_s, the
+  identity key and transformed states were not searched, registers were not captured. A zero under
+  all says nothing of them;
+- swap was not observed: /proc/swaps in the manifest shows a 4 GiB partition with none of it used at
+  the moment of the record, and its content was not read. The snapshots are taken after Open
+  returned, not during the stretch;
+- closed-1s does not test the ageing of a residue: no collection ran within that second;
+- the place of a residue (a span in use, a stack, a runtime page) is not determined;
+- a 24-byte password, a harness process with one open, one build and one host: the numbers do not
+  carry over to a long-lived client, passwords over 27 bytes (`blake2b_h0`) or other Go versions.
 
 The broader scenarios below remain unimplemented and unmeasured, deferred beyond v0.4.0
 ([#192](https://github.com/jimichi-org/jimichi/issues/192)). Existing node/client `-keymem` and
@@ -2760,7 +2856,9 @@ comparison will be made: the conditions differ, and that will be stated.
    at three independent checkpoints. The registered series is complete ([results](../../README.md#cooperative-key-memory-results)); exact non-observation
    in evaluated Object payloads does not establish erasure. Broader memory/disk/history scenarios
    remain unmeasured ([#192](https://github.com/jimichi-org/jimichi/issues/192)); known library
-   copies remain listed in [CRYPTO](CRYPTO.md), "Known gaps".
+   copies remain listed in [CRYPTO](CRYPTO.md), "Known gaps". The stretch target, what the password
+   stretch leaves under four policies, is recorded at cae1ad0
+   ([#158](https://github.com/jimichi-org/jimichi/issues/158)).
 5. The container: `jimichi vault init` and `jimichi vault show`, one password opens the decoy
    volume and another the second volume; the distinguisher, controls and trace of block 5
    (`cmd/lab -set vault`) are implemented and the series is recorded

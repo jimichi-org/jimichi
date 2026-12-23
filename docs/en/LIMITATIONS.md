@@ -132,8 +132,9 @@ English | [Русский](../ru/LIMITATIONS.md)
   representation in evaluated payloads, not erasure or an erasure deadline. The registered Go 1.27.3 series is complete ([README](../../README.md#cooperative-key-memory-results)).
   c25519 exact bytes remained observable under all after Close; GOST post-Close zeros do not prove
   erasure. External acquisition, resistance to root, disk/swap/history and relay, link, setup,
-  end-to-end, ratchet and vault secrets remain unmeasured; broader work is deferred beyond v0.4.0
-  ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
+  end-to-end and ratchet secrets remain unmeasured, and of the vault secrets only the password, the
+  H0 block, the HMAC states and the output W are measured (the stretch target, below);
+  broader work is deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
 - mlock keeps only the secmem buffers out of swap. The heap copies listed above lie on ordinary
   pages and can be written to swap; locking all process memory is planned
   ([#36](https://github.com/jimichi-org/jimichi/issues/36)). mlock does not stop reading by a
@@ -872,10 +873,21 @@ English | [Русский](../ru/LIMITATIONS.md)
   end-to-end layer, the handshake and every record, also runs under secmem.Secret, with no forced
   collection: the copies of the identity key and the handshake ck made there are erased at the next
   natural collection. Without the measure secret, in a build without GOEXPERIMENT=runtimesecret and
-  on Windows they stay until the memory is reused. The stretch target of the `keymem` assay
-  (EXPERIMENT, block 4) will show what of this is visible after an open; it has no series yet, and
-  external memory acquisition remains unmeasured
-  ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
+  on Windows they stay until the memory is reused.
+- What of the stretch is visible after an open is measured only by the stretch target of the
+  `keymem` assay (cae1ad0, EXPERIMENT, block 4):
+  - under all the password, the H0 block, the HMAC states and the output W are found in none of the
+    30 processes per endpoint on both suites; the upper bound of the share is 0.114 per endpoint,
+    not zero;
+  - the list without secret leaves W on c25519 in 30 of 30 and the H0 block with the password in at
+    most 3 of 30, and on GOST nothing was found under it. The fallback list
+    `offheap,lock,dontdump,zero` is therefore weaker than all on c25519;
+  - secret without zero, that is without the forced collection, leaves in 30 of 30 W on c25519 and
+    the password, the HMAC states and W on GOST;
+  - bounds: two views of the memory of the own process after Open returned, exact contiguous bytes
+    only. The Argon2id matrix, the PBKDF2 blocks, k_s and the identity key were not searched, swap
+    was not observed, and external memory acquisition remains unmeasured
+    ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
 - The measure secret rests on the experimental runtime/secret: the client and jimichi vault are
   built with GOEXPERIMENT=runtimesecret on Go 1.27.5, the package is outside the Go 1 compatibility
   promise and erases only on linux/amd64 and linux/arm64. A build without the experiment refuses
