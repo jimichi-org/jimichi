@@ -519,8 +519,10 @@ keymem: канала они не меряют.
 | блок 5 (контейнер), выборка путей | канала нет |
 | блок 3, наблюдения узлов ee804c8 и 8a7b140 | только классический канал |
 | блок 4, память ключей eddddb2 | только ключи ячейки и классический канал; ни нулевые, ни ненулевые вхождения ничего не говорят о ключах ML-KEM |
+| блок 4, цель stretch cae1ad0 | канала нет |
 
-У наборов cover и conversation записанных серий нет; их будущие строки тоже несут link_kem.
+У наборов cover (планы modes и clock), silent и conversation и у части middle набора perf записанных
+серий нет; их будущие строки тоже несут link_kem.
 
 ## Блоки экспериментов
 
@@ -2453,8 +2455,8 @@ vCPU. Медиана по вызовам; отношение это медиан
 
 | Где | Что |
 |---|---|
-| строка прогона, flows-silent-*.json | traffic, repeat, зёрна, набор, режим, rate, cover_every, relay_period, send_mean_gap, payload_bytes, duration, flows, hops, silent, silent_flows, null_flows, partitions (C(F, k)), ревизия и окружение, clock_step, order_index; messages, dropped, cells, gaps_silent, gaps_talking; ks_distance, ks_null, ks_perm_p, tv, tv_null, tv_perm_p, degenerate; признаки закрытия цепочек и лимитов узлов и отметка нагрузки, как у cover |
-| сводка, summary-silent-*.json | набор, хопы, flows, silent, partitions, perm_alpha, clock_step; у каждого уровня runs, broken_runs, limited_runs, clean_runs, degenerate_runs, ks_runs, медианы с интервалами, поля перестановочного p и отметка нагрузки; тесты семейства null; объект load |
+| строка прогона, flows-silent-*.json | traffic, repeat, зёрна, набор, link_kem, режим, rate, cover_every, relay_period, send_mean_gap, payload_bytes, duration, flows, hops, silent, silent_flows, null_flows, partitions (C(F, k)), ревизия и окружение, clock_step, order_index; messages, dropped, cells, gaps_silent, gaps_talking; ks_distance, ks_null, ks_perm_p, tv, tv_null, tv_perm_p, degenerate; признаки закрытия цепочек и лимитов узлов и отметка нагрузки, как у cover |
+| сводка, summary-silent-*.json | набор, link_kem, хопы, flows, silent, partitions, perm_alpha, clock_step; у каждого уровня runs, broken_runs, limited_runs, clean_runs, degenerate_runs, ks_runs, медианы с интервалами, поля перестановочного p и отметка нагрузки; тесты семейства null; объект load |
 
 ## Статистика
 

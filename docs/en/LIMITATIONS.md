@@ -83,20 +83,23 @@ English | [Русский](../ru/LIMITATIONS.md)
   HTTP with its name. The NN/NK/KK mode and KK initiator address are clear in the header. Hiding
   the suite and role in the first message is planned
   ([#57](https://github.com/jimichi-org/jimichi/issues/57)).
-- Neither suite is post-quantum: all key agreement and all signatures rest on one 256-bit elliptic
-  curve per suite. If it fails later, traffic recorded now opens in spite of the ephemeral keys, the
-  rotation of the onion key and the ratchet: one link recorded from its handshake on, together with
-  the descriptors of that time, which any node serves to anyone, gives its cells and the route from
-  that link on, and for a client without -peer the messages. For -peer clients it gives F and the
-  queues without any contact card, so recordings of the entry links of both clients show who talks
-  to whom, and F still takes records off the queue while that identity is in use. Only the content
-  of end-to-end records also needs both contact cards. The AEAD, the hashes, the password stretch
-  and the container file do not depend on the curves (THREAT_MODEL, "What rests on the elliptic
-  curves"). Hybrid key exchange and signatures are planned
-  ([#75](https://github.com/jimichi-org/jimichi/issues/75),
-  [#77](https://github.com/jimichi-org/jimichi/issues/77),
+- As a whole neither suite is post-quantum: all signatures and all key agreement, except the
+  handshake of a hybrid link on c25519, rest on one 256-bit elliptic curve per suite. If it fails
+  later, what is recorded now opens in spite of the ephemeral keys, the rotation of the onion key
+  and the ratchet: a setup cell, together with the descriptors of that time, which any node serves
+  to anyone, gives the route from the point it was taken at and the recorded cells of the circuit,
+  and for a client without -peer the messages. The nodes of the chain have it, and a recorded link
+  only without a KEM (GOST; c25519 with -link-kem none): a recorded hybrid link stays closed while
+  ML-KEM-1024 holds. For -peer clients a setup cell gives F and the queues without any contact card,
+  so such cells of both clients, taken at their entries, show who talks to whom, and F still takes
+  records off the queue while that identity is in use. Only the content of end-to-end records also
+  needs both contact cards. The AEAD, the hashes, the password stretch and the container file do not
+  depend on the curves (THREAT_MODEL, "What rests on the elliptic curves"). Hybrid onion layers, a
+  hybrid end-to-end layer, hybrid signatures and a static KEM key of a node are planned
+  ([#77](https://github.com/jimichi-org/jimichi/issues/77),
   [#258](https://github.com/jimichi-org/jimichi/issues/258),
-  [#259](https://github.com/jimichi-org/jimichi/issues/259); the order is in
+  [#259](https://github.com/jimichi-org/jimichi/issues/259),
+  [#263](https://github.com/jimichi-org/jimichi/issues/263); the order is in
   [#261](https://github.com/jimichi-org/jimichi/issues/261)) for the c25519 suite only. The GOST
   suite stays classical at every layer; for it only a pre-shared secret per contact pair is under
   evaluation ([#260](https://github.com/jimichi-org/jimichi/issues/260)).
@@ -216,13 +219,12 @@ English | [Русский](../ru/LIMITATIONS.md)
   link on: a recording of such a link does not open while at least one of the two halves, X25519 or
   ML-KEM-1024, holds, under the assumptions of CRYPTO; there is no ready proof of these exact patterns.
   Limits:
-  - the GOST link, circuit setup (the setup cell,
-    [#77](https://github.com/jimichi-org/jimichi/issues/77)), the end-to-end layer and the signatures
-    stay classical, so a node that kept a setup cell is not stopped by the hybrid;
+  - the measure closes a recorded link only; what stays classical and what a node that kept a setup cell
+    gets is in the item on the suites not being post-quantum;
   - the measure does not stop an adversary who breaks the curve during the handshake: nodes are
     authenticated by X25519 keys and Ed25519 signatures
     ([#259](https://github.com/jimichi-org/jimichi/issues/259)), and it takes both post-quantum
-    signatures and a static KEM;
+    signatures and a static KEM ([#263](https://github.com/jimichi-org/jimichi/issues/263));
   - it does not hide static keys from whoever broke the curve: ek is encrypted under the key from es, and
     the tag tests a candidate node key;
   - once the seed is released, copies made by the library remain in memory: σ, which gives back the
@@ -617,7 +619,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   36 min: -descriptor-ttl is at least 16 min and -onion-rotate is not shorter, so the rotation
   period is 16 min + 2 min = 18 min and the window 18 min + 16 min + 2 min. Node memory taken
   after the release does not open the cell. A wire capture cannot be read without the links'
-  ephemeral keys while the elliptic curves hold (the item on the suites not being post-quantum).
+  ephemeral keys while the agreement of the link holds (the item on the suites not being post-quantum).
 - The window is counted on two clocks, the wall clock and the running time of the host, and each
   of its two steps, the rotation and the release, happens as soon as either clock says so. The
   node reads them once a second, so each step can come up to a second late. A host that sleeps

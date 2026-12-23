@@ -25,8 +25,9 @@ Different nonce sizes and overheads are visible through the interface: wire hard
 
 The ephemeral pair, the key agreement, the signature and the public half of a pair from a secret
 rest on one 256-bit elliptic curve per suite; the KDF, the AEAD, the hash, the key from a password
-and the KEM do not. No protocol calls the KEM yet, and neither suite is post-quantum. What
-fails with the curve at each layer and what is planned: THREAT_MODEL, "What rests on the elliptic curves".
+and the KEM do not. Only c25519 has a KEM and only the link handshake uses it, so as a whole neither
+suite is post-quantum. What fails with the curve at each layer and what is planned: THREAT_MODEL,
+"What rests on the elliptic curves".
 
 ## Interface
 
@@ -818,7 +819,8 @@ Assumptions:
   header and the address of a node is visible as its IP;
 - the authentication of a node stays on X25519 and Ed25519. The measure does not stop an adversary who
   breaks the curve during the handshake: that takes post-quantum signatures
-  ([#259](https://github.com/jimichi-org/jimichi/issues/259)) and a static KEM in NK and KK.
+  ([#259](https://github.com/jimichi-org/jimichi/issues/259)) and a static KEM in NK and KK
+  ([#263](https://github.com/jimichi-org/jimichi/issues/263)).
 
 Known answers: the full messages, h and ck after every token and the Split keys of the three patterns
 were computed by a separate Python implementation (FIPS 203 from the text of the standard, X25519 and

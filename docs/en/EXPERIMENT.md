@@ -538,8 +538,10 @@ none either: they measure no link.
 | block 5 (the container), the sampling of paths | there is no link |
 | block 3, node observations ee804c8 and 8a7b140 | the classical link only |
 | block 4, key memory eddddb2 | cell keys and the classical link only; neither zero nor nonzero matches say anything about ML-KEM keys |
+| block 4, the stretch target cae1ad0 | there is no link |
 
-The cover and conversation sets have no recorded series; their future rows carry link_kem as well.
+The cover (plans modes and clock), silent and conversation sets and the middle part of the perf set have
+no recorded series; their future rows carry link_kem as well.
 
 ## Experiment blocks
 
@@ -2530,8 +2532,8 @@ client-entry link of flows the harness hands no message differ from the gaps of 
 
 | Where | What |
 |---|---|
-| run row, flows-silent-*.json | traffic, repeat, seeds, suite, mode, rate, cover_every, relay_period, send_mean_gap, payload_bytes, duration, flows, hops, silent, silent_flows, null_flows, partitions (C(F, k)), revision and environment, clock_step, order_index; messages, dropped, cells, gaps_silent, gaps_talking; ks_distance, ks_null, ks_perm_p, tv, tv_null, tv_perm_p, degenerate; the signs of closed circuits and node limits and the load mark, as for cover |
-| summary, summary-silent-*.json | suite, hops, flows, silent, partitions, perm_alpha, clock_step; for each level runs, broken_runs, limited_runs, clean_runs, degenerate_runs, ks_runs, the medians with intervals, the fields of the permutation p and the load mark; the tests of the family null; the load object |
+| run row, flows-silent-*.json | traffic, repeat, seeds, suite, link_kem, mode, rate, cover_every, relay_period, send_mean_gap, payload_bytes, duration, flows, hops, silent, silent_flows, null_flows, partitions (C(F, k)), revision and environment, clock_step, order_index; messages, dropped, cells, gaps_silent, gaps_talking; ks_distance, ks_null, ks_perm_p, tv, tv_null, tv_perm_p, degenerate; the signs of closed circuits and node limits and the load mark, as for cover |
+| summary, summary-silent-*.json | suite, link_kem, hops, flows, silent, partitions, perm_alpha, clock_step; for each level runs, broken_runs, limited_runs, clean_runs, degenerate_runs, ks_runs, the medians with intervals, the fields of the permutation p and the load mark; the tests of the family null; the load object |
 
 ## Statistics
 
