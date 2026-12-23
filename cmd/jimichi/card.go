@@ -1,18 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 
+	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/pki"
 )
+
+// past the longest card in text with its line end
+const maxCardLine = 1024
 
 // a card of a key that nobody holds: the stand offers it to a client that
 // has pinned its contact, which must refuse it
@@ -58,21 +63,26 @@ func runKeygenCard(args []string, stdout, stderr io.Writer) error {
 	}
 	card := id.Card()
 	id.Close()
-	fmt.Fprintln(stdout, card.String())
-	return nil
+	_, err = fmt.Fprintln(stdout, card.String())
+	return err
 }
 
-// the hash a client prints as card_hash= for the card it hands out
-func runCardHash(args []string, stdout, stderr io.Writer) error {
+// the hash a client prints as card_hash= for the card it hands out; the card
+// comes on stdin, as the arguments of a process are open to every local user
+func runCardHash(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("card-hash", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
-		return errors.New("want one argument, the card <suite>:<base64>")
+	if fs.NArg() != 0 {
+		return errors.New("want no argument, the card <suite>:<base64> comes on stdin")
 	}
-	card, err := e2e.ParseCard(fs.Arg(0))
+	raw, err := io.ReadAll(io.LimitReader(stdin, maxCardLine+1))
+	if err != nil {
+		return err
+	}
+	card, err := e2e.ParseCard(string(cardLine(raw)))
 	if err != nil {
 		return err
 	}
@@ -84,6 +94,43 @@ func runCardHash(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "%x\n", hash)
-	return nil
+	_, err = fmt.Fprintf(stdout, "%x\n", hash)
+	return err
+}
+
+// one line end goes, of either kind; the parser refuses whatever else is there
+func cardLine(raw []byte) []byte {
+	raw = bytes.TrimSuffix(raw, []byte("\n"))
+	return bytes.TrimSuffix(raw, []byte("\r"))
+}
+
+// byte by byte: the passwords may follow on the same stdin, and a buffered
+// reader would take them along. A password may also stand where the card
+// belongs, so the line is held as one and becomes a string only after the
+// prefix of a card
+func readCard(r io.Reader) (e2e.Card, error) {
+	line, err := secmem.New(maxCardLine)
+	if err != nil {
+		return e2e.Card{}, err
+	}
+	defer line.Release()
+	b := line.Bytes()
+	n := 0
+	for n < len(b) && !bytes.HasSuffix(b[:n], []byte("\n")) {
+		k, err := r.Read(b[n : n+1])
+		n += k
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return e2e.Card{}, err
+		}
+	}
+	card := cardLine(b[:n])
+	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
+		if bytes.HasPrefix(card, []byte(s.String()+":")) {
+			return e2e.ParseCard(string(card))
+		}
+	}
+	return e2e.Card{}, e2e.ErrCard
 }

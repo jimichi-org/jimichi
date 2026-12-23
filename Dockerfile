@@ -1,13 +1,14 @@
 FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN --mount=type=cache,target=/go/pkg/mod go mod download
+# no cache mounts: one is shared by every build on the machine, of any project,
+# while a layer is this build's own
+RUN go mod download
 COPY . .
 ARG TARGET=relay
 # runtimesecret for the client alone: the relay has no work under Secret
 ARG GOEXPERIMENT=
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
+RUN go mod verify && \
     CGO_ENABLED=0 GOOS=linux GOEXPERIMENT=${GOEXPERIMENT} go build -trimpath -ldflags="-s -w" -o /out/app ./cmd/${TARGET}
 
 # tc, ip and ethtool for the netns holder of scripts/netem.sh; never the image

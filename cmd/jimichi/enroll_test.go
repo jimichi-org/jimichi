@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -558,6 +559,27 @@ func TestRosterIsCheckedBeforeAnyRequest(t *testing.T) {
 				t.Fatal("a relay was asked for a request before the roster was checked")
 			}
 		})
+	}
+}
+
+// every relay holds its certificate by then, so an anchor that did not reach
+// stdout is given on stderr, and the run is no success
+func TestEnrollGivesTheAnchorWhenStdoutFails(t *testing.T) {
+	s := jcrypto.SuiteC25519
+	p := provider(t, s)
+	r := honestRelay(t, p, "relay-1")
+	var stderr bytes.Buffer
+	err := runEnroll(enrollArgs(s, r), &fullDisk{room: 10}, &stderr)
+	if !errors.Is(err, errFull) || r.installs.Load() != 1 {
+		t.Fatalf("enroll on a full disk: %v after %d certificates", err, r.installs.Load())
+	}
+	line := regexp.MustCompile(`(?m)^anchor (\S+)$`).FindStringSubmatch(stderr.String())
+	if line == nil {
+		t.Fatalf("no anchor on stderr:\n%s", stderr.String())
+	}
+	roster, rerr := pki.ParseRoster(r.heldRoster())
+	if rerr != nil || roster.Anchor.String() != line[1] {
+		t.Fatalf("the anchor on stderr is not the one of the roster: %v", rerr)
 	}
 }
 

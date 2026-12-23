@@ -343,3 +343,22 @@ func TestOpensChangeNothing(t *testing.T) {
 		}
 	})
 }
+
+// a drive that takes no removal is no obstacle while there is no leftover; one
+// that is there and stays is reported
+func TestCleanReportsOnlyALeftover(t *testing.T) {
+	path := vaultPath(t)
+	real := removeTmp
+	t.Cleanup(func() { removeTmp = real })
+	refused := errors.New("read-only file system")
+	removeTmp = func(string) error { return refused }
+	if err := Clean(path); err != nil {
+		t.Fatalf("Clean with nothing to clean: %v", err)
+	}
+	if err := os.WriteFile(path+tmpSuffix, []byte("left"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Clean(path); !errors.Is(err, refused) {
+		t.Fatalf("Clean of a leftover that stays: %v", err)
+	}
+}

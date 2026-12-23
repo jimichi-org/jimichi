@@ -294,7 +294,9 @@ esac
 const vaultJimichi = `PATH="$STUB_PATH"
 case "$1" in
   keygen-card) echo "c25519:cover-card" ;;
-  card-hash) printf '%s' "$2" | sha256sum | cut -c1-64 ;;
+  card-hash)
+    [ "$#" -eq 1 ] || exit 2
+    sha256sum | cut -c1-64 ;;
   *) exit 2 ;;
 esac
 `
@@ -588,6 +590,11 @@ func TestVaultDemoKeepsPasswordsOffArgumentsAndDisk(t *testing.T) {
 		}
 		if strings.Contains(r.stdout, p) || strings.Contains(r.stderr, p) {
 			t.Errorf("password %d is in the output", i+1)
+		}
+	}
+	for _, line := range strings.Split(r.calls, "\n") {
+		if strings.HasPrefix(line, "=== ") && (strings.Contains(line, "c25519:card-") || strings.Contains(line, "c25519:cover-card")) {
+			t.Errorf("a contact card in the argv of a call: %s", line)
 		}
 	}
 	scanned := map[string]bool{}

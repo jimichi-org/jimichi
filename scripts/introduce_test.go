@@ -106,8 +106,9 @@ esac
 `
 
 const introduceJimichi = `#!/usr/bin/env bash
-[ "$1" = card-hash ] || exit 2
-printf '%s' "$2" | sha256sum | cut -c1-64
+echo "jimichi $*" >>"$KUBECTL_CALLS"
+[ "$*" = card-hash ] || exit 2
+sha256sum | cut -c1-64
 `
 
 func digest(s string) string {
@@ -176,7 +177,7 @@ func TestIntroduceHandsEachClientTheOthersCard(t *testing.T) {
 	if status != 0 || stdout != introduced(1) {
 		t.Fatalf("status %d, stdout %q, stderr:\n%s", status, stdout, stderr)
 	}
-	if strings.Contains(calls, "rollout restart") || strings.Contains(calls, "card-") {
+	if strings.Contains(calls, "rollout restart") || strings.Contains(calls, "c25519:card-") {
 		t.Fatalf("restarted the clients or put a card on a command line:\n%s", calls)
 	}
 	if strings.Contains(calls, "before its admin listener") {
@@ -187,6 +188,7 @@ func TestIntroduceHandsEachClientTheOthersCard(t *testing.T) {
 		"port-forward --address 127.0.0.1 pod/client-b-1 19402:9201",
 		"-X PUT --data-binary @- http://127.0.0.1:19401/contact",
 		"-X PUT --data-binary @- http://127.0.0.1:19402/contact",
+		"\njimichi card-hash\n",
 	} {
 		if !strings.Contains(calls, want) {
 			t.Fatalf("no %q in:\n%s", want, calls)

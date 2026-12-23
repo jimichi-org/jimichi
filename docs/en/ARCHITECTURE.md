@@ -894,7 +894,7 @@ Start order:
    peak a client without a container holds about 19 locked pages (the circuit and its link about 9, the
    identity and F 2, a handshake up to 5, the ratchet up to 3), about 22 on c25519 while a hybrid entry
    link is rebuilt, and the bound is set by the client with
-   a container. The client pods get IPC_LOCK.
+   a container.
 2. The suite, the KEM of the link with a trial round, the check of the flags, the anchor.
 3. The fetch capability F, 16 random bytes drawn straight into secmem, not all zero, and the
    identity: a static agreement key from GenerateEphemeral in secmem and a card with the mailbox
@@ -920,7 +920,7 @@ u8 version = 1 | u8 suite | u8 address length | mailbox address | queue, 16 | st
 - card_hash is the transcript hash of the exchange e2e/card over the card, 32 bytes, 64 hex in the
   log. There is no short fingerprint.
 - `jimichi keygen-card -suite S -mailbox ADDR` prints the card of a key that is thrown away at
-  once, and `jimichi card-hash <text>` prints the card_hash of a card.
+  once, and `jimichi card-hash` reads the text of a card from stdin and prints its card_hash.
 
 The admin port (a body of at most 1 KiB, headers within 5 s):
 
@@ -1697,7 +1697,9 @@ finds by the label of their deployments (app=relay).
    every node of this run, the same bytes to each (section "Roster, peer descriptors and the
    mirror").
 8. Only when every node has accepted the roster is the anchor printed on stdout. On any error
-   stdout stays empty and the exit code is 1.
+   before that stdout stays empty and the exit code is 1. An anchor that stdout did not take goes
+   to stderr as the line `anchor <suite>:<base64>`, also with exit code 1: the nodes are enrolled
+   by then.
 
 - A certificate is installed once per node process: an installed certificate is never replaced, not
   even an expired one, and re-enrollment needs a node restart, which brings a new identity. Install
@@ -2152,7 +2154,8 @@ pods whose veth carries the profile in kind (`netem-kind-<cluster>.txt`); script
 scripts/hostload.ps1 writes the host load record and the clock verdict (`hostload-<stamp>.log`,
 `hostload-<stamp>.clock`). The logs and
 counters of the testbed pods are not stored: the logs stay in stdout (kubectl logs), and
-scripts/stats.sh prints the counters to the terminal.
+scripts/stats.sh prints the counters to the terminal, each relay's through its own port-forward; if
+one does not come up, the script ends with a nonzero code.
 
 ### Node observation boundary
 
@@ -2315,7 +2318,7 @@ F           = DeriveKey(k_s, "vault/fetch", ctx_id, 16)                      fet
 | `Open(p, path, password)` | a size other than 8224: ErrNotVault. The file is read whole, one PasswordKey, k_0 and k_1. Both regions are always tried, in one order, each attempt into its own secmem buffer. The identity is derived from the key of the region that opened. Open writes and removes nothing |
 | `Volume.Content()`, `Volume.Identity()`, `Volume.Close()` | the content and the identity of the open volume; Close releases whatever was not taken through Take |
 | `Identity` | Public: the public key; Agree: an agreement with the private key, together with Public a noise.Static; Fetch: F, borrowed; Take: moves the keys to the caller, after which Agree refuses. The private key sits under an RWMutex, as in noise.KeyPair |
-| `Clean(path)` | removes `<path>.tmp`: the one a creation killed before its link left, or the one of a creation on the same path running at that moment, which then fails |
+| `Clean(path)` | removes `<path>.tmp`: the one a creation killed before its link left, or the one of a creation on the same path running at that moment, which then fails. Without a leftover it changes nothing, so a container opens from a read-only mount; a leftover that cannot be removed is an error |
 
 - Each attempt has a buffer of its own because on c25519 the AVX2 path zeroes its output on a
   wrong tag: a failed attempt clears its own buffer and not the other one. Both regions are
@@ -2386,7 +2389,7 @@ A volume holds `u8 version = 1 | canonical contact card`, at most 339 bytes.
 
 | Command | stdin | Action |
 |---|---|---|
-| `jimichi vault init -suite S -mailbox ADDR -contact CARD [-contact CARD] FILE` | none | one volume per -contact, at most two; the formal checks of every card (canonical, the suite of -suite, the address of -mailbox, two cards with neither the key nor the queue in common) and the refusal of an existing file come before any password is stretched, while the key of the contact and the match with the own card are checked after the identity is derived, before the write; the command generates the passwords itself (16 bytes from crypto/rand, base32 without padding, 128 bits) and, once Create succeeds, prints them on stdout one per line in the order of -contact, once; then `created` on stderr. A creation that fails after its link removes the file: an error leaves neither a file nor a password |
+| `jimichi vault init -suite S -mailbox ADDR -contact CARD [-contact CARD] FILE` | none | one volume per -contact, at most two; the formal checks of every card (canonical, the suite of -suite, the address of -mailbox, two cards with neither the key nor the queue in common) and the refusal of an existing file come before any password is stretched, while the key of the contact and the match with the own card are checked after the identity is derived, before the write; the command generates the passwords itself (16 bytes from crypto/rand, base32 without padding, 128 bits) and, once Create succeeds, prints them on stdout one per line in the order of -contact, once; then `created` on stderr. `-contact -` reads the card from a line of stdin, so that it stays out of the process arguments: the cards come first, in the order of -contact, then the passwords of -stdin. The measures of -keymem and -harden are on before stdin is read, and the line of a card is held as a password is. A creation that fails after its link, or whose passwords did not all reach stdout (a full disk, a closed pipe), removes the file: an error leaves no file, and a password already printed opens nothing |
 | `jimichi vault init ... -stdin FILE` | passwords, one per line | the user's own passwords; a warning on stderr that the claim about the second volume is not made for them |
 | `jimichi vault show -suite S FILE` | the password | the own card derived from the password, its card_hash, the mailbox address and the contact's card_hash, as the lines `card=<suite>:<base64>`, `card_hash=`, `mailbox=`, `contact_card_hash=`; neither the region number nor the number of volumes |
 
@@ -2425,7 +2428,14 @@ is indistinguishable from it.
   client-a sends a message every 2 s, client-b answers each (-respond). The mailbox counters of
   the other relays stay at zero, which scripts/e2e.sh checks. There are no volumes, the root
   filesystem is read-only, the user is 65532, seccomp is RuntimeDefault and every capability is
-  dropped; relays and clients keep only IPC_LOCK for mlock.
+  dropped. IPC_LOCK is not added: an added capability has no effect in a process whose uid is not
+  0, so mlock works within RLIMIT_MEMLOCK. The images have imagePullPolicy Never: a node runs only
+  what scripts/e2e.sh loaded into it. Relays and clients resolve full names with ndots:1.
+- deploy/kind sets networking.dnsSearch to the empty list: the nodes and their pods take no search
+  domain from the host. kind reads it when it creates a cluster, so on an earlier cluster it takes
+  effect after make down and make up.
+- The Dockerfile has no cache mounts: modules and compiled packages stay in the layers of the
+  build, and `go mod verify` holds the modules to their checksums in the step that compiles them.
 - The client image is built with GOEXPERIMENT=runtimesecret (`--build-arg
   GOEXPERIMENT=runtimesecret`, make images, scripts/redeploy.sh, CI), the relay image without: a
   relay has no work under secmem.Secret, and a runtime with the experiment would check the mode at
@@ -2492,8 +2502,8 @@ is indistinguishable from it.
 - scripts/introduce.sh introduces the clients: with RESTART=yes (the default) it restarts both,
   reads from the log of the current container of each exactly one card_hash= line, waits for the
   admin listening line, takes the cards from GET /card through port-forwards to the local ports
-  19401 and 19402, checks the hash of each (`jimichi card-hash`) against the log line of the same
-  container, delivers each with PUT /contact to the other client, waits 10 s for the contact pinned
+  19401 and 19402, checks the hash of each (`jimichi card-hash`, the card on stdin) against the
+  log line of the same container, delivers each with PUT /contact to the other client, waits 10 s for the contact pinned
   lines and checks that neither container restarted meanwhile. Any failure starts the attempt over
   with a restart, and after three it exits 1. A restart of either client is a new identity, so
   enroll, deploy, start and e2e.sh run the introduction themselves.
@@ -2549,7 +2559,9 @@ is indistinguishable from it.
   the port-forward that issuance and the counters use does not pass through it. The policy binds
   only where the cluster's network plugin enforces network policies: scripts/e2e.sh probes it
   from a pod that is neither a client nor a relay, fails without it in CI and only warns on a
-  development host whose plugin does not enforce it, such as kindnet under WSL2.
+  development host whose plugin does not enforce it, such as kindnet under WSL2. The pod of this
+  probe and the client with a foreign anchor run outside a Deployment; scripts/e2e.sh deletes them
+  however it ends short of SIGKILL.
 - The scripts (enroll, e2e, stats, redeploy) take the relays from the deployments labelled
   app=relay, so the manifest alone sets how many there are. The hop label only tells the relays
   apart: any relay takes any place in a chain, and the clients of the testbed pin their exit to

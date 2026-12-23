@@ -619,7 +619,7 @@ step=7
 say "step 7: the logs and the files"
 identities=()
 for card in "$card_a" "$card_b" "$card_cover" "$card_a_cover"; do
-  identities+=("$card" "$("$jimichi" card-hash "$card")")
+  identities+=("$card" "$(printf '%s' "$card" | "$jimichi" card-hash)")
 done
 for i in "${!caps_text[@]}"; do
   check_capture "${caps_text[$i]}" "${caps_prev[$i]}"

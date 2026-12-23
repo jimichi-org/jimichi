@@ -31,7 +31,7 @@ func TestKeygenCardAndCardHash(t *testing.T) {
 		seen[line] = true
 
 		stdout.Reset()
-		if code := run([]string{"card-hash", line}, &stdout, &stderr); code != 0 {
+		if code := runIn([]string{"card-hash"}, strings.NewReader(line+"\n"), &stdout, &stderr); code != 0 {
 			t.Fatalf("card-hash exit %d: %s", code, stderr.String())
 		}
 		want, err := e2e.CardHash(provider(t, s), card)
@@ -59,15 +59,45 @@ func TestCardCommandLine(t *testing.T) {
 		{[]string{"keygen-card", "-mailbox", "relay-5"}, 1},
 		{[]string{"keygen-card", "-mailbox", addrOf("relay-5"), "-suite", "rsa"}, 1},
 		{[]string{"keygen-card", "-mailbox", addrOf("relay-5"), "extra"}, 1},
-		{[]string{"card-hash"}, 1},
-		{[]string{"card-hash", card, card}, 1},
-		{[]string{"card-hash", "hello"}, 1},
-		{[]string{"card-hash", card + "\n"}, 1},
-		{[]string{"card-hash", strings.Replace(card, "c25519:", "gost:", 1)}, 1},
-		{[]string{"card-hash", card}, 0},
 	} {
 		if code := run(c.args, io.Discard, io.Discard); code != c.code {
 			t.Errorf("jimichi %v: exit %d, want %d", c.args, code, c.code)
+		}
+	}
+	for _, c := range []struct {
+		args  []string
+		stdin string
+		code  int
+	}{
+		{nil, card, 0},
+		{nil, card + "\n", 0},
+		{nil, card + "\r\n", 0},
+		{nil, "", 1},
+		{nil, "hello", 1},
+		{nil, card + "\n\n", 1},
+		{nil, card + "\n" + card, 1},
+		{nil, " " + card, 1},
+		{nil, card + strings.Repeat("\n", 1<<16), 1},
+		{nil, strings.Replace(card, "c25519:", "gost:", 1), 1},
+		{[]string{card}, card, 1},
+	} {
+		if code := runIn(append([]string{"card-hash"}, c.args...), strings.NewReader(c.stdin), io.Discard, io.Discard); code != c.code {
+			t.Errorf("jimichi card-hash %v with %.40q on stdin: exit %d, want %d", c.args, c.stdin, code, c.code)
+		}
+	}
+}
+
+// a card or a hash that did not reach stdout is no success
+func TestKeygenAndCardHashReportAFailedPrint(t *testing.T) {
+	var stdout bytes.Buffer
+	if code := run([]string{"keygen-card", "-mailbox", addrOf("relay-5")}, &stdout, io.Discard); code != 0 {
+		t.Fatalf("keygen-card exit %d", code)
+	}
+	for _, args := range [][]string{{"keygen-ca"}, {"keygen-card", "-mailbox", addrOf("relay-5")}, {"card-hash"}} {
+		var stderr bytes.Buffer
+		code := runIn(args, strings.NewReader(stdout.String()), &fullDisk{room: 5}, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), errFull.Error()) {
+			t.Errorf("jimichi %v on a full disk: exit %d, stderr %q", args, code, stderr.String())
 		}
 	}
 }

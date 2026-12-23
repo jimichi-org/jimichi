@@ -189,10 +189,20 @@ put_share() {
 }
 
 forwards=()
+# the pods e2e.sh runs outside a deployment, named here before they start: one
+# left behind stops the next deployment
+hand_started=()
+
+stop_hand_started() {
+  [ "${#hand_started[@]}" -ne 0 ] || return 0
+  kubectl -n "$NAMESPACE" delete pod "${hand_started[@]}" --ignore-not-found --now --wait=true --timeout=60s >/dev/null ||
+    { echo "delete the pods ${hand_started[*]} of namespace $NAMESPACE by hand before the next deployment" >&2; return 1; }
+  hand_started=()
+}
 
 # the card goes to curl on standard input, not on its command line
 put_card() {
-  printf '%s' "$2" | curl -sS -w '\n%{http_code}' -X PUT --data-binary @- "http://127.0.0.1:$1/contact" | tail -n 1
+  printf '%s' "$2" | curl -q --noproxy '*' -sS --max-time 10 -w '\n%{http_code}' -X PUT --data-binary @- "http://127.0.0.1:$1/contact" | tail -n 1
 }
 
 # a client that pinned its contact takes no other card: a card of a key nobody
@@ -215,7 +225,7 @@ refuse_other_cards() {
   forwards+=("$!")
   wait_forward "$!" "$log.b" "$port_b" || return 1
   rm -f "$log" "$log.b"
-  card_a=$(curl -fsS "http://127.0.0.1:$port_a/card") || return 1
+  card_a=$(curl -q --noproxy '*' -fsS --max-time 10 "http://127.0.0.1:$port_a/card") || return 1
 
   code=$(put_card "$port_b" "$foreign")
   if [ "$code" != 409 ]; then

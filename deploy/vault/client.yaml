@@ -18,6 +18,8 @@ spec:
     metadata:
       labels: {app: client, client: a}
     spec:
+      # full names: the cluster DNS gets them as they are written, no search domain first
+      dnsConfig: {options: [{name: ndots, value: "1"}]}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -27,7 +29,7 @@ spec:
       containers:
         - name: client
           image: jimichi/client:dev
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Never
           # the anchor is public; the CA key itself never enters the cluster
           env:
             - name: JIMICHI_SUITE
@@ -71,7 +73,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              add: ["IPC_LOCK"]
           resources:
             requests: {cpu: 50m, memory: 32Mi}
             limits: {cpu: 500m, memory: 256Mi}
@@ -94,6 +95,7 @@ spec:
     metadata:
       labels: {app: client, client: b}
     spec:
+      dnsConfig: {options: [{name: ndots, value: "1"}]}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -103,7 +105,7 @@ spec:
       containers:
         - name: client
           image: jimichi/client:dev
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Never
           env:
             - name: JIMICHI_SUITE
               valueFrom:
@@ -144,7 +146,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              add: ["IPC_LOCK"]
           resources:
             requests: {cpu: 50m, memory: 32Mi}
             limits: {cpu: 500m, memory: 256Mi}
