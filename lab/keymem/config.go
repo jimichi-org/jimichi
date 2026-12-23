@@ -41,12 +41,12 @@ type Config struct {
 	Repeats  int
 	Seed     int64
 	Revision string
-	// cell, the default, or stretch
+	// cell, the default, stretch or e2e
 	Target string
 }
 
 func (c Config) validate() error {
-	if (c.Suite != jcrypto.SuiteC25519 && c.Suite != jcrypto.SuiteGOST) || c.Repeats < 1 || c.Repeats > 100 || !revisionPattern.MatchString(c.Revision) || (c.Target != "" && c.Target != "cell" && c.Target != "stretch") {
+	if (c.Suite != jcrypto.SuiteC25519 && c.Suite != jcrypto.SuiteGOST) || c.Repeats < 1 || c.Repeats > 100 || !revisionPattern.MatchString(c.Revision) || (c.Target != "" && c.Target != "cell" && c.Target != "stretch" && c.Target != "e2e") {
 		return errInvalidConfig
 	}
 	return nil

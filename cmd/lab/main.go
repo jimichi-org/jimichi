@@ -236,7 +236,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	resamples := fs.Int("resamples", 10000, "vault set: bootstrap resamples of every interval")
 	perfParts := fs.String("perf-parts", "latency,chain,node", "perf set: parts to run out of setup, latency, chain, node, middle; node and middle need linux")
 	perfKeymem := fs.String("perf-keymem", "all,nolock", "perf set: key memory levels, linux only")
-	keymemTarget := fs.String("target", "cell", "keymem set: cell, the keys of a circuit, or stretch, the password stretch of the vault in two representations; stretch needs a build with GOEXPERIMENT=runtimesecret")
+	keymemTarget := fs.String("target", "cell", "keymem set: cell, the keys of a circuit, stretch, the password stretch of the vault, or e2e, the plaintext of a record and the fetch capability of a -peer client; stretch and e2e take two representations and need a build with GOEXPERIMENT=runtimesecret")
 	perfCores := fs.String("perf-cores", "1,2,4", "perf set: node CPUs of the node and middle parts")
 	perfCircuits := fs.String("perf-circuits", "1,2,4,8,16", "perf set: circuits per node CPU, the ladder of the node and middle parts")
 	perfFlows := fs.String("perf-flows", "4,8,16,32,64", "perf set: flows, the ladder of the chain part")

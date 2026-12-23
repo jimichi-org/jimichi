@@ -26,7 +26,7 @@ var withoutALink = map[string]bool{"benchRow": true, "benchExpected": true, "den
 // every row and every summary that names its suite names the KEM of its links
 func TestReportsNameTheLinkKEM(t *testing.T) {
 	seen := 0
-	for _, pattern := range []string{"*.go", "../../lab/keymem/report.go", "../../lab/keymem/stretch.go", "../../lab/scenario/*.go"} {
+	for _, pattern := range []string{"*.go", "../../lab/keymem/report.go", "../../lab/keymem/stretch.go", "../../lab/keymem/e2e.go", "../../lab/scenario/*.go"} {
 		names, err := filepath.Glob(pattern)
 		if err != nil {
 			t.Fatal(err)
@@ -62,8 +62,8 @@ func TestReportsNameTheLinkKEM(t *testing.T) {
 			})
 		}
 	}
-	if seen < 18 {
-		t.Fatalf("%d report structs found, want the 18 with a suite and a link", seen)
+	if seen < 19 {
+		t.Fatalf("%d report structs found, want the 19 with a suite and a link", seen)
 	}
 }
 

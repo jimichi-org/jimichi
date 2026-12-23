@@ -114,14 +114,17 @@ func (w *statusWriter) send(kind string, data any) error {
 }
 
 func MaybeRunChild(args []string) (bool, int) {
-	if len(args) == 0 || (args[0] != privateArg && args[0] != stretchArg) {
+	if len(args) == 0 || (args[0] != privateArg && args[0] != stretchArg && args[0] != e2eArg) {
 		return false, 0
 	}
 	if len(args) != 1 {
 		return true, 2
 	}
-	if args[0] == stretchArg {
+	switch args[0] {
+	case stretchArg:
 		return true, runStretchChild()
+	case e2eArg:
+		return true, runE2EChild()
 	}
 	return true, runChild()
 }
@@ -212,29 +215,9 @@ func runChild() int {
 	if e = w.send("configured", configuredData{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Runtime: runtime.Version(), BinaryDigest: digest, BinaryDigestSuite: c.Suite, Protection: protection}); e != nil {
 		return 1
 	}
-	anchor, e := pki.ParseAnchor(c.Anchor)
+	chain, e := verifiedChain(p, c.Anchor, c.Relays)
 	if e != nil {
 		return fail("workload_failed")
-	}
-	addrs := make([]string, 3)
-	bundles := make([][]byte, 3)
-	for i, r := range c.Relays {
-		addrs[i] = r.Address
-		bundles[i], e = base64.StdEncoding.Strict().DecodeString(r.Bundle)
-		if e != nil {
-			return fail("workload_failed")
-		}
-	}
-	verified, e := pki.VerifyChain(p, pki.Policy{Anchor: anchor, Skew: pki.Skew, MinLife: pki.MinDescriptorLife}, addrs, bundles, time.Now())
-	if e != nil {
-		return fail("workload_failed")
-	}
-	chain := make([]client.Node, 3)
-	for i, v := range verified {
-		if len(v.Identity) == 0 {
-			return fail("workload_failed")
-		}
-		chain[i] = client.Node{Addr: v.Addr, StaticPub: v.OnionPub, LinkPub: v.LinkPub, Identity: v.Identity}
 	}
 	tracked = &trackedProvider{CryptoProvider: p, oracle: files[1]}
 	cl, e = client.Dial(client.Config{Provider: tracked, Chain: chain, Mode: client.Immediate, LinkKEM: linkKEM})
@@ -327,6 +310,34 @@ func runChild() int {
 		return 1
 	}
 	return 0
+}
+
+func verifiedChain(p jcrypto.CryptoProvider, anchorText string, relays []relayPublic) ([]client.Node, error) {
+	anchor, e := pki.ParseAnchor(anchorText)
+	if e != nil {
+		return nil, e
+	}
+	addrs := make([]string, len(relays))
+	bundles := make([][]byte, len(relays))
+	for i, r := range relays {
+		addrs[i] = r.Address
+		bundles[i], e = base64.StdEncoding.Strict().DecodeString(r.Bundle)
+		if e != nil {
+			return nil, e
+		}
+	}
+	verified, e := pki.VerifyChain(p, pki.Policy{Anchor: anchor, Skew: pki.Skew, MinLife: pki.MinDescriptorLife}, addrs, bundles, time.Now())
+	if e != nil {
+		return nil, e
+	}
+	chain := make([]client.Node, len(verified))
+	for i, v := range verified {
+		if len(v.Identity) == 0 {
+			return nil, errControllerFailed
+		}
+		chain[i] = client.Node{Addr: v.Addr, StaticPub: v.OnionPub, LinkPub: v.LinkPub, Identity: v.Identity}
+	}
+	return chain, nil
 }
 
 // all means the five measures in block 4: a build without runtime/secret

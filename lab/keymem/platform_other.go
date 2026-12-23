@@ -28,8 +28,20 @@ func RunStretch(_ context.Context, c Config) (StretchReport, error) {
 	return r, errControllerFailed
 }
 
+func RunE2E(_ context.Context, c Config) (E2EReport, error) {
+	if e := c.validate(); e != nil {
+		return E2EReport{}, e
+	}
+	r := newE2EReport(c)
+	for i := range r.Trials {
+		r.Trials[i].fail("unsupported_platform")
+	}
+	_ = r.finish()
+	return r, errControllerFailed
+}
+
 func MaybeRunChild(args []string) (bool, int) {
-	if len(args) > 0 && (args[0] == privateArg || args[0] == stretchArg) {
+	if len(args) > 0 && (args[0] == privateArg || args[0] == stretchArg || args[0] == e2eArg) {
 		return true, 2
 	}
 	return false, 0

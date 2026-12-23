@@ -10,7 +10,7 @@ import (
 	"github.com/jimichi-org/jimichi/link"
 )
 
-// the classical link of the recorded series: the assay looks for cell keys only
+// the classical link of the recorded series: no target looks for keys of a link
 const linkKEM = link.KEMNone
 
 type Protection struct {

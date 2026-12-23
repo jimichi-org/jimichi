@@ -149,16 +149,20 @@ English | [Русский](../ru/LIMITATIONS.md)
   queue of the client (after the seal, when a full queue drops one, at Close); the frame
   wire.Circuit.Seal wraps in the layers, on an error too; the opened frame of the exit in OpenLast;
   a reply the full reply channel of client.Client drops. Always zeroed are the QueueID transcript
-  with F in crypto.NewContext, the copies its hash makes, and a payload the exit does not deliver
-  (a cell replayed by a middle node, an exit without Deliver). Not zeroed: the copy of a body in the
-  outbox until the mailbox has stored the record; bodies in the Messages channel unread when the
-  conversation ends; stack copies of mailbox.Request with F; with -exit echo, the relay default, the
-  delivered payload the exit sends back as its reply, the frame sealReply wraps it in, and the
-  plaintext reply OpenExit gives the client, which cmd/client does not zero, with the last opened
-  layer it was cut from; the ciphertext of replies and layers, which carries no secret.
+  with F in crypto.NewContext and the copies its hash makes, the payload of a request with F that the
+  conversation driver builds, the body in the outbox once the record is stored or when the conversation
+  ends, and a payload the exit does not deliver (a cell replayed by a middle node, an exit without
+  Deliver). Not zeroed: the copy of a body in the outbox until the mailbox has stored the record;
+  bodies in the Messages channel unread when the conversation ends; stack copies of mailbox.Request
+  with F; with -exit echo, the relay default, the delivered payload the exit sends back as its reply,
+  the frame sealReply wraps it in, and the plaintext reply OpenExit gives the client, which cmd/client
+  does not zero, with the last opened layer it was cut from; the ciphertext of replies and layers,
+  which carries no secret.
   The body Receive returns is allocated under secmem.Secret and erased by the first collection after
   the receiver drops it; by contract the receiver zeroes it. The list and the reasons are in CRYPTO,
-  "Known gaps".
+  "Known gaps". What of this shows in the memory of a client is unmeasured: the target
+  `lab -set keymem -target e2e` searches for the plaintext of a record and for F, its series is planned
+  ([#254](https://github.com/jimichi-org/jimichi/issues/254), EXPERIMENT, block 4).
 - Sending on a node's own clock requires the node's period to be shorter than the client's, with a
   margin of a few percent. The node does not know how fast a client sends: if the client sends more
   often, the node's queue fills up and the circuit closes, since the node cannot lose a cell of a
