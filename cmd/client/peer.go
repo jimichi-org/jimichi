@@ -35,7 +35,8 @@ const (
 
 	// a client at its peak locks about 19 pages, 20 on GOST, whose MixKey
 	// holds its seed and its output at once: the circuit and its link about 9,
-	// the identity and F 2, a handshake up to 5, the ratchet up to 3. With
+	// the identity and F 2, a handshake up to 5, the ratchet up to 3;
+	// about 22 on c25519 while a hybrid entry link is rebuilt. With
 	// -vault a draft not yet written adds its key and buffer, and a write while
 	// the session runs the key and the buffer of its read back: 23 at most, 24
 	// on GOST, since the first write comes before the pairing. The hybrid link

@@ -229,7 +229,9 @@ English | [Русский](../ru/LIMITATIONS.md)
     the tag tests a candidate node key;
   - once the seed is released, copies made by the library remain in memory: σ, which gives back the
     decapsulation key, m' and K' (CRYPTO, "Known gaps"), until the memory is reused. A node has no
-    measure secret, so an image of its memory can open the KEM half of a recent handshake;
+    measure secret, so an image of its memory can open the KEM half of a recent handshake. The heap
+    copies of the handshake ck, its PRK and the last derived block open a recorded link on their own,
+    with neither half broken, hybrid or classical, until the memory is reused;
   - the strength of the generator of the OS is not checked and conformance to FIPS 203 is not claimed;
   - a valid foreign NN or NK message costs the responder one more encapsulation, and an NN one can be
     composed by anyone, without a key of the node. A recorded first message replayed to the same node

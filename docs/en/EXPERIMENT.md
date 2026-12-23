@@ -532,7 +532,7 @@ none either: they measure no link.
 
 | Published numbers | Comparable |
 |---|---|
-| main, rates, paced, network profiles, the timing mark | with runs at link_kem = none |
+| main, rates, paced at 8a7b140, the network profiles at 8b7b963, the timing mark at f0f1885 | as far as the link goes, with runs at link_kem = none; the cell path changed after these revisions too (block 6), which the round trips below a millisecond can show |
 | perf, 7435107 | as far as the link goes, with runs at link_kem = none; the changes of the cell path after 7435107 are listed in block 6 |
 | the relay and wire benchmarks, 7435107 | the link is not in them: BenchmarkSetupAtNode measures a setup without the link handshake; the changes of the cell path after 7435107 are listed in block 6 |
 | block 5 (the container), the sampling of paths | there is no link |

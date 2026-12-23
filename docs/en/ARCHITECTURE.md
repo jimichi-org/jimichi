@@ -890,7 +890,8 @@ Start order:
 1. The key memory policy and the dump prevention. With locked memory (-keymem all, the default)
    RLIMIT_MEMLOCK must be at least 104 KiB, or the client refuses with code 1 before any key: at its
    peak a client without a container holds about 19 locked pages (the circuit and its link about 9, the
-   identity and F 2, a handshake up to 5, the ratchet up to 3), and the bound is set by the client with
+   identity and F 2, a handshake up to 5, the ratchet up to 3), about 22 on c25519 while a hybrid entry
+   link is rebuilt, and the bound is set by the client with
    a container. The client pods get IPC_LOCK.
 2. The suite, the KEM of the link with a trial round, the check of the flags, the anchor.
 3. The fetch capability F, 16 random bytes drawn straight into secmem, not all zero, and the
