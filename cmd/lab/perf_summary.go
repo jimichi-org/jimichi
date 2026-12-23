@@ -33,16 +33,18 @@ func ciOf(v []float64, level float64) perfCI {
 }
 
 type perfSummary struct {
-	Environment perfEnv          `json:"environment"`
-	Plan        perfPlanOut      `json:"plan"`
-	Complete    bool             `json:"complete"`
-	Lines       []perfLine       `json:"lines"`
-	Saturation  []perfSaturation `json:"saturation"`
-	Suites      []perfSuiteCmp   `json:"suites"`
-	Cost        []perfCost       `json:"cost"`
-	Increments  []perfIncrement  `json:"increments"`
-	Scaling     []perfScaling    `json:"scaling"`
-	KeyMem      []perfKeyMem     `json:"keymem"`
+	Environment perfEnv     `json:"environment"`
+	Plan        perfPlanOut `json:"plan"`
+	Complete    bool        `json:"complete"`
+	// rows no cell of the plan holds, so no line counts them
+	Unplanned  int              `json:"unplanned_rows,omitempty"`
+	Lines      []perfLine       `json:"lines"`
+	Saturation []perfSaturation `json:"saturation"`
+	Suites     []perfSuiteCmp   `json:"suites"`
+	Cost       []perfCost       `json:"cost"`
+	Increments []perfIncrement  `json:"increments"`
+	Scaling    []perfScaling    `json:"scaling"`
+	KeyMem     []perfKeyMem     `json:"keymem"`
 	// whether the noise measure moves with the outcome, and which points
 	// would change if noisy runs stayed in
 	NoiseOutcome     []perfNoiseOutcome     `json:"noise_outcome"`
@@ -375,6 +377,12 @@ func (r perfRow) judged() bool {
 
 func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 	s := summariseCells(rows, p)
+	cells := p.cells()
+	for _, r := range rows {
+		if !slices.ContainsFunc(cells, func(c perfCell) bool { return c.holds(r) }) {
+			s.Unplanned++
+		}
+	}
 	s.NoiseOutcome, s.NoiseSensitivity = []perfNoiseOutcome{}, []perfNoiseSensitivity{}
 	for _, part := range p.parts {
 		metric := perfOutcomeMetric[part]
@@ -425,7 +433,7 @@ func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 		}
 	}
 	for i, k := range s.KeyMem {
-		key, x := k.Part+" "+k.Suite+" "+k.Level, w.KeyMem[i]
+		key, x := k.Part+" "+k.Suite+kemTag(k.LinkKEM)+" "+k.Level, w.KeyMem[i]
 		interval("keymem", key, k.Ratio, x.Ratio)
 		label("keymem", key, "verdict", k.Verdict, x.Verdict)
 		label("keymem", key, "reason", k.Reason, x.Reason)
@@ -436,17 +444,17 @@ func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 		label("suites", key, "reason", x.Reason, w.Suites[i].Reason)
 	}
 	for i, x := range s.Cost {
-		key := x.Suite + " " + x.KeyMem + " cores=" + strconv.Itoa(x.Cores)
+		key := x.Suite + kemTag(x.LinkKEM) + " " + x.KeyMem + " cores=" + strconv.Itoa(x.Cores)
 		interval("cost", key, x.Cost, w.Cost[i].Cost)
 		label("cost", key, "reason", x.Reason, w.Cost[i].Reason)
 	}
 	for i, x := range s.Scaling {
-		key := x.Suite + " " + x.KeyMem + " cores=" + strconv.Itoa(x.Cores)
+		key := x.Suite + kemTag(x.LinkKEM) + " " + x.KeyMem + " cores=" + strconv.Itoa(x.Cores)
 		interval("scaling", key, x.Efficiency, w.Scaling[i].Efficiency)
 		label("scaling", key, "reason", x.Reason, w.Scaling[i].Reason)
 	}
 	for i, x := range s.Saturation {
-		key := x.Part + " " + x.Suite + " " + x.KeyMem
+		key := x.Part + " " + x.Suite + kemTag(x.LinkKEM) + " " + x.KeyMem
 		if x.Cores != nil {
 			key += " n=" + strconv.Itoa(*x.Cores)
 		}
@@ -814,6 +822,9 @@ func printPerf(w io.Writer, s perfSummary) {
 		shared, unpinned = shared+l.StallSharedRuns, unpinned+l.StallUnpinnedRuns
 	}
 	fmt.Fprintf(w, "runs %d clean %d noisy %d stalled %d unchecked %d stall shared %d stall unpinned %d\n", runs, clean, noisy, stalled, unchecked, shared, unpinned)
+	if s.Unplanned > 0 {
+		fmt.Fprintf(w, "unplanned rows %d: no cell of the plan holds them, and a series is accepted only at 0\n", s.Unplanned)
+	}
 	fmt.Fprintf(w, "%-8s %-7s %-7s %-12s %4s %5s  %s\n", "part", "suite", "keymem", "step", "runs", "clean", "median of the first metric [0.95]")
 	for _, l := range s.Lines {
 		c := perfCell{part: l.Part}
@@ -828,8 +839,8 @@ func printPerf(w io.Writer, s perfSummary) {
 		step := c.stepLabel()
 		m := perfLineMetrics[l.Part][0]
 		ci := l.Metrics[m]
-		fmt.Fprintf(w, "%-8s %-7s %-7s %-12s %4d %5d  %s %s [%s, %s]\n", l.Part, l.Suite, l.KeyMem, step, l.Runs, l.CleanRuns, m,
-			show(ci.Median, "%.1f"), show(ci.Low, "%.1f"), show(ci.High, "%.1f"))
+		fmt.Fprintf(w, "%-8s %-7s %-7s %-12s %4d %5d  %s %s [%s, %s]%s\n", l.Part, l.Suite, l.KeyMem, step, l.Runs, l.CleanRuns, m,
+			show(ci.Median, "%.1f"), show(ci.Low, "%.1f"), show(ci.High, "%.1f"), kemTag(l.LinkKEM))
 	}
 	for _, sat := range s.Saturation {
 		at := ""
@@ -838,7 +849,7 @@ func printPerf(w io.Writer, s perfSummary) {
 		} else if sat.Hops != nil {
 			at = fmt.Sprintf(" hops=%d", *sat.Hops)
 		}
-		fmt.Fprintf(w, "saturation %s %s %s%s: plateau %v %s, sat %s, reason %q\n", sat.Part, sat.Suite, sat.KeyMem, at, sat.Plateau, sat.PlateauReason, show(sat.Sat, "%.1f"), sat.Reason)
+		fmt.Fprintf(w, "saturation %s %s%s %s%s: plateau %v %s, sat %s, reason %q\n", sat.Part, sat.Suite, kemTag(sat.LinkKEM), sat.KeyMem, at, sat.Plateau, sat.PlateauReason, show(sat.Sat, "%.1f"), sat.Reason)
 	}
 	for _, k := range s.KeyMem {
 		fmt.Fprintf(w, "keymem %s %s %s: %d pairs, verdict %q %s\n", k.Part, k.Suite, k.Level, k.Pairs, k.Verdict, k.Reason)

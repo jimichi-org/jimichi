@@ -14,6 +14,7 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/metrics"
+	"github.com/jimichi-org/jimichi/link"
 )
 
 // a reply on loopback comes some tens of µs after its cell, and a coarser
@@ -28,6 +29,7 @@ type coverFlags struct {
 	claims         int
 	seed           int64
 	suite          jcrypto.Suite
+	kem            link.KEM
 	rev, out       string
 	net            netCtx
 	load           *loadCtx
@@ -407,7 +409,7 @@ func leaveOneOut(training []labelledRun) []coverRow {
 
 func coverRun(cfg coverFlags, v variant, role string, repeat int, seed int64, step time.Duration, stderr io.Writer) (labelledRun, int) {
 	c := v.cfg
-	c.Hops, c.Flows, c.Duration, c.SendEvery, c.Suite, c.Seed = cfg.hops, cfg.flows, cfg.duration, cfg.send, cfg.suite, seed
+	c.Hops, c.Flows, c.Duration, c.SendEvery, c.Suite, c.LinkKEM, c.Seed = cfg.hops, cfg.flows, cfg.duration, cfg.send, cfg.suite, cfg.kem, seed
 	order := 0
 	if cfg.order != nil {
 		order = *cfg.order
@@ -1060,7 +1062,7 @@ func summariseCoverRows(rows []coverRow, plan coverPlan, s float64, claims int) 
 		for _, c := range []struct {
 			name  string
 			pairs [2][]float64
-		}{{traffic + " ks_distance against ks_null", ksPairs}, {traffic + " tv against tv_null", tvPairs}} {
+		}{{traffic + kemTag(k.kem) + " ks_distance against ks_null", ksPairs}, {traffic + kemTag(k.kem) + " tv against tv_null", tvPairs}} {
 			test := metrics.Wilcoxon(c.pairs[0], c.pairs[1])
 			nullTests = append(nullTests, test)
 			nullFamily = append(nullFamily, coverTest{Family: "null", Name: c.name, Pairs: len(c.pairs[0]), DroppedPairs: l.CleanRuns - len(c.pairs[0])})
@@ -1068,12 +1070,33 @@ func summariseCoverRows(rows []coverRow, plan coverPlan, s float64, claims int) 
 	}
 	sum.Tests = append(sum.Tests, family(nullFamily, nullTests)...)
 	// both levels over the link of the summary: a pair across two KEMs would
-	// compare the links and not the levels
+	// compare the links and not the levels. A repeat that came over another link
+	// is one dropped pair, so it does not leave without a count
 	a, b := slices.Index(order, coverKey{plan.levels[0].label, sum.LinkKEM}), slices.Index(order, coverKey{plan.levels[1].label, sum.LinkKEM})
 	if a >= 0 && b >= 0 {
-		sum.Tests = append(sum.Tests, pairFamily(plan.family, plan.pairs, claimRows[a], claimRows[b])...)
+		sum.Tests = append(sum.Tests, pairFamily(plan.family, plan.pairs, sum.LinkKEM, claimRows[a], claimRows[b], foreignPairs(rows, plan, sum.LinkKEM))...)
 	}
 	return sum
+}
+
+// the pairs of the plan, by repeat and link, that came over another link than kem
+func foreignPairs(rows []coverRow, plan coverPlan, kem string) int {
+	type pair struct {
+		repeat int
+		kem    string
+	}
+	seen := map[pair]bool{}
+	for _, r := range rows {
+		if r.Role == "training" || kemOf(r.LinkKEM) == kem {
+			continue
+		}
+		for _, l := range plan.levels {
+			if r.Traffic == l.label {
+				seen[pair{r.Repeat, kemOf(r.LinkKEM)}] = true
+			}
+		}
+	}
+	return len(seen)
 }
 
 func family(names []coverTest, tests []metrics.Test) []coverTest {
@@ -1101,7 +1124,7 @@ var pairValues = map[string]func(coverRow) *float64{
 }
 
 // the two levels pair by repeat: claim run r of both shares its seed
-func pairFamily(name string, values []string, a, b []coverRow) []coverTest {
+func pairFamily(name string, values []string, kem string, a, b []coverRow, foreign int) []coverTest {
 	byRepeat := func(rows []coverRow) map[int]coverRow {
 		m := map[int]coverRow{}
 		for _, r := range rows {
@@ -1138,7 +1161,7 @@ func pairFamily(name string, values []string, a, b []coverRow) []coverTest {
 			}
 		}
 		tests = append(tests, metrics.Wilcoxon(x, y))
-		names = append(names, coverTest{Family: name, Name: v, Pairs: len(x), DroppedPairs: len(order) - len(x)})
+		names = append(names, coverTest{Family: name, Name: v + kemTag(kem), Pairs: len(x), DroppedPairs: len(order) - len(x) + foreign})
 	}
 	return family(names, tests)
 }
@@ -1175,7 +1198,7 @@ func printCoverSummary(w io.Writer, sum coverSummary) {
 	if sum.Plan != "" {
 		plan = ", plan " + sum.Plan
 	}
-	fmt.Fprintf(w, "\nsuite %s, clock step %s, corridor s %v, claims %d%s\n", sum.Suite, sum.ClockStep, sum.CorridorS, sum.Claims, plan)
+	fmt.Fprintf(w, "\nsuite %s%s, clock step %s, corridor s %v, claims %d%s\n", sum.Suite, kemTag(sum.LinkKEM), sum.ClockStep, sum.CorridorS, sum.Claims, plan)
 	printLoadHeader(w, sum.Load)
 	fmt.Fprintf(w, "%-5s %-9s %4s %5s %4s %4s %26s %26s %6s %6s %6s %6s %s\n",
 		"", "traffic", "runs", "clean", "lab", "deg", "lda auc median [95% ci]", "corridor", "ks", "ks0", "tv", "tv0", "unused")
@@ -1188,9 +1211,9 @@ func printCoverSummary(w io.Writer, sum coverSummary) {
 		if len(l.Unused) > 0 {
 			unused = strings.Join(l.Unused, ",")
 		}
-		note := ""
+		note := kemTag(l.LinkKEM)
 		if l.NoDirection != "" {
-			note = " no direction: " + l.NoDirection
+			note += " no direction: " + l.NoDirection
 		}
 		if l.AUCRuns == 1 {
 			note += "  lda auc of one run: its value, not a median"

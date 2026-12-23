@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/lab/perf"
 	"github.com/jimichi-org/jimichi/link"
 )
@@ -140,14 +145,15 @@ func TestLinesDoNotMixLinkKEMs(t *testing.T) {
 		}
 	}
 	plan, _ := coverPlanNamed("clock")
-	pairs := -1
+	// repeat 2 came over the other link: one dropped pair, not two rows gone
+	pairs, dropped := -1, -1
 	for _, ts := range summarisePlan(clock, plan, 0.2, 1).Tests {
 		if ts.Family == "clock" && ts.Name == "lda_auc" {
-			pairs = ts.Pairs
+			pairs, dropped = ts.Pairs, ts.DroppedPairs
 		}
 	}
-	if pairs != 3 {
-		t.Errorf("clock: %d pairs, want the 3 repeats over the classical link", pairs)
+	if pairs != 3 || dropped != 1 {
+		t.Errorf("clock: %d pairs and %d dropped, want the 3 repeats over the classical link and 1", pairs, dropped)
 	}
 
 	var quiet []silentRow
@@ -179,9 +185,288 @@ func TestLinesDoNotMixLinkKEMs(t *testing.T) {
 		r.LinkKEM = k
 		timed = append(timed, r)
 	}
-	for _, l := range summarisePerf(timed, testPlan([]string{"latency"}, []string{"heap"}, nil, nil, nil, 1)).Lines {
+	byPlan := summarisePerf(timed, testPlan([]string{"latency"}, []string{"heap"}, nil, nil, nil, 1))
+	if byPlan.Unplanned != 1 {
+		t.Errorf("perf: %d unplanned rows, want the one over the other link", byPlan.Unplanned)
+	}
+	for _, l := range byPlan.Lines {
 		if l.LinkKEM != "none" || l.Suite == "c25519" && *l.Hops == 1 && l.Runs != 3 {
 			t.Errorf("perf: %s", encode(t, l))
 		}
+	}
+}
+
+// three rows over a link the plan does not run are counted, and nothing else in
+// the summary moves
+func TestUnplannedPerfRowsAreCounted(t *testing.T) {
+	plan := testPlan([]string{"latency"}, []string{"heap"}, nil, nil, nil, 1)
+	var rows []perfRow
+	for r := range 3 {
+		rows = append(rows, synthRow(rowSpec{part: "latency", suite: "c25519", keymem: "heap", repeat: r, a: 1, value: 100}))
+	}
+	want := summarisePerf(rows, plan)
+	if want.Unplanned != 0 || strings.Contains(encode(t, want), "unplanned_rows") {
+		t.Fatalf("a planned series reports %d unplanned rows", want.Unplanned)
+	}
+	for r := range 3 {
+		x := synthRow(rowSpec{part: "latency", suite: "c25519", keymem: "heap", repeat: r, a: 1, value: 900})
+		x.LinkKEM = "mlkem1024"
+		rows = append(rows, x)
+	}
+	got := summarisePerf(rows, plan)
+	var printed bytes.Buffer
+	printPerf(&printed, got)
+	if got.Unplanned != 3 || !strings.Contains(printed.String(), "unplanned rows 3") {
+		t.Errorf("%d unplanned rows, want 3 and a printed line:\n%s", got.Unplanned, printed.String())
+	}
+	got.Unplanned = 0
+	if encode(t, got) != encode(t, want) {
+		t.Error("the rows over another link moved the summary")
+	}
+}
+
+// one repeat under lan and wan30 over both links: two lines of one pair each,
+// 0.5 - 0.6 = -0.1 and 0.4 - 0.9 = -0.5
+func TestCompareKeepsTheLinksApart(t *testing.T) {
+	var rows []result
+	for _, x := range []struct {
+		profile, kem string
+		auc          float64
+	}{{"lan", "none", 0.6}, {"wan30", "none", 0.5}, {"lan", "mlkem1024", 0.9}, {"wan30", "mlkem1024", 0.4}} {
+		r := netRow(x.profile, 0, x.auc)
+		r.LinkKEM = x.kem
+		rows = append(rows, r)
+	}
+	got := compare(rows)
+	if len(got) != 2 || got[0].LinkKEM != "" || got[0].Pairs != 1 || !near(*got[0].AUCDiffMedian, -0.1) ||
+		got[1].LinkKEM != "mlkem1024" || got[1].Pairs != 1 || !near(*got[1].AUCDiffMedian, -0.5) {
+		t.Errorf("%s", encode(t, got))
+	}
+}
+
+// over a KEM every test and every printed line names it; over the classical
+// link the golden bytes hold them as they were
+func TestNamesCarryTheKEM(t *testing.T) {
+	const kem = "mlkem1024"
+	var cover []coverRow
+	for _, r := range coverKnownRows() {
+		r.LinkKEM = kem
+		cover = append(cover, r)
+	}
+	var quiet []silentRow
+	for _, r := range goldenSilentRows() {
+		r.LinkKEM = kem
+		quiet = append(quiet, r)
+	}
+	var talk []conversationRow
+	for _, r := range goldenConversationRows() {
+		r.LinkKEM = kem
+		talk = append(talk, r)
+	}
+	var lines []result
+	for _, r := range goldenMainRows() {
+		r.LinkKEM = kem
+		lines = append(lines, r)
+	}
+	c, s, v, m := summariseCover(cover, 0.2, 1), summariseSilent(quiet, 10, 2), summariseConversation(talk, 0.2, 3, 0.001), summarise(lines, 0.001)
+	for _, x := range []struct {
+		tests []coverTest
+		want  []string
+	}{
+		{c.Tests, []string{"add-1x kem=mlkem1024 ks_distance against ks_null", "fixed-2x kem=mlkem1024 tv against tv_null", "lda_auc kem=mlkem1024", "ks_excess kem=mlkem1024"}},
+		{s.Tests, []string{"fixed-2x kem=mlkem1024 ks_distance against ks_null"}},
+		{v.Tests, []string{"leak-cover against cover kem=mlkem1024 at 10ms"}},
+	} {
+		var names []string
+		for _, ts := range x.tests {
+			names = append(names, ts.Name)
+			if !strings.Contains(ts.Name, " kem=mlkem1024") {
+				t.Errorf("the test %q does not name its link", ts.Name)
+			}
+		}
+		for _, w := range x.want {
+			if !slices.Contains(names, w) {
+				t.Errorf("no test %q in %q", w, names)
+			}
+		}
+	}
+	for name, x := range map[string]struct {
+		print func(*bytes.Buffer)
+		n     int
+	}{
+		// the header and a line for each level; the tests of a set besides
+		"cover":        {func(b *bytes.Buffer) { printCoverSummary(b, c) }, 1 + 2 + 7},
+		"silent":       {func(b *bytes.Buffer) { printSilentSummary(b, s) }, 1 + 2 + 4},
+		"conversation": {func(b *bytes.Buffer) { printConversationSummary(b, v) }, 1 + 6 + 3},
+		"main":         {func(b *bytes.Buffer) { printSummary(b, m, false) }, 1 + 4},
+	} {
+		var b bytes.Buffer
+		x.print(&b)
+		if n := strings.Count(b.String(), " kem=mlkem1024"); n != x.n {
+			t.Errorf("%s: the link named %d times, want %d:\n%s", name, n, x.n, b.String())
+		}
+	}
+}
+
+func TestLinkKEMRefusals(t *testing.T) {
+	const requires = "-link-kem requires -set main, rates, paced, cover, conversation, silent or perf"
+	type refusal struct {
+		args []string
+		want string
+	}
+	cases := []refusal{
+		{[]string{"-set", "main", "-link-kem", "suite"}, "none or mlkem1024"},
+		{[]string{"-set", "main", "-link-kem", "mlkem768"}, "none or mlkem1024"},
+		{[]string{"-set", "main", "-link-kem", ""}, "none or mlkem1024"},
+		{[]string{"-set", "cover", "-link-kem", "none,none"}, "each at most once"},
+		{[]string{"-set", "perf", "-link-kem", "mlkem1024"}, "the control first"},
+		{[]string{"-set", "perf", "-link-kem", "mlkem1024,none"}, "the control first"},
+		{[]string{"-set", "perf", "-link-kem", "none,mlkem1024,none"}, "each at most once"},
+	}
+	for _, set := range []string{"main", "rates", "paced", "cover", "conversation", "silent"} {
+		cases = append(cases,
+			refusal{[]string{"-set", set, "-link-kem", "none,mlkem1024"}, "runs over one link"},
+			refusal{[]string{"-set", set, "-suite", "gost", "-link-kem", "mlkem1024"}, jcrypto.ErrNoKEM.Error()})
+	}
+	for _, set := range []string{"mark", "keymem", "bench", "vault", "paths", "deny"} {
+		cases = append(cases, refusal{[]string{"-set", set, "-link-kem", "none"}, requires})
+	}
+	for _, set := range []string{"compromise", "collude", "mailbox"} {
+		cases = append(cases, refusal{[]string{"-set", set, "-link-kem", "none"}, "nodeview: invalid_"})
+	}
+	for _, c := range cases {
+		status, _, stderr, dir := runCommand(t, c.args...)
+		if status != 2 || !strings.Contains(stderr, c.want) {
+			t.Errorf("%v: status %d, stderr %q, want 2 and %q", c.args, status, stderr, c.want)
+		}
+		empty(t, dir)
+	}
+	// both levels of memory together with both links, on any system: the plan
+	// is built by hand, since the flag of the levels needs linux
+	p := perfFlags{explicit: map[string]bool{}, kems: []link.KEM{link.KEMNone, link.KEMMLKEM1024}, parts: "latency", cores: "1", circuits: "1,2", ladder: "1,2", net: netCtx{profile: netProfile(t, "lan")}}
+	p.explicit["perf-parts"] = true
+	var errOut bytes.Buffer
+	if _, code := planPerf(p, &errOut); runtime.GOOS == "linux" && (code != 2 || !strings.Contains(errOut.String(), "one key memory level")) {
+		t.Errorf("both links at both levels: code %d, stderr %q", code, errOut.String())
+	}
+}
+
+func TestABrokenKEMStopsTheCommand(t *testing.T) {
+	prev := checkKEM
+	t.Cleanup(func() { checkKEM = prev })
+	checkKEM = func(jcrypto.CryptoProvider, link.KEM) error { return errors.New("the KEM does not agree with itself") }
+	for _, set := range []string{"main", "perf"} {
+		kem := "mlkem1024"
+		if set == "perf" {
+			kem = "none,mlkem1024"
+		}
+		status, _, stderr, dir := runCommand(t, "-set", set, "-link-kem", kem)
+		if status != 1 || !strings.Contains(stderr, "does not agree with itself") {
+			t.Errorf("%s: status %d, stderr %q, want 1", set, status, stderr)
+		}
+		empty(t, dir)
+	}
+}
+
+// the plan over both links: c25519 over none and mlkem1024, GOST over none
+// alone, the control first; with none alone the cells are those of the plan
+// without the flag
+func TestPerfCellsOverBothLinks(t *testing.T) {
+	p := testPlan([]string{"latency", "chain"}, []string{"heap"}, []int{4, 8}, nil, nil, 1)
+	bare := p.cells()
+	p.kems = []link.KEM{link.KEMNone}
+	if !slices.Equal(p.cells(), bare) {
+		t.Error("none alone moves the cells")
+	}
+	p.kems = append(p.kems, link.KEMMLKEM1024)
+	var got []string
+	for _, c := range p.cells() {
+		got = append(got, c.part+" "+c.suite.String()+" "+c.kem.String()+" "+c.stepLabel())
+	}
+	var want []string
+	for part, steps := range [][]string{{"hops=1", "hops=2", "hops=3"}, {"flows=4", "flows=8"}} {
+		for _, l := range []string{"c25519 none", "c25519 mlkem1024", "gost none"} {
+			for _, s := range steps {
+				want = append(want, p.parts[part]+" "+l+" "+s)
+			}
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("cells %q, want %q", got, want)
+	}
+}
+
+// the two links saturate apart: at flows 1 and 2 none is flat at 100 and
+// mlkem1024 rises from 100 to 200
+func TestPerfLinksSaturateApart(t *testing.T) {
+	p := testPlan([]string{"chain"}, []string{"heap"}, []int{1, 2}, nil, nil, 1)
+	p.kems = []link.KEM{link.KEMNone, link.KEMMLKEM1024}
+	var rows []perfRow
+	for r := range 3 {
+		for flows := 1; flows <= 2; flows++ {
+			a := synthRow(rowSpec{part: "chain", suite: "c25519", keymem: "heap", repeat: r, a: flows, value: 100})
+			b := synthRow(rowSpec{part: "chain", suite: "c25519", keymem: "heap", repeat: r, a: flows, value: 100 * float64(flows)})
+			b.LinkKEM = "mlkem1024"
+			rows = append(rows, a, b)
+		}
+	}
+	s := summarisePerf(rows, p)
+	if s.Unplanned != 0 {
+		t.Fatalf("%d unplanned rows", s.Unplanned)
+	}
+	sat := map[string]string{}
+	for _, x := range s.Saturation {
+		if x.Suite == "c25519" {
+			sat[x.LinkKEM] = show(x.Sat, "%.0f") + " " + x.Reason
+		}
+	}
+	if sat["none"] != "100 " || sat["mlkem1024"] != "- rising" || len(s.Saturation) != 3 {
+		t.Errorf("saturation %v", sat)
+	}
+}
+
+// every set that takes the flag over a hybrid link: its rows name the link and
+// its runs are clean, which for cover includes that the labels agree with the
+// frames the taps counted
+func TestSetsOverAHybridLink(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs live chains")
+	}
+	start := time.Now()
+	coarse := clockStep(func() time.Duration { return time.Since(start) }, 20) > coverClockLimit
+	common := []string{"-flows", "2", "-hops", "2", "-link-kem", "mlkem1024"}
+	for _, c := range []struct {
+		set, prefix string
+		args        []string
+		rows        int
+	}{
+		{"main", "correlation-", []string{"-duration", "300ms", "-send", "30ms"}, 7},
+		{"rates", "correlation-", []string{"-duration", "300ms", "-send", "30ms"}, 8},
+		{"paced", "correlation-", []string{"-duration", "300ms", "-send", "30ms"}, 8},
+		{"cover", "cells-", []string{"-duration", "1s", "-train", "1"}, 4},
+		{"silent", "flows-", []string{"-duration", "1s", "-silent", "1"}, 2},
+		{"conversation", "correlation-", []string{"-duration", "2s", "-peer-rate", "50ms", "-send", "200ms", "-bins", "10ms", "-claims", "1"}, 6},
+	} {
+		t.Run(c.set, func(t *testing.T) {
+			if coarse && (c.set == "cover" || c.set == "silent") {
+				t.Skip("the monotonic clock is too coarse for the set")
+			}
+			status, stdout, stderr, dir := runCommand(t, slices.Concat([]string{"-set", c.set}, common, c.args)...)
+			if status != 0 {
+				t.Fatalf("status %d, stderr %q", status, stderr)
+			}
+			rows := readNetReport[[]map[string]any](t, dir, c.prefix)
+			if len(rows) != c.rows {
+				t.Fatalf("%d rows, want %d", len(rows), c.rows)
+			}
+			for i, r := range rows {
+				if r["link_kem"] != "mlkem1024" || r["relay_broken_circuits"] != 0.0 || r["relay_refused"] != 0.0 || r["broken_flows"] != 0.0 || c.set == "cover" && r["label_mismatch"] != false {
+					t.Errorf("row %d: link_kem %v, broken %v, refused %v, broken flows %v, label mismatch %v", i, r["link_kem"], r["relay_broken_circuits"], r["relay_refused"], r["broken_flows"], r["label_mismatch"])
+				}
+			}
+			if !strings.Contains(stdout, " kem=mlkem1024") {
+				t.Errorf("the link is not printed:\n%s", stdout)
+			}
+		})
 	}
 }

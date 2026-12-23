@@ -42,6 +42,7 @@ type perfFlags struct {
 	seed                                   int64
 	rev, out                               string
 	net                                    netCtx
+	kems                                   []link.KEM
 }
 
 type perfPlan struct {
@@ -154,7 +155,7 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		return fail("perf runs both suites at hops 1, 2, 3; positional arguments do not apply")
 	}
 	linux := runtime.GOOS == "linux"
-	p := perfPlan{inflight: f.inflight, warmup: f.warmup, plateau: f.plateau, margin: f.margin, foreign: f.maxForeign,
+	p := perfPlan{kems: f.kems, inflight: f.inflight, warmup: f.warmup, plateau: f.plateau, margin: f.margin, foreign: f.maxForeign,
 		repeats: f.repeats, seed: f.seed, rev: f.rev, out: f.out, flags: map[string]string{}}
 
 	parts := "latency,chain,node"
@@ -198,6 +199,11 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		}
 	default:
 		p.levels = []string{"all", "nolock"}
+	}
+
+	// two pairs at once would double the cells for a comparison nobody claims
+	if len(p.kems) > 1 && len(p.levels) > 1 {
+		return fail("-link-kem none,mlkem1024 runs at one key memory level: give -perf-keymem all or nolock")
 	}
 
 	var err error
@@ -278,6 +284,9 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		"flows": strconv.Itoa(f.flows), "send": f.send.String(), "repeats": strconv.Itoa(f.repeats), "seed": strconv.FormatInt(f.seed, 10),
 		"claims": strconv.Itoa(p.claims), "max_stall": f.maxStall.String(), "max_stall_latency": f.maxStallLatency.String(),
 		"quiet": f.quiet.String(),
+	}
+	if len(p.kems) > 1 {
+		p.flags["link_kem"] = kemList(p.kems)
 	}
 	return p, 0
 }
@@ -512,7 +521,7 @@ func abortRun(stderr io.Writer, c perfCell, r, index int, warmup bool, started t
 	if warmup {
 		order += " (warmup)"
 	}
-	fmt.Fprintf(stderr, "perf: abort repeat %d order %s %s %s %s %s at %s: %v\n", r, order, c.part, c.suite, c.keymem, f.Step, f.StartedAt, err)
+	fmt.Fprintf(stderr, "perf: abort repeat %d order %s %s %s%s %s %s at %s: %v\n", r, order, c.part, c.suite, kemTag(f.LinkKEM), c.keymem, f.Step, f.StartedAt, err)
 	return f
 }
 
