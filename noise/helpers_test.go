@@ -195,6 +195,8 @@ func unhex(t *testing.T, s string) []byte {
 	return b
 }
 
+func hexOf(b []byte) string { return hex.EncodeToString(b) }
+
 func seq(first byte, n int) []byte {
 	out := make([]byte, n)
 	for i := range out {

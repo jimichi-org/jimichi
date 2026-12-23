@@ -10,6 +10,7 @@ import (
 type noiseBackend struct {
 	allocate func(int) (*secmem.Buffer, error)
 	info     jcrypto.HandshakeInfo
+	kem      jcrypto.KEMInfo
 }
 
 func (b noiseBackend) initialize(cfg Config) (symmetricState, error) {
