@@ -1,11 +1,11 @@
 <p align="center"><picture>
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/img/readme/banner-en-dark-narrow.svg#still">
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/img/readme/banner-en-dark.svg#still">
-  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="docs/img/readme/banner-en-light-narrow.svg#still">
+  <source media="(prefers-color-scheme: dark) and (min-width: 768px) and (prefers-reduced-motion: no-preference)" srcset="docs/img/readme/banner-en-dark.svg">
+  <source media="(prefers-color-scheme: dark) and (min-width: 768px)" srcset="docs/img/readme/banner-en-dark.svg#still">
+  <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: no-preference)" srcset="docs/img/readme/banner-en-dark-narrow.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme/banner-en-dark-narrow.svg#still">
+  <source media="(max-width: 767px) and (prefers-reduced-motion: no-preference)" srcset="docs/img/readme/banner-en-light-narrow.svg">
+  <source media="(max-width: 767px)" srcset="docs/img/readme/banner-en-light-narrow.svg#still">
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/img/readme/banner-en-light.svg#still">
-  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/img/readme/banner-en-dark-narrow.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme/banner-en-dark.svg">
-  <source media="(max-width: 600px)" srcset="docs/img/readme/banner-en-light-narrow.svg">
   <img src="docs/img/readme/banner-en-light.svg" width="100%" alt="jimichi: messages that don't say who talks to whom, the goal of a research prototype on a local testbed. A shield: bursts go in, an even beat comes out">
 </picture></p>
 
@@ -26,13 +26,13 @@ Encryption covers what you say. jimichi works on what is left, who talks to whom
 <a id="timing-mark-results"></a><a id="cooperative-key-memory-results"></a><a id="performance-results"></a>
 
 <p align="center"><picture>
-  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/img/readme/facts-en-dark-narrow.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme/facts-en-dark.svg">
-  <source media="(max-width: 600px)" srcset="docs/img/readme/facts-en-light-narrow.svg">
+  <source media="(prefers-color-scheme: dark) and (min-width: 768px)" srcset="docs/img/readme/facts-en-dark.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme/facts-en-dark-narrow.svg">
+  <source media="(max-width: 767px)" srcset="docs/img/readme/facts-en-light-narrow.svg">
   <img src="docs/img/readme/facts-en-light.svg" width="100%" alt="Three cards. Timing marks traced to the right flow: 40 of 40 without relay clocks, 0 of 40 with them. Processes where a memory search still found the password: 30 of 30 without the measures, 0 of 30 with all of them. Median round trip through three relays without delays: 120.6 microseconds">
 </picture></p>
 
-<sub>One host, a Linux container, no real network. The round trip is to an echo service, its revision is not the one of the table below. Each number belongs to [its own revision](docs/en/RESULTS.md), none is a result of the current release. The second card is about the password only: copies of cell keys [were still found](docs/en/RESULTS.md#cooperative-key-memory-results). Tables: [timing mark](docs/en/RESULTS.md#timing-mark-results), [password](docs/en/RESULTS.md#password-stretch-results), [round trip](docs/en/RESULTS.md#performance-results).</sub>
+<sub>One host, a Linux container, no real network. The round trip is to an echo service, its revision is not the one of the table below. Each number belongs to [its own revision](docs/en/RESULTS.md), none is a result of the current release. First card: at 75 ms the circuits closed, and the 66.5 ms of the table below was not tested against marks. Second card: the search does not look into the locked buffers, so part of the drop is what it cannot see; it is about the password only, copies of cell keys [were still found](docs/en/RESULTS.md#cooperative-key-memory-results). Tables: [timing mark](docs/en/RESULTS.md#timing-mark-results), [password](docs/en/RESULTS.md#password-stretch-results), [round trip](docs/en/RESULTS.md#performance-results).</sub>
 
 <a id="system"></a>
 
@@ -41,40 +41,40 @@ Encryption covers what you say. jimichi works on what is left, who talks to whom
 Pink marks what an observer can use, here and in every picture.
 
 <p align="center"><picture>
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/img/readme/path-en-dark-narrow.svg#still">
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/img/readme/path-en-dark.svg#still">
-  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="docs/img/readme/path-en-light-narrow.svg#still">
+  <source media="(prefers-color-scheme: dark) and (min-width: 768px) and (prefers-reduced-motion: no-preference)" srcset="docs/img/readme/path-en-dark.svg">
+  <source media="(prefers-color-scheme: dark) and (min-width: 768px)" srcset="docs/img/readme/path-en-dark.svg#still">
+  <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: no-preference)" srcset="docs/img/readme/path-en-dark-narrow.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme/path-en-dark-narrow.svg#still">
+  <source media="(max-width: 767px) and (prefers-reduced-motion: no-preference)" srcset="docs/img/readme/path-en-light-narrow.svg">
+  <source media="(max-width: 767px)" srcset="docs/img/readme/path-en-light-narrow.svg#still">
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/img/readme/path-en-light.svg#still">
-  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/img/readme/path-en-dark-narrow.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme/path-en-dark.svg">
-  <source media="(max-width: 600px)" srcset="docs/img/readme/path-en-light-narrow.svg">
   <img src="docs/img/readme/path-en-light.svg" width="100%" alt="A message goes from you through three relays to your contact. It starts with three layers and each relay takes one off. Relay 1 sees you and relay 2, relay 2 sees relays 1 and 3, relay 3 keeps the mailbox and sees relay 2 and two linked queues. None of them sees the text">
 </picture></p>
 
 - **Three relays, drawn at random.** The client draws the chain from the nodes it lists; in a conversation the last one is fixed, it holds the mailbox. Each relay takes off one layer and sees only its neighbours.
 - **One size.** Real and cover cells have the same size and header on the way to the exit. A message has to fit in one cell, a longer one is refused.
-- **Keys in memory only.** Session keys are ephemeral and live in locked buffers that are wiped after use. A relay writes nothing to disk itself.
+- **Keys in memory only.** Session keys are ephemeral and kept in locked buffers that are wiped after use. The copies that the crypto libraries keep on the ordinary heap are not covered and can reach swap ([LIMITATIONS](docs/en/LIMITATIONS.md)). A relay writes nothing to disk itself.
 - **A mailbox that cannot read.** Two clients talk through queues on the last relay, under an end-to-end layer of their own. The mailbox can tell that the two queues belong together. Without `-peer` there is no such layer, and the last relay reads the message.
 
 <a id="results"></a><a id="network-profile-results"></a><a id="bounds-of-these-numbers"></a>
 
 ## What the measurements show
 
-An observer counts frames where a flow enters the chain and where it leaves, then looks for pairs that move together.
+An observer counts frames where a flow enters the chain and on the last link between relays, then looks for pairs that move together.
 
 <p align="center"><picture>
-  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/img/readme/trace-en-dark-narrow.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme/trace-en-dark.svg">
-  <source media="(max-width: 600px)" srcset="docs/img/readme/trace-en-light-narrow.svg">
+  <source media="(prefers-color-scheme: dark) and (min-width: 768px)" srcset="docs/img/readme/trace-en-dark.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme/trace-en-dark-narrow.svg">
+  <source media="(max-width: 767px)" srcset="docs/img/readme/trace-en-light-narrow.svg">
   <img src="docs/img/readme/trace-en-light.svg" width="100%" alt="Frames per 100 ms of the same flow in two recorded runs, at the entry and at the exit. Without protection the exit repeats the entry, AUC 1.000. With relays on their own clocks the exit is even, AUC 0.531, where 0.5 is guessing">
 </picture></p>
 
 **Extra traffic did not stop this attack. Relays that send on their own clocks brought it close to guessing, for about three times the bandwidth or more and a slower round trip.**
 
 <p align="center"><picture>
-  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/img/readme/price-en-dark-narrow.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme/price-en-dark.svg">
-  <source media="(max-width: 600px)" srcset="docs/img/readme/price-en-light-narrow.svg">
+  <source media="(prefers-color-scheme: dark) and (min-width: 768px)" srcset="docs/img/readme/price-en-dark.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme/price-en-dark-narrow.svg">
+  <source media="(max-width: 767px)" srcset="docs/img/readme/price-en-light-narrow.svg">
   <img src="docs/img/readme/price-en-light.svg" width="100%" alt="Attack AUC against bandwidth between relays, with the median round trips beside the points. Cover on top stays at 1.0, a constant rate at the client at 0.93 to 0.96, relay clocks at 0.53 to 0.57 for three to six times the bandwidth and 81 to 226 ms">
 </picture></p>
 
@@ -85,24 +85,24 @@ An observer counts frames where a flow enters the chain and where it leaves, the
 | constant rate at the client, 70 ms | 0.943 | x2.85 | 48 |
 | relay clocks, 66.5 ms | 0.531 | x3.00 | 178 |
 
-<sub>Medians of five 30 s runs, 10 ms window, loopback, classical link, revision 8a7b140. Echo topology: a conversation through the mailbox is not in these numbers. Descriptive: single runs with relay clocks at 66.5 ms ranged 0.263-0.641. The attack is a baseline, without a time shift or a learned model. The client-rate points come from one set, over all three sets the medians were 0.922-0.988; the chart leaves out the 200 ms rate, AUC 0.987 and a 914 ms round trip. Under [emulated delay and loss](docs/en/RESULTS.md#network-profile-results), a separate series: 1.000 without protection, 0.426-0.573 with relay clocks alone, both windows. Tables and bounds: [RESULTS](docs/en/RESULTS.md#results).</sub>
+<sub>Medians of five 30 s runs, 10 ms window, loopback, classical link, revision 8a7b140. Load mark not measured (series before the rule). Echo topology: a conversation through the mailbox is not in these numbers. Descriptive: single runs with relay clocks at 66.5 ms ranged 0.263-0.641. The attack is a baseline, without a time shift or a learned model. The client-rate points come from one set, over all three sets the medians were 0.922-0.988; the chart leaves out the 200 ms rate, AUC 0.987 and a 914 ms round trip. Under [emulated delay and loss](docs/en/RESULTS.md#network-profile-results), a separate series: 1.000 without protection, 0.426-0.573 with relay clocks alone, both windows. Tables and bounds: [RESULTS](docs/en/RESULTS.md#results).</sub>
 
 <a id="cryptography"></a>
 
 ## Two locks on every link
 
 <p align="center"><picture>
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/img/readme/locks-en-dark-narrow.svg#still">
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/img/readme/locks-en-dark.svg#still">
-  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="docs/img/readme/locks-en-light-narrow.svg#still">
+  <source media="(prefers-color-scheme: dark) and (min-width: 768px) and (prefers-reduced-motion: no-preference)" srcset="docs/img/readme/locks-en-dark.svg">
+  <source media="(prefers-color-scheme: dark) and (min-width: 768px)" srcset="docs/img/readme/locks-en-dark.svg#still">
+  <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: no-preference)" srcset="docs/img/readme/locks-en-dark-narrow.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme/locks-en-dark-narrow.svg#still">
+  <source media="(max-width: 767px) and (prefers-reduced-motion: no-preference)" srcset="docs/img/readme/locks-en-light-narrow.svg">
+  <source media="(max-width: 767px)" srcset="docs/img/readme/locks-en-light-narrow.svg#still">
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/img/readme/locks-en-light.svg#still">
-  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/img/readme/locks-en-dark-narrow.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme/locks-en-dark.svg">
-  <source media="(max-width: 600px)" srcset="docs/img/readme/locks-en-light-narrow.svg">
   <img src="docs/img/readme/locks-en-light.svg" width="100%" alt="Two padlocks on one recorded link, X25519 and ML-KEM-1024. If only one of them falls the recording stays closed, if both fall it opens">
 </picture></p>
 
-Neighbours agree on a link key with X25519 and ML-KEM-1024 together. Whoever records the link today has to break both to open it later, under the assumptions of [CRYPTO](docs/en/CRYPTO.md).
+Neighbours agree on a link key with X25519 and ML-KEM-1024 together. Whoever records the link today has to break both to open it later, under the assumptions of [CRYPTO](docs/en/CRYPTO.md). This is about the recording alone: a memory image of a node taken soon after can open it, and there is no ready proof of these exact patterns.
 
 This covers the link handshake of the default suite only. Circuit setup, the end-to-end layer and signatures are still classical, and the cost of the hybrid handshake is not measured.
 
@@ -110,14 +110,22 @@ This covers the link handshake of the default suite only. Circuit setup, the end
 
 ## Try it
 
-You need Docker, kind, kubectl, make, bash and Go 1.27.5.
+You need Docker, kind, kubectl, make, bash, curl and Go 1.27.5.
 
 ```
 git clone https://github.com/jimichi-org/jimichi && cd jimichi
 make up      # kind cluster, five relays, two clients
 make stats   # aggregated counters of the relays
 make down    # remove the cluster
-make sweep   # the attack, without the cluster, reports in artifacts/
+```
+
+The attack needs no cluster and writes its reports to `artifacts/`:
+
+```
+# without relay clocks, about 12 minutes
+make sweep
+# with relay clocks
+bash scripts/sweep.sh -set paced -flows 10 -duration 30s -repeats 3 -bins 10ms,100ms
 ```
 
 `make up` ends with checks: a round trip through the mailbox, and a client with a foreign trust anchor that refuses the chain. Memory locking is Linux only: with the default settings a relay refuses to start elsewhere. Deployment in detail: [ARCHITECTURE](docs/en/ARCHITECTURE.md#deployment).
