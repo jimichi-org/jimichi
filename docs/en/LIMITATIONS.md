@@ -406,6 +406,8 @@ English | [Русский](../ru/LIMITATIONS.md)
     an ask it hands out buys an answer, up to 2 per epoch;
   - at the responder while it is unconfirmed, by the mailbox, which spoils a reply, or by any node
     of its circuit, which ends the circuit: up to 2 asks per epoch;
+  - at the same responder with messages waiting, by the mailbox, which holds back the initiator's
+    records: the responder seals the first message on the tick after it opens one, with no ask;
   - at either side while a real message waits for its 01, by the mailbox, which spoils the reply to
     its put, or by any node of the circuit, which ends it: the message goes back to the outbox and
     is sealed again on the next tick with a circuit. With spoiled replies that is about once per
@@ -433,10 +435,12 @@ English | [Русский](../ru/LIMITATIONS.md)
   the ask is repeated 10 s after the mailbox stored it, and if its circuit went silent as well, the
   timeout and the rebuild are added again. There are at most 2 asks and 2 answers per epoch, after
   that the keepalive remains, up to 30 s. Until 01 the ask is put as copies on every tick.
-- The receiver opens no record past a gap of more than 64 numbers. Two circuits of it in a row that
-  go silent with a backlog in the queue can lose more than that, with the drain on or off: it then
-  opens nothing until the session goes stale and a new handshake replaces it, and the messages
-  stored meanwhile are lost (ARCHITECTURE, subsection "Conversation", parameter rule).
+- The receiver opens no record past a gap of more than 64 numbers. Its circuits that go silent can
+  lose more than that, with the drain on or off and, when the peer runs with cover puts, without a
+  backlog in the queue: two in a row at the default rate of 200 ms, a single one at rates from about
+  160 ms down. It then opens nothing until the session goes stale and a new handshake replaces it,
+  and the messages stored meanwhile are lost (ARCHITECTURE, subsection "Conversation", parameter
+  rule).
 - There are no guard nodes: a client without -peer draws a fresh entry for every circuit, a -peer
   client one for every process (its rebuilds go through the same entry). One chain has a rogue
   entry and a rogue exit with probability p = k(k-1)/(N(N-1)), 0.1 for two rogue nodes of five
@@ -518,9 +522,12 @@ English | [Русский](../ru/LIMITATIONS.md)
   timing. Put times, public record kinds/numbers, outcomes and repeated bytes are observable.
   Without -cover-puts these are activity features, not direct real/dummy labels or exact source
   message times/counts: keepalive can produce dummy records, while sticky copies repeat one record
-  in several requests. Block 3 computes q from actual labels, not from put presence alone.
-  Production Keepalive defaults to 30 s; the primary matrix explicitly uses 1 s and the separate
-  descriptive controls explicitly use 30 s. With a round trip longer than W x rate, ticks without put show.
+  in several requests. The exception, with cover puts as well, is a responder before its
+  confirmation: until the mailbox has handed out an initiator data record of the epoch intact, it
+  knows that the responder's data records are dummies. Block 3 computes q from actual labels, not
+  from put presence alone. Production Keepalive defaults to 30 s; the primary matrix explicitly uses
+  1 s and the separate descriptive controls explicitly use 30 s. With a round trip longer than
+  W x rate, ticks without put show.
   A refused put shows the contact and the mailbox that the other side does not fetch.
 - There is no post-compromise recovery: a hash ratchet without a DH ratchet, and a new handshake
   after staleness gives it only on the side. Whoever holds the recipient's private identity key

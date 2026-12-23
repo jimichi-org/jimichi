@@ -775,11 +775,13 @@ Parameter rule:
 - The mailbox queue depth of 16 and the ratchet window of 64 are no smaller than the honest gap of
   W + 16 = 32: refused records in flight plus records expired by the TTL.
 - A circuit that goes silent while its requests still reach the mailbox loses up to one record per
-  request until the reply timeout: with a backlog in the queue 10 s / rate records, 50 at 200 ms,
-  plus those refused meanwhile, below the window of 64. Losses add up until a record opens: two such
-  circuits in a row, or one at a rate under 10 s / 64 = 156 ms, can take the gap past the window.
-  Then nothing opens until the session goes stale and a new handshake replaces it, and the messages
-  stored meanwhile are lost.
+  request until the reply timeout. No backlog is needed: with cover puts the peer adds a record on
+  almost every tick. The gap is up to 10 s / rate records, 50 at 200 ms, plus those refused since
+  the last record that opened. In runs of the driver on a simulated clock one such circuit stays
+  inside the window of 64 at 200 ms and can take the gap past it from about 160 ms down; the client
+  accepts rates down to 39.22 ms. Losses add up until a record opens, so at 200 ms two such circuits
+  in a row are enough. Then nothing opens until the session goes stale and a new handshake replaces
+  it, and the messages stored meanwhile are lost.
 - A drain slot takes no record number, so the drain adds nothing to the gap.
 - Without node clocks the round trip is under a millisecond and the window never fills.
 - The rule has no term for the node delay (-delay): the window is not recomputed for it.
@@ -803,8 +805,11 @@ requests with a put are in flight. With the drain every D-th request of a circui
 a function of the public tag, and the record numbers in the headers run on across a slot; a client
 with D > 0 is told apart by its requests without a put. Without CoverPuts, puts can still carry real
 records, keepalive dummy records or repeated records, and also the responder's ask after a lost
-fetch and the initiator's answer to it, at most 2 of each per epoch. These observations alone
-neither label real/dummy records nor reveal exact source-message times/counts. Sticky copies have
+fetch and the initiator's answer to it, at most 2 of each per epoch. These observations alone do not
+reveal exact source-message times/counts and, once the responder is confirmed, do not label
+real/dummy records. Before that the responder seals no real message: until the mailbox has handed
+out an initiator data record of the epoch intact, it knows that every data record of the responder
+is a dummy, an ask after a reply it spoiled included. Sticky copies have
 identical bytes: the mailbox sees a repeat, but several requests carrying copies do not imply
 several source messages. Before pinning the requests only fetch, so the first put shows when the
 contact was pinned: at once at the initiator (kk1), at the responder with kk2 once kk1 has come.
