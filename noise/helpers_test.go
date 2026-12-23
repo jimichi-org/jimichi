@@ -47,6 +47,21 @@ func (p *trackingProvider) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
 	return p.keep(priv), pub, err
 }
 
+func (p *trackingProvider) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	priv, pub, err := p.CryptoProvider.GenerateKEM()
+	return p.keep(priv), pub, err
+}
+
+func (p *trackingProvider) Encapsulate(peerPub []byte) (*secmem.Buffer, []byte, error) {
+	b, ct, err := p.CryptoProvider.Encapsulate(peerPub)
+	return p.keep(b), ct, err
+}
+
+func (p *trackingProvider) Decapsulate(priv *secmem.Buffer, ciphertext []byte) (*secmem.Buffer, error) {
+	b, err := p.CryptoProvider.Decapsulate(priv, ciphertext)
+	return p.keep(b), err
+}
+
 func (p *trackingProvider) NoiseDH(priv *secmem.Buffer, pub []byte) (*secmem.Buffer, error) {
 	b, err := p.CryptoProvider.NoiseDH(priv, pub)
 	return p.keep(b), err
@@ -186,4 +201,33 @@ func seq(first byte, n int) []byte {
 		out[i] = first + byte(i)
 	}
 	return out
+}
+
+// the KEM key and both its secrets count as made and as held
+func TestTrackingProviderSeesTheKEM(t *testing.T) {
+	inner, err := suite.New(jcrypto.SuiteC25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &trackingProvider{CryptoProvider: inner}
+	priv, pub, err := p.GenerateKEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, ct, err := p.Encapsulate(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.Decapsulate(priv, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range []*secmem.Buffer{nil, priv, sent, got} {
+		if b != nil {
+			b.Release()
+		}
+		if made, held := p.live(); made != 3 || held != 3-i {
+			t.Fatalf("%d buffers made and %d held after %d releases, want 3 and %d", made, held, i, 3-i)
+		}
+	}
 }

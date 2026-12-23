@@ -1338,6 +1338,24 @@ func (tr *tracking) NoiseDH(priv *secmem.Buffer, pub []byte) (*secmem.Buffer, er
 	return out, err
 }
 
+func (tr *tracking) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	priv, pub, err := tr.CryptoProvider.GenerateKEM()
+	tr.keep(priv)
+	return priv, pub, err
+}
+
+func (tr *tracking) Encapsulate(peerPub []byte) (*secmem.Buffer, []byte, error) {
+	out, ct, err := tr.CryptoProvider.Encapsulate(peerPub)
+	tr.keep(out)
+	return out, ct, err
+}
+
+func (tr *tracking) Decapsulate(priv *secmem.Buffer, ciphertext []byte) (*secmem.Buffer, error) {
+	out, err := tr.CryptoProvider.Decapsulate(priv, ciphertext)
+	tr.keep(out)
+	return out, err
+}
+
 func (tr *tracking) NoiseKDF2(ck, input *secmem.Buffer) (*secmem.Buffer, *secmem.Buffer, error) {
 	a, b, err := tr.CryptoProvider.NoiseKDF2(ck, input)
 	tr.keep(a, b)

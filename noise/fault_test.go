@@ -68,6 +68,27 @@ func (p *faultProvider) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
 	b, pub, err := p.CryptoProvider.GenerateEphemeral()
 	return p.keep(b), pub, err
 }
+func (p *faultProvider) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	if p.hit("generateKEM") {
+		return nil, nil, faultError
+	}
+	b, pub, err := p.CryptoProvider.GenerateKEM()
+	return p.keep(b), pub, err
+}
+func (p *faultProvider) Encapsulate(pub []byte) (*secmem.Buffer, []byte, error) {
+	if p.hit("encapsulate") {
+		return nil, nil, faultError
+	}
+	b, ct, err := p.CryptoProvider.Encapsulate(pub)
+	return p.keep(b), ct, err
+}
+func (p *faultProvider) Decapsulate(k *secmem.Buffer, ct []byte) (*secmem.Buffer, error) {
+	if p.hit("decapsulate") {
+		return nil, faultError
+	}
+	b, err := p.CryptoProvider.Decapsulate(k, ct)
+	return p.keep(b), err
+}
 func (p *faultProvider) NoiseDH(k *secmem.Buffer, pub []byte) (*secmem.Buffer, error) {
 	if p.hit("dh") {
 		return nil, faultError
@@ -213,6 +234,48 @@ func faultPair(t *testing.T, kind jcrypto.Suite, production bool, patterns ...Pa
 		return h
 	}
 	return makeSide(pi, true, si, sr), makeSide(pr, false, sr, si), pi, pr, si, sr
+}
+
+// each KEM operation fails once at its own point and is tracked otherwise
+func TestFaultProviderReachesTheKEM(t *testing.T) {
+	base, err := suite.New(jcrypto.SuiteC25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &faultProvider{CryptoProvider: base}
+	p.op = "generateKEM"
+	if b, pub, err := p.GenerateKEM(); b != nil || pub != nil || !errors.Is(err, faultError) {
+		t.Fatal("GenerateKEM did not fail")
+	}
+	priv, pub, err := p.GenerateKEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.op = "encapsulate"
+	if b, ct, err := p.Encapsulate(pub); b != nil || ct != nil || !errors.Is(err, faultError) {
+		t.Fatal("Encapsulate did not fail")
+	}
+	sent, ct, err := p.Encapsulate(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.op = "decapsulate"
+	if b, err := p.Decapsulate(priv, ct); b != nil || !errors.Is(err, faultError) {
+		t.Fatal("Decapsulate did not fail")
+	}
+	got, err := p.Decapsulate(priv, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Equal(sent) || p.live() != 3 {
+		t.Fatalf("%d live buffers, want 3 and equal secrets", p.live())
+	}
+	priv.Release()
+	sent.Release()
+	got.Release()
+	if p.live() != 0 {
+		t.Fatal("a released buffer counts as live")
+	}
 }
 func TestMessageFaultRollbackAndOwnership(t *testing.T) {
 	for _, kind := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
