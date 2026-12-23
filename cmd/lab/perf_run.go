@@ -650,6 +650,11 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	if res.err != nil {
 		return row, res.err
 	}
+	// the row names the link of its cell, and a run over another one would
+	// compare that link with itself
+	if setups == nil && run.Config.KEM() != c.kem {
+		return row, stageError{"check", fmt.Errorf("the run went over %v, the cell over %v", run.Config.KEM(), c.kem)}
+	}
 	if setups == nil && len(run.Latency) == 0 {
 		return row, stageError{"check", errors.New("no echo came back")}
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/metrics"
+	"github.com/jimichi-org/jimichi/lab/perf"
 	"github.com/jimichi-org/jimichi/link"
 )
 
@@ -212,6 +213,47 @@ func TestNoisyPairThatTurnsAKEMVerdictIsListed(t *testing.T) {
 	}
 }
 
+// over none 1000, over mlkem1024 1160 in seven clean runs and 1107 in eight
+// noisy ones. The clean difference is 160 in [160, 160]; of all 15 the median is
+// x(8) = 107 and the interval [x(4), x(12)] = [107, 160], as P(B <= 3) = 576 /
+// 32768 = 0.0176 <= 0.025 < P(B <= 4) = 1941 / 32768. The ratio moves by 0.053,
+// under 0.05 * 1.16 = 0.058, and only the difference is listed: 53 > 0.05 * 160.
+// The latency part, whose difference may be near zero, lists none
+func TestNoisyRunsThatMoveTheAddedSetupTimeAreListed(t *testing.T) {
+	var rows []perfRow
+	for r := range 15 {
+		v := 1160.0
+		if r >= 7 {
+			v = 1107
+		}
+		for _, part := range []string{"setup", "latency"} {
+			x := kemRow(part, "mlkem1024", r, 3, 0, v)
+			x.Noisy = r >= 7
+			rows = append(rows, kemRow(part, "none", r, 3, 0, 1000), x)
+		}
+	}
+	s := summarisePerf(rows, kemPlan([]string{"setup", "latency"}, 1))
+	if k := kemOfLevel(t, s, "setup", "setup_ready_p50_us", "hops=3"); k.Pairs != 7 || !near(*k.Difference.Median, 160) || !near(*k.Ratio.Median, 1.16) {
+		t.Fatalf("%s", encode(t, k))
+	}
+	var fields []string
+	for _, x := range s.NoiseSensitivity {
+		switch {
+		case x.Section != "kem":
+		case strings.HasPrefix(x.Key, "latency "):
+			t.Errorf("listed %s", encode(t, x))
+		case x.Key == "setup c25519 kem=mlkem1024 heap hops=3 setup_ready_p50_us":
+			fields = append(fields, x.Field)
+			if !near(*x.Point, 160) || !near(*x.PointWithNoisy, 107) {
+				t.Errorf("%s", encode(t, x))
+			}
+		}
+	}
+	if !slices.Equal(fields, []string{"difference_median", "difference_low"}) {
+		t.Errorf("listed %v, want the median and the low bound of the difference", fields)
+	}
+}
+
 // the claims of the KEM take the streams after those of mlock, 0 and 1 where
 // there is none of mlock, and an estimate takes none
 func TestKEMClaimSeedsFollowTheKeymemClaims(t *testing.T) {
@@ -239,9 +281,10 @@ func TestKEMClaimSeedsFollowTheKeymemClaims(t *testing.T) {
 }
 
 // circuits at 0, 2, 4 and 10 s of a run with a warmup of 2 s and 10 s: those at
-// 2 and 4 count, and under 20 of them there is no median. With 200 circuits a
-// millisecond apart whose ready times are 1..200 us, the 0.5 and 0.95 quantiles
-// are those of TailPercentile
+// 2 and 4 count, and under 20 of them there is no median. Then 200 circuits a
+// millisecond apart whose ready times are 1..200 us: the quantile q lies at
+// 1 + 199q, so p50 = 100.5 and p95 = 190.05. Their dial times are 10 and 30 us
+// in turn: x(100) = 10 and x(101) = 30, so p50 = 20
 func TestSetupTimesKnownAnswer(t *testing.T) {
 	sec := time.Second
 	few := setupTimes(&lab.SetupRun{Circuits: []lab.SetupTime{{At: 0}, {At: 2 * sec}, {At: 4 * sec}, {At: 10 * sec}}, Failed: 1, FailedExtend: 2, LinkModes: "nk,kk"}, 10*time.Millisecond, 2*sec, 10*sec)
@@ -249,22 +292,76 @@ func TestSetupTimesKnownAnswer(t *testing.T) {
 		t.Errorf("%s", encode(t, few))
 	}
 	run := &lab.SetupRun{}
-	var ready []time.Duration
 	for i := range 200 {
-		d := time.Duration(i+1) * time.Microsecond
-		ready = append(ready, d)
-		run.Circuits = append(run.Circuits, lab.SetupTime{At: time.Duration(i) * time.Millisecond, Dial: d / 2, Ready: d})
+		run.Circuits = append(run.Circuits, lab.SetupTime{At: time.Duration(i) * time.Millisecond,
+			Dial: time.Duration(10+20*(i%2)) * time.Microsecond, Ready: time.Duration(i+1) * time.Microsecond})
 	}
 	many := setupTimes(run, 0, 0, sec)
-	for q, got := range map[float64]*float64{0.5: many.SetupReadyP50, 0.95: many.SetupReadyP95} {
-		want, _ := metrics.TailPercentile(ready, q)
-		if got == nil || !near(*got, float64(want)/1000) {
-			t.Errorf("quantile %v: %v us, want %v", q, val(got), want)
-		}
+	if !near(val(many.SetupReadyP50), 100.5) || !near(val(many.SetupReadyP95), 190.05) || !near(val(many.SetupDialP50), 20) {
+		t.Errorf("%s, want ready 100.5 and 190.05, dial 20", encode(t, many))
 	}
 	run.Circuits = run.Circuits[:199]
 	if v := setupTimes(run, 0, 0, sec); v.SetupReadyP95 != nil || v.SetupReadyP50 == nil {
 		t.Errorf("199 circuits: %s, want no p95", encode(t, v))
+	}
+}
+
+// every part runs over the link of its cell and at its key memory level, and a
+// run that went over another link gives no row. Of the circuits of the setup at
+// 0, 9, 10 and 40 ms those after the warmup of 10 ms count
+func TestPerfCellRunsOverItsLink(t *testing.T) {
+	exec, setup := execute, measureSetup
+	t.Cleanup(func() { execute, measureSetup = exec, setup })
+	nolock, err := perf.KeyMemPolicy("nolock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := func(open func(bool), d time.Duration) {
+		open(true)
+		time.Sleep(d)
+		open(false)
+	}
+	lost := false
+	execute = func(cfg lab.Config) (*lab.Run, error) {
+		if cfg.KeyMem == nil || *cfg.KeyMem != nolock {
+			t.Errorf("a run under %v", cfg.KeyMem)
+		}
+		window(cfg.OnWindow, cfg.Duration)
+		if lost {
+			cfg.LinkKEM = link.KEMDefault
+		}
+		return &lab.Run{Config: cfg, Sent: 1, Latency: []time.Duration{time.Millisecond}}, nil
+	}
+	measureSetup = func(cfg lab.SetupConfig) (*lab.SetupRun, error) {
+		if cfg.LinkKEM != link.KEMMLKEM1024 || cfg.KeyMem == nil || *cfg.KeyMem != nolock {
+			t.Errorf("setups over %v under %v", cfg.LinkKEM, cfg.KeyMem)
+		}
+		window(cfg.OnWindow, cfg.Duration)
+		run := &lab.SetupRun{}
+		for _, at := range []time.Duration{0, 9, 10, 40} {
+			run.Circuits = append(run.Circuits, lab.SetupTime{At: at * time.Millisecond})
+		}
+		return run, nil
+	}
+	p := kemPlan([]string{"setup", "latency", "chain"}, 1)
+	p.duration, p.warmup, p.quiet, p.flows = 50*time.Millisecond, 10*time.Millisecond, time.Millisecond, 1
+	for _, part := range p.parts {
+		c := perfCell{part: part, suite: perfSuites[0], kem: link.KEMMLKEM1024, keymem: "nolock", hops: 3, flows: 1}
+		lost = false
+		row, err := runPerfCell(p, perfEnv{}, c, 0, nil)
+		if err != nil || row.LinkKEM != "mlkem1024" {
+			t.Fatalf("%s: %v, %s", part, err, encode(t, row))
+		}
+		if part == "setup" {
+			if row.SetupCircuits != 2 {
+				t.Errorf("%d circuits after the warmup, want 2", row.SetupCircuits)
+			}
+			continue
+		}
+		lost = true
+		if _, err := runPerfCell(p, perfEnv{}, c, 0, nil); err == nil || !strings.Contains(err.Error(), "over none") {
+			t.Errorf("%s over the classical link: %v", part, err)
+		}
 	}
 }
 

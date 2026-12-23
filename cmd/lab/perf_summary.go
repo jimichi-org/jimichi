@@ -452,16 +452,17 @@ func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 	}
 	// an equivalence verdict turns on the interval bounds, which noisy runs
 	// may move while the median stays within tol
-	interval := func(section, key string, a, b perfCI) {
+	bounds := func(section, key, of string, a, b perfCI) {
 		for _, f := range []struct {
 			name string
 			a, b *float64
 		}{{"median", a.Median, b.Median}, {"low", a.Low, b.Low}, {"high", a.High, b.High}} {
 			if moved(f.a, f.b) {
-				s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: section, Key: key, Field: f.name, Point: f.a, PointWithNoisy: f.b})
+				s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: section, Key: key, Field: of + f.name, Point: f.a, PointWithNoisy: f.b})
 			}
 		}
 	}
+	interval := func(section, key string, a, b perfCI) { bounds(section, key, "", a, b) }
 	label := func(section, key, field, a, b string) {
 		if a != b {
 			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: section, Key: key, Field: field, Label: a, LabelWithNoisy: b})
@@ -476,6 +477,11 @@ func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 	for i, k := range s.KEM {
 		key, x := k.Part+" "+k.Suite+kemTag(k.LinkKEM)+" "+k.KeyMem+" "+k.Level+" "+k.Metric, w.KEM[i]
 		interval("kem", key, k.Ratio, x.Ratio)
+		// the KEM adds time to a setup by construction, so a share of that time is
+		// defined; the difference of the other parts may be near zero
+		if k.Part == "setup" {
+			bounds("kem", key, "difference_", k.Difference, x.Difference)
+		}
 		label("kem", key, "verdict", k.Verdict, x.Verdict)
 		label("kem", key, "reason", k.Reason, x.Reason)
 	}
