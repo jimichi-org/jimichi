@@ -324,9 +324,11 @@ place. Medians of the clean runs:
 
 ## Host load
 
-Status: the rule is implemented, the limits are provisional until the calibration K1-K4; no series
-runs under the rule yet. The tables of earlier series were taken before the rule, and the load
-mark was not measured in them.
+Status: the rule is implemented and was calibrated twice. The guest limit stands; the host limit
+T_host is not set, because the spread of H_peak over the levels missed its condition both times
+("Outcome of the calibration" below), so no series runs under the whole rule yet. The paced series at
+c042a78 (block 1, "Results of the node delay level") has the guest measure and no host record. The
+tables of earlier series were taken before the rule, and the load mark was not measured in them.
 
 The load mark names a run next to which foreign work ran: in the guest (the Linux VM where the sets
 run) or on the host outside it. The guest's loadavg does not see this: processes of the Windows
@@ -398,7 +400,7 @@ runs stands next to it.
   VmmemWSL processes, at least one, stand at both ends. A step of the host's wall clock,
   |Δwall - Δmonotonic| > 0.25 s, gives clock.
 - The guarantee of H: a load of c cores for d seconds inside the window is marked when
-  c·min(d, 2L)/(2L) > T_host + 0.3 (0.3 cores the counter error over 2 s, an estimate, not a measurement; the calibration settles it). An interval entirely
+  c·min(d, 2L)/(2L) > T_host + 0.3 (0.3 cores the counter error over 2 s, an estimate, not a measurement). An interval entirely
   inside the burst gives c; when the burst touches two intervals no longer than L, the larger share
   is at least d/(2L). At T_host 4.0 and L = 2 s, 8 cores for 3 s give 8·3/4 = 6.0, marked; at
   L = 3 s, 8·3/6 = 4.0, not guaranteed. So L is written in the row and the gap limit is 1.5P.
@@ -453,17 +455,56 @@ load_checked    = guest ok and host in {ok, gap}
 
 One pair of limits per host for the sets with the mark, in absolute cores; the guest's CPUs and the host's
 logical processors are written in the summary. The calibration runs before the series on seed 157,
-its reports in artifacts/calib-157, and its runs do not enter a series:
+its reports go to a directory of their own through SWEEP_OUT (those of the runs made are named in
+"Outcome of the calibration"), and its runs do not enter a series:
 
 | Step | What | Condition |
 |---|---|---|
 | K1a | the first call after the image build, `SWEEP_SETTLE=0` | the tail of the build over order_index sets SWEEP_SETTLE |
-| K1 | `SWEEP_OUT=artifacts/calib-157 bash scripts/sweep.sh -set main -flows 10 -duration 30s -repeats 4 -seed 157`, 28 runs, kind stopped, a quiet host | the limits of the table above; G of the first run on its own |
+| K1 | `SWEEP_OUT=artifacts/<dir> bash scripts/sweep.sh -set main -flows 10 -duration 30s -repeats 4 -seed 157`, 28 runs, kind stopped, a quiet host | the limits of the table above; G of the first run on its own |
 | K2 | the same set three times, an editor with gopls started in the middle of run k | run k marked by host in every repeat; otherwise the outcome goes to LIMITATIONS |
 | K3 | a container with 4 busy loops for 60 s during the set | G of the runs next to it about 4 and marked by guest, H_peak moved by at most 0.5; a failure: H_B becomes the rule; a failure of H_B too: H does not qualify on this host |
 | K4 | the age of the last sample at the start and at the end | at most P + 2 s |
 
-The values of K1-K4 and the distribution of H_peak from K1 are written here before the series.
+#### Outcome of the calibration
+
+The whole calibration ran on 2026-12-22, 22:21-23:46 UTC, at cae1ad0 (K1, K2 three times, K3; 140
+runs). K1 was repeated whole on 2026-12-23, 13:02-13:18 UTC, at c042a78, after 90 minutes with the
+stand and builds stopped, by the same conditions and seed. All 168 runs have both measures ok, every
+`.clock` is ok. Reports: artifacts/night-20261223 and artifacts/day-20261223/k1.
+
+| Condition | First, cae1ad0 | Second K1, c042a78 | Outcome |
+|---|---|---|---|
+| p95 of G in K1 at most 0.10 | 0.029 | 0.035 | holds, T_guest stays 0.25 |
+| guest_tail_cores in K1 at most 0.1 | 0.009 | 0.010 | holds, the window stays both |
+| an interval longer than 3 s in at most 1 of 28 runs | 0 of 140, the longest 2.02 s | 0 of 28, the longest 2.02 s | holds, g stays 3 s |
+| medians of H_peak over the levels within 0.5 cores, vm / vm+aux | 1.69 / 1.69 | 0.56 / 0.56 | **fails twice**, T_host is not set |
+| H_peak in K1, median and maximum | 2.10 and 6.87 | 1.07 and 2.30 | for information |
+| K1a | G 0.023 in the first run; the tail of the build: h_i above 3 cores in the first 4 s, then none until 792 s | - | `SWEEP_SETTLE` stays 60 s |
+| K2: the run with the editor marked in every repeat | H_peak 10.9, 9.7 and 8.5, marked at the provisional 4.0 | - | holds |
+| K3: G about 4 and marked, H_peak moved by at most 0.5 | G 4.01 in three runs, H_peak in them 1.06-1.37 at a set median of 1.17 | - | holds |
+| K4: the last sample at most P + 2 s old | at most 1.9 s | at most 0.4 s | holds |
+
+- In the first K1 background work of the host fell on the end of the set (h_i up to 6.87 from 792 s
+  of the record on). The second K1 had a quiet host and still missed the condition, by 0.06.
+- In K3 the host marked two later runs as well, fixed-2x at 8.96 and 7.92 cores: background work
+  about four minutes after the planned load had ended. The condition of K3 is judged on the three runs
+  with the guest load.
+- The condition is weak at four runs per level: with the levels of the second K1 relabelled at random
+  (50000 draws, seed 157, permute.py and permute.json next to the report) the spread reaches 0.56 in
+  12% of the draws and stays within 0.5 in 78%. The second K1 alone therefore neither shows nor rules
+  out a leak of the stand's own work into H. The rule was not changed after the fact, and no limit was
+  taken from these data.
+- Signs of a possible leak: fixed-2x has the highest median H_peak in both K1 runs, 3.21 and 1.51
+  cores, and in the second K1 rho of H_peak with the median latency is -0.307, over the footnote limit
+  of 0.3 (0.014 in the first). Neither decides it: main runs its levels in order, so the level is
+  confounded with time, and in the first K1 the background work fell on fixed-2x and fixed-4x.
+- The first K1 is over the footnote limit as well, by the guest measure: rho of G with auc is -0.302
+  (0.029 in the second).
+- Open: the rule for H. A condition with enough runs per level, or H_B in place of H_peak, is written
+  here before the next calibration and is not applied to these two. Until then a series on this host
+  runs with `HOSTLOAD=off`: G judges, the host is absent, the runs count as unchecked, and by the
+  README rule below such a series does not go to the README.
 
 ### Summaries and the README
 
@@ -553,6 +594,7 @@ lab and cmd/lab leave the KEM to the default of the suite.
 | Published numbers | Comparable |
 |---|---|
 | main, rates, paced at 8a7b140, the network profiles at 8b7b963, the timing mark at f0f1885 | as far as the link goes, with runs at link_kem = none; the cell path changed after these revisions too (block 6), which the round trips below a millisecond can show |
+| paced at c042a78 | the classical link, link_kem = none; compared with paced at 8a7b140 in block 1, "Results of the node delay level" |
 | perf, 7435107 | as far as the link goes, with runs at link_kem = none; the changes of the cell path after 7435107 are listed in block 6 |
 | the relay and wire benchmarks, 7435107 | the link is not in them: BenchmarkSetupAtNode measures a setup without the link handshake; the changes of the cell path after 7435107 are listed in block 6 |
 | block 5 (the container), the sampling of paths | there is no link |
@@ -569,7 +611,7 @@ no recorded series; their future rows carry link_kem as well.
 
 Status: partly implemented. The lab runs the baseline attack over the series with cover traffic,
 a constant rate at the client, nodes on their own clocks and one level of exponential delay at the
-nodes in the echo topology; the series of the delay level is planned ([#249](https://github.com/jimichi-org/jimichi/issues/249)); the correlator of the
+nodes in the echo topology; the paced series with the delay level is recorded at c042a78; the correlator of the
 two entries of the conversation topology is implemented, its series is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)); the rest of
 this block is planned.
 
@@ -592,7 +634,7 @@ a learned correlator ([#67](https://github.com/jimichi-org/jimichi/issues/67)) a
 |---|---|---|
 | Cover traffic | none, 0.5 of payload, 1.0, 2.0 | echo |
 | Client schedule | at once, constant rate where a payload takes the slot of a cover cell | echo |
-| Node delay | none; sending on the node's own clock (-period); an exponential delay per cell with a mean of 33.25 ms that keeps the order (-delay, level delay-70ms of the paced set) | echo; relay clocks and delay are off in the conversation |
+| Node delay | none; sending on the node's own clock (-period); an exponential delay per cell with a mean of 33.25 ms that keeps the order (-delay, level delay-70ms of the paced set); series recorded at c042a78 | echo; relay clocks and delay are off in the conversation |
 | Concurrent flows | 2, 5, 10, 20 | echo; K conversations in the conversation, from the pilot |
 | A record in every request (CoverPuts) | yes, no | conversation |
 | Fetch schedule of the recipient | BRate = ARate, BRate = 2 ARate | conversation |
@@ -621,7 +663,8 @@ multiplier against attack AUC; confidence intervals across runs are planned with
 
 #### Node delay
 
-Status: implemented, series planned ([#249](https://github.com/jimichi-org/jimichi/issues/249)). A node with `-delay` (the field lab.Config.RelayDelay,
+Status: implemented, series recorded at c042a78 ("Results of the node delay level" below).
+A node with `-delay` (the field lab.Config.RelayDelay,
 level delay-70ms of the paced set) holds every data cell for an exponential time of mean μ.
 
 | What | How |
@@ -666,6 +709,84 @@ level delay-70ms of the paced set) holds every data cell for an exponential time
   the unflagged part of the summary.
 - Pairs by repeat share the client gaps and phases; the clock phases and delay draws of the nodes
   are each run's own, so the pairs of delay-70ms are weaker than those of the client levels.
+
+#### Results of the node delay level
+
+Topology: echo, c042a78.
+
+The whole paced set, `HOSTLOAD=off bash scripts/sweep.sh -set paced -flows 10 -duration 30s -repeats 5
+-bins 10ms,100ms -seed 1`, c25519, 3 relays on the bare loopback, 2026-12-23, 40 runs, all clean: no
+circuit closed, no node limit acted, no message unanswered. Marked by load: 0 of 40 clean runs by the
+guest measure alone (G at most 0.042 cores at a limit of 0.25); the host was not measured, so all 40
+count as unchecked, and the numbers stay out of the README (section "Host load"). The link of G to
+the outcome: rho 0.010 with auc (without the node shift; 80 rows of 40 runs, both windows together),
+0.148 with auc_node_offset over the 50 rows that have it (0.076 over all 80 rows with auc in the other
+30), -0.188 with the median latency. Report:
+artifacts/day-20261223/paced/correlation-paced-20261223-132045.json, with the summary and detail files
+of the same stamp. The detail file holds the windows of repeat 0 without the node shift, so
+auc_node_offset cannot be recomputed from the files; its code path is covered by
+TestShiftedAUCKnownAnswer.
+
+Medians over 5 runs, in brackets the lowest and the highest run. Rows with node measures are read by
+auc_node_offset, the others have no node shift and are read by auc:
+
+| Level | Bandwidth between relays | Round trip p50 / p95, ms | AUC, 10 ms | AUC, 100 ms | auc without the node shift, 10 / 100 ms |
+|---|---|---|---|---|---|
+| none | x1.00 | 0.144 / 0.3 | 1.000 [1.000, 1.000] | 1.000 [1.000, 1.000] | the same |
+| delay-70ms | x1.00 | 175 / 327 | 0.973 [0.964, 0.984] | 1.000 [1.000, 1.000] | 0.631 [0.579, 0.719] / 1.000 [0.998, 1.000] |
+| relay-70ms | x3.00 | 189 / 281 | 0.438 [0.238, 0.701] | 0.520 [0.485, 0.549] | 0.415 [0.253, 0.732] / 0.489 [0.480, 0.553] |
+| relay-35ms | x5.99 | 85 / 125 | 0.561 [0.484, 0.649] | 0.471 [0.403, 0.649] | 0.486 [0.451, 0.613] / 0.482 [0.403, 0.764] |
+| both-70ms | x2.99 | 214 / 315 | 0.626 [0.382, 0.701] | 0.486 [0.426, 0.752] | 0.583 [0.443, 0.643] / 0.547 [0.432, 0.755] |
+| both-35ms | x5.99 | 107 / 146 | 0.554 [0.548, 0.622] | 0.542 [0.422, 0.574] | 0.568 [0.502, 0.590] / 0.451 [0.424, 0.567] |
+| fixed-70ms | x2.85 | 48 / 130 | 0.938 [0.922, 0.973] | 0.937 [0.922, 0.976] | the same |
+| fixed-35ms | x5.69 | 20 / 46 | 0.918 [0.907, 0.984] | 0.920 [0.907, 0.979] | the same |
+
+- At a mean of 33.25 ms per stage and this load (a message per 200 ms per flow on average) a delay that
+  keeps the order, without the node's own clock, did not protect against linking. At 100 ms the
+  observer who knows the mean delay ranks every true pair above every false one in all five runs, as
+  with no protection; at 10 ms the AUC is below none by 0.016-0.036 in each repeat. The price is a
+  median round trip of 175 ms instead of 0.144 ms.
+- The 0.631 at 10 ms without the node shift is no protection: the mean delay up to the link to the
+  exit, 66.5 ms, moves the cells by several windows, and the shift undoes that. At 100 ms the median
+  AUC is 1.000 without the shift as well (0.998-1.000 by run), and top-1 is 100% in every run. Top-1,
+  TPR and the intervals of a run are computed on the unshifted windows only, so they are not given
+  beside auc_node_offset.
+- At the same nominal mean wait relay-70ms is lower by auc_node_offset in every repeat at both windows.
+  The levels differ in the padding: a node on its own clock sends a frame every tick and hides the
+  number of cells, for x3.00 bandwidth between relays; a delay sends the same cells later and adds
+  none, so the link to the exit still carries the flow's own pattern, blurred over neighbouring
+  windows, and with the mean delay allowed for the true pair stays above the false ones, always at 100
+  ms and almost always at 10 ms. The median round trips are 189 and 175 ms, but the tail of the delay
+  is longer, p95 of 327 against 281 ms.
+- The nodes held 3785 of 37535 delayed cells, 10.1% (9.7-10.8% by run). The model gives 7.9% for the
+  first stage only; cells held at one stage reach the next together, so later stages hold more.
+- Limits: 5 runs per level, so everything here is descriptive and carries no p; one mean and one load
+  were measured, and nothing follows for larger means or another load; the attack is the
+  baseline one, and a stronger one can only do better on the delay; delay-70ms runs last in the set,
+  and the host's load during it was not measured. Nothing follows for a delay with reordering across
+  circuits ([#82](https://github.com/jimichi-org/jimichi/issues/82)), which the node does not have.
+
+Comparability with the published paced series at 8a7b140, the same flags and seeds, without
+delay-70ms (report artifacts/117-validation/v040-d034-8a7b140/paced/reports/correlation-paced-20261118-153154.json):
+
+| Level | broken_runs, 8a7b140 / c042a78 | flow_closed, flows | auc 10 ms | auc 100 ms | Round trip p50, ms |
+|---|---|---|---|---|---|
+| none | 0 / 0 | 0 / 0 of 50 | 1.000 / 1.000 | 1.000 / 1.000 | 0.157 / 0.144 |
+| fixed-70ms | 0 / 0 | 0 / 0 of 50 | 0.953 / 0.938 | 0.950 / 0.937 | 48.6 / 47.9 |
+| relay-70ms | 0 / 0 | 0 / 0 of 50 | 0.531 / 0.415 | 0.516 / 0.489 | 177.7 / 188.7 |
+| both-70ms | 0 / 0 | 0 / 0 of 50 | 0.552 / 0.583 | 0.469 / 0.547 | 225.7 / 213.6 |
+| fixed-35ms | 0 / 0 | 0 / 0 of 50 | 0.960 / 0.918 | 0.967 / 0.920 | 19.8 / 20.3 |
+| relay-35ms | 0 / 0 | 0 / 0 of 50 | 0.551 / 0.486 | 0.523 / 0.482 | 81.0 / 84.6 |
+| both-35ms | 0 / 0 | 0 / 0 of 50 | 0.566 / 0.568 | 0.434 / 0.451 | 109.0 / 107.4 |
+
+- The later end of reading changed nothing in relay-* and both-*: no run is broken and no circuit
+  closed in either series, so no row lost runs and the medians rest on the same 5 seeds. The rows are
+  comparable by auc, latency and cost; auc_node_offset does not exist in the older report.
+- The numbers of messages in runs of one seed differ by at most one. The ranges of the runs overlap in
+  every row; the largest shift of a median is 0.116, relay-70ms at 10 ms, inside the range of either
+  series (0.263-0.641 and 0.253-0.732): the clock phases of the nodes are not seeded. The comparison
+  is descriptive, the load mark was not measured in the older series, and the cell path changed
+  between the revisions (section "The link of the testbed").
 
 #### Conversation topology
 
@@ -740,9 +861,9 @@ In repeat r every level runs on the seed of repeat r in a random order from stre
 position of the level is written in the row. Before the first run comes a memlock preflight: under
 a policy that locks, a page that cannot be locked is an error of the call that wanted it, which may
 come mid-window from the ratchet, and a failed seal leaves the message in the queue without a
-counter. The estimate 2K x 104 KiB for the clients (an upper bound: the link of the harness has no KEM) plus
-Hops x 2K x 6 pages of circuit keys on the
-relays is compared with RLIMIT_MEMLOCK, and a shortage gives code 2. Series run in the lab image
+counter. The estimate 2K x 104 KiB for the clients (the bound of cmd/client -peer, which covers the
+hybrid link; over the classical one it is an upper bound) plus Hops x 2K x 6 pages of circuit keys on
+the relays is compared with RLIMIT_MEMLOCK, and a shortage gives code 2. Series run in the lab image
 through `scripts/sweep.sh`, whose container starts with `--ulimit memlock=-1`: echo runs that
 passed under a locking policy never exhausted that limit, so the lifted limit does not change their
 path. The measurement runs in one process on loopback, kind and the deployment are unchanged; the
@@ -1837,8 +1958,8 @@ Bounds of the features:
   the heap, and the row says nothing about erasing it;
 - the workload is short, and normally the process ends before a collection frees the copies of the
   bodies. So at the first three endpoints there may be no row after a collection at all: they show the
-  copies nobody has freed yet, and all - Z there is no estimate of what secret erases on the heap. That
-  is tested at `closed-gc`;
+  copies nobody has freed yet. What secret erases on the heap is tested only by S against none in R2 at
+  `closed-gc` (H3). all - Z estimates it at no endpoint: under both zero already wipes the copies;
 - R1 does not dump freed objects: at `closed-gc` a zero in R1 says nothing of erasing, only R2 tells
   freed memory that is erased from freed memory that is not. With a collection before the snapshots
   `dead_marker` is no control but a diagnostic, whether a freed object outside Secret still shows in R2;
@@ -1857,19 +1978,23 @@ summary.json, null without evaluated trials); descriptive, no p-values.
 Hypotheses, stated from the code before the series:
 - H1: none: at the first three endpoints all three features above zero in both views; `fetch` with the
   caveat above. At `closed-gc` they are possible in R2: a collection does not erase what it frees.
-- H2: Z: the bodies and `fetch` zero at every endpoint on both suites: the QueueID hash leaves no copy
-  of its input under any policy (CRYPTO, "Libraries"), and zero clears the frame of wire.Circuit.Seal.
-  A `fetch` match would be the copy of a tick at `exchanged` or one the runtime left, in a moved
-  stack or in saved registers (CRYPTO, "Known gaps").
+- H2: Z: the bodies zero at every endpoint and `fetch` zero at the three `closed-*` ones, on both suites:
+  the QueueID hash leaves no copy of its input under any policy (CRYPTO, "Libraries"), and zero clears
+  the frame of wire.Circuit.Seal. A `fetch` match at any `closed-*` endpoint, in either view, refutes
+  H2. A copy the runtime left in a moved stack or in saved registers (CRYPTO, "Known gaps") is then a
+  candidate cause to check, not an excuse. At `exchanged` a `fetch` match is inconclusive: it may be the
+  copy of a tick.
 - H3: S: `fetch` above zero in both views at the first three endpoints and possible in R2 at
   `closed-gc`, since the frame of wire.Circuit.Seal is outside Secret and only zero clears it. The bodies
   are possible at the first three endpoints and zero at `closed-gc` in both views: secret erases them
   when a collection frees them. The comparison is none in R2 at the same endpoint: if the bodies are not
   found there either, erasing is not shown.
-- H4: all: the bodies and `fetch` zero at every endpoint on both suites, zero wipes them and they need
-  no collection; at `exchanged` the copy of a tick is possible, as under Z.
+- H4: all: the same zeroes as under Z, on both suites: zero wipes the copies and they need no collection.
+  A `fetch` match at any `closed-*` endpoint refutes H4, with the same candidate causes; at `exchanged` it
+  is inconclusive, as under Z.
 - Contributions are conditional, as in the stretch target: all - S is that of zero, all - Z that of
-  secret, its part on the heap only at `closed-gc`. By H2 and H4 all - Z is zero in every feature.
+  secret with zero on. H2 and H4 predict zero for both terms of all - Z, so it does not estimate what
+  secret erases on the heap, at `closed-gc` either: only S against none in R2 there does (H3).
 - A half of H3 about a collection for which no row has one is reported as untested, not as
   confirmed.
 

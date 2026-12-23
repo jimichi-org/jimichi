@@ -329,7 +329,7 @@ handshake".
   outbound direction has weak forward secrecy before that frame and a stronger boundary after
   it, assuming the required secrets remain safe and ephemerals are handled correctly. Applying
   those properties to the custom combinations is an explicit composition assumption. The
-  responder sends nothing before confirmation.
+  responder sends no transport frame before confirmation, only its handshake answer.
 - SplitTransport transfers two CipherState instances to transport. The same CipherState
   operations encrypt protected handshake payloads. Each direction starts its nonce at zero: a zero prefix followed
   by LE64(n). MaxUint64 is rejected before AEAD; the counter advances only on success. A frame

@@ -351,7 +351,9 @@ The GOST profile:
 - A 64-bit UKM is taken from the start of the transcript hash, and the whole hash goes into the
   seed. RFC 7836 (4.3.1) allows a UKM of up to half the public key size and recommends 64 bits or
   more when at least one side uses a static key. gogost multiplies the shared point by the UKM
-  in a separate scalar multiplication, and a wider factor would lengthen it.
+  in a separate scalar multiplication, and a wider factor would lengthen it. This holds for Agree;
+  the link handshake calls NoiseDH, whose UKM is the constant 1, with the static keys of NK and KK
+  too, so there the recommendation is not followed.
 - In MixKey the second secret takes the seed position. The function is the same, but the seed is
   not a public value here: this departs from the usual use of KDF_GOSTR3411_2012_256. The
   reasoning: HMAC is treated as a pseudorandom function in the key chain and as an extractor in
@@ -1257,10 +1259,11 @@ The measure secret (secmem.Secret over runtime/secret):
   the subgroup of order 2 or 4. The library does not do this itself, and an off-curve point would
   let a peer draw the node's link or onion key out piece by piece. For mixed points the cofactor
   of 4 is cleared inside VKO.
-- The UKM for VKO is the first 8 bytes of the transcript hash as a little-endian number, zero
-  replaced by one; the whole hash seeds the KDF. The technique follows KEG (RFC 9189, section
-  8.3.1), where the UKM is the first 16 bytes of a hash and zero is replaced by one in the same
-  way. The provider takes no other UKM length.
+- In Agree the UKM for VKO is the first 8 bytes of the transcript hash as a little-endian number,
+  zero replaced by one; the whole hash seeds the KDF. NoiseDH, the DH of the link handshake, uses
+  the constant 1. The technique of Agree follows KEG (RFC 9189, section 8.3.1), where the UKM is the
+  first 16 bytes of a hash and zero is replaced by one in the same way. The provider takes no other
+  UKM length.
 - Signing feeds the Streebog digest in gogost's byte order. Only this system verifies the
   signatures, so interoperability with other implementations is not claimed.
 - c25519: golang.org/x/crypto (curve25519, chacha20poly1305, hkdf). Ed25519 signing follows
@@ -1353,7 +1356,7 @@ them live long:
 | crypto/pbkdf2 (PasswordKey GOST) | a copy of the password made for the HMAC key, the HMAC-Streebog-512 states with the password XOR ipad and opad, marshalled ones included, the last block U, equivalent to the output | under secmem.Secret, as in the argon2 row; the provider clears the whole block T_1 it gets back |
 | gogost, GOST R 34.10 signing | the CA or node signing scalar and the one-time number k as math/big, intermediate points; k and the signature give back the key | until the heap memory is reused; the copies reappear at every signature: the request, the certificate, every descriptor refresh |
 | end-to-end layer | plaintexts: the body passed to Seal, the body Receive returns, bodies in the Messages channel unread when the conversation ends (e2e zeroes its own record buffer and allocates it under secmem.Secret) | with the caller; the copy Receive returns is allocated under Secret and erased once the receiver drops it, and by contract the receiver zeroes it; a body the full inbox does not take is zeroed |
-| -peer client and mailbox | the copy of a body in the outbox until PutStored and the records held before pinning (ciphertext), which the conversation driver zeroes once stored or when the conversation ends; stack copies of mailbox.Request with F; at the mailbox on GOST the MGM working buffers of the exit layer (the gogost MGM row); the cell and the link buffer hold only the ciphertext of the exit layer | until the heap memory is reused; the copies of a request in client.Client (the queue of the fixed schedule: after the seal, when a full queue drops one, and at Close), a reply its full channel drops and the frame of wire.Circuit.Seal are zeroed under zeroing, so is the opened frame of the exit's OpenLast; a payload the exit does not deliver (a replayed cell, an exit without Deliver), the payload of a request with F that the conversation driver builds and the QueueID transcript always |
+| -peer client and mailbox | the copy of a body in the outbox until PutStored and the records held before pinning (ciphertext), which the conversation driver zeroes once stored or when the conversation ends; at the mailbox stack copies of mailbox.Request with F (the client builds none with F in it), and on GOST the MGM working buffers of the exit layer (the gogost MGM row); the cell and the link buffer hold only the ciphertext of the exit layer | until the heap memory is reused; the copies of a request in client.Client (the queue of the fixed schedule: after the seal, when a full queue drops one, and at Close), a reply its full channel drops and the frame of wire.Circuit.Seal are zeroed under zeroing, so is the opened frame of the exit's OpenLast; a payload the exit does not deliver (a replayed cell, an exit without Deliver), the payload of a request with F that the conversation driver builds and the QueueID transcript always |
 | -exit echo, the relay default | the delivered payload, which the exit sends back as its reply; the frame sealReply wraps it in; the plaintext reply OpenExit gives the client and the last opened layer it was cut from, which OpenExit does not zero under any policy | until the heap memory is reused; cmd/client does not zero the reply, which would gain nothing: it holds the message for the whole run; the mailbox exit zeroes the payload it is given |
 
 Once the seed is released, copies of the decapsulation key remain in memory: wiping the expanded key
