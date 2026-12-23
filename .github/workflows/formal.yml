@@ -1,0 +1,32 @@
+name: formal
+
+on:
+  pull_request:
+    paths:
+      - formal/**
+      - .github/workflows/formal.yml
+  push:
+    branches: [main]
+    paths:
+      - formal/**
+      - .github/workflows/formal.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  formal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: build ProVerif
+        run: docker build -t jimichi/formal:dev formal
+      - name: models with and without each protection
+        run: docker run --rm jimichi/formal:dev

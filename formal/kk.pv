@@ -1,0 +1,165 @@
+(* the KK handshake of package e2e and the first two records of the ratchet in
+   both directions; run with -lib primitives -lib kk *)
+
+(* protections of the session, each one removed in a run of its own by run.sh *)
+letfun with_confirmation = true.
+letfun with_ring = true.
+
+free net: channel.
+
+event Honest(point).
+event Leaked(point).
+(* cards of the initiator and the responder, their key points *)
+event Started(bitstring, bitstring, bitstring).
+event Accepted(bitstring, bitstring, point, point, bitstring).
+event Answered(bitstring, bitstring, bitstring, key, key).
+event Established(bitstring, bitstring, point, bitstring, key, key).
+event Confirmed(bitstring, bitstring, point, bitstring, key, key).
+event Replying(point, bitstring).
+event Seen(bitstring, bitstring, bitstring).
+(* the point of the peer the message is for *)
+event Sent(point, bitstring).
+event Sealed(bitstring, direction, number, bitstring).
+event Opened(point, bitstring, direction, number, bitstring).
+
+(* the ring of handshakes seen: one ring takes one ephemeral key once and never
+   forgets it, where the code keeps the last 64 *)
+restriction a, b, ring, e: bitstring;
+  event(Seen(a, ring, e)) && event(Seen(b, ring, e)) ==> a = b.
+
+(* message-secrecy: the key of the peer may be taken at any time of phase 0, and
+   then the message is lost; every static key is taken in phase 1, after the
+   sessions, and the chains past the last record are public *)
+query P: point, m: bitstring;
+  event(Sent(P, m)) && event(Honest(P)) && attacker(m) phase 1 ==> event(Leaked(P)).
+
+(* responder-authentic *)
+query cI, cR, sid: bitstring, P: point, k, k2: key;
+  inj-event(Established(cI, cR, P, sid, k, k2)) && event(Honest(P))
+    ==> inj-event(Answered(cI, cR, sid, k, k2)) || event(Leaked(P)).
+
+(* initiator-authentic *)
+query cI, cR, sid: bitstring, P, Q: point, k, k2: key;
+  inj-event(Confirmed(cI, cR, P, sid, k, k2)) && event(Honest(P))
+    ==> inj-event(Established(cI, cR, Q, sid, k, k2)) || event(Leaked(P)).
+
+(* record-authentic *)
+query sid, m: bitstring, P: point, d: direction, n: number;
+  inj-event(Opened(P, sid, d, n, m)) && event(Honest(P))
+    ==> inj-event(Sealed(sid, d, n, m)) || event(Leaked(P)).
+
+(* responder-live: the responder seals only in a session an initiator holds *)
+query cI, cR, sid: bitstring, P, Q: point, k, k2: key;
+  event(Replying(P, sid)) && event(Honest(P))
+    ==> event(Established(cI, cR, Q, sid, k, k2)) || event(Leaked(P)).
+
+(* first-flight-fresh *)
+query cI, cR, e: bitstring, P, Q: point;
+  inj-event(Accepted(cI, cR, P, Q, e)) && event(Honest(P))
+    ==> inj-event(Started(cI, cR, e)) || event(Leaked(P)) || event(Leaked(Q)).
+
+(* first-flight-kci: must be false, the key of the responder alone forges kk1 *)
+query cI, cR, e: bitstring, P, Q: point;
+  event(Accepted(cI, cR, P, Q, e)) && event(Honest(P))
+    ==> event(Started(cI, cR, e)) || event(Leaked(P)).
+
+(* reach-confirmed: must be false, two honest parties finish the exchange *)
+query cI, cR, sid, m: bitstring, P, Q: point, k, k2: key;
+  event(Confirmed(cI, cR, P, sid, k, k2)) && event(Honest(P))
+  && event(Opened(Q, sid, r2i, one, m)) && event(Honest(Q)) ==> false.
+
+let initiator(s: scalar, own: bitstring, sI: bitstring) =
+  new e: scalar;
+  let eI = public(e) in
+  out(net, eI);
+  in(net, peer: bitstring);
+  let card(queue, sR) = peer in
+  let bytes(PR, howS) = sR in
+  if sR <> sI then
+  new m0[peer]: bitstring; new m1[peer]: bitstring;
+  let h1 = afterKK1(own, peer, sI, sR, eI) in
+  let zES = dh(PR, e) in
+  let zSS = dh(PR, s) in
+  let c1 = seal(messageKey(ckKK1(zES, zSS, h1), h1), zeroNonce, h1, zeroes) in
+  event Started(own, peer, eI);
+  out(net, (kk1, eI, c1));
+  in(net, (=kk2, eR: bitstring, c2: bitstring));
+  let bytes(ER, howE) = eR in
+  let h2 = hashKK2(h1, eR) in
+  let ck = ckKK2(zES, zSS, dh(ER, e), dh(ER, s), h2) in
+  if open(messageKey(ck, h2), zeroNonce, h2, c2) = zeroes then
+  let sid = hashEnd(h2) in
+  let send0 = splitI2R(ck, sid) in
+  let recv0 = splitR2I(ck, sid) in
+  event Established(own, peer, PR, sid, send0, recv0);
+  let send1 = nextChain(send0, i2r, zero) in
+  let recv1 = nextChain(recv0, r2i, zero) in
+  event Sent(PR, m0); event Sealed(sid, i2r, zero, m0);
+  out(net, record(send0, i2r, zero, m0));
+  event Sent(PR, m1); event Sealed(sid, i2r, one, m1);
+  out(net, record(send1, i2r, one, m1));
+  ( ( in(net, (=data, =zero, r: bitstring));
+      let m = open(recordKey(recv0, r2i, zero), zeroNonce, recordAD(zero), r) in
+      event Opened(PR, sid, r2i, zero, m) )
+  | ( in(net, (=data, =one, r: bitstring));
+      let m = open(recordKey(recv1, r2i, one), zeroNonce, recordAD(one), r) in
+      event Opened(PR, sid, r2i, one, m) )
+  | out(net, (nextChain(send1, i2r, one), nextChain(recv1, r2i, one))) ).
+
+let responderSends(PI: point, sid: bitstring, send0: key, send1: key, m0: bitstring, m1: bitstring) =
+  event Replying(PI, sid);
+  event Sent(PI, m0); event Sealed(sid, r2i, zero, m0);
+  out(net, record(send0, r2i, zero, m0));
+  event Sent(PI, m1); event Sealed(sid, r2i, one, m1);
+  out(net, record(send1, r2i, one, m1)).
+
+let responder(s: scalar, own: bitstring, sR: bitstring) =
+  new e: scalar; new session: bitstring;
+  let eR = public(e) in
+  out(net, eR);
+  in(net, peer: bitstring);
+  let card(queue, sI) = peer in
+  let bytes(PI, howS) = sI in
+  if sI <> sR then
+  new m0[peer]: bitstring; new m1[peer]: bitstring;
+  in(net, (=kk1, eI: bitstring, c1: bitstring));
+  let bytes(EI, howE) = eI in
+  let h1 = afterKK1(peer, own, sI, sR, eI) in
+  let zES = dh(EI, s) in
+  let zSS = dh(PI, s) in
+  if open(messageKey(ckKK1(zES, zSS, h1), h1), zeroNonce, h1, c1) = zeroes then
+  event Seen(session, (if with_ring then (own, peer) else session), hash(eI));
+  event Accepted(peer, own, PI, dh(base, s), eI);
+  let h2 = hashKK2(h1, eR) in
+  let ck = ckKK2(zES, zSS, dh(EI, e), dh(PI, e), h2) in
+  let c2 = seal(messageKey(ck, h2), zeroNonce, h2, zeroes) in
+  let sid = hashEnd(h2) in
+  let recv0 = splitI2R(ck, sid) in
+  let send0 = splitR2I(ck, sid) in
+  let recv1 = nextChain(recv0, i2r, zero) in
+  let send1 = nextChain(send0, r2i, zero) in
+  event Answered(peer, own, sid, recv0, send0);
+  out(net, (kk2, eR, c2));
+  ( ( if with_confirmation then 0 else responderSends(PI, sid, send0, send1, m0, m1) )
+  | ( in(net, (=data, =zero, r: bitstring));
+      let m = open(recordKey(recv0, i2r, zero), zeroNonce, recordAD(zero), r) in
+      event Confirmed(peer, own, PI, sid, recv0, send0);
+      event Opened(PI, sid, i2r, zero, m);
+      if with_confirmation then responderSends(PI, sid, send0, send1, m0, m1) )
+  | ( in(net, (=data, =one, r: bitstring));
+      let m = open(recordKey(recv1, i2r, one), zeroNonce, recordAD(one), r) in
+      event Opened(PI, sid, i2r, one, m) )
+  | out(net, (nextChain(recv1, i2r, one), nextChain(send1, r2i, one))) ).
+
+let identity() =
+  new s: scalar; new queue: bitstring;
+  let S = public(s) in
+  let own = card(queue, S) in
+  event Honest(dh(base, s));
+  out(net, own);
+  ( !initiator(s, own, S)
+  | !responder(s, own, S)
+  | ( event Leaked(dh(base, s)); out(net, s) )
+  | ( phase 1; out(net, s) ) ).
+
+process !identity()

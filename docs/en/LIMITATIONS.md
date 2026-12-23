@@ -263,9 +263,9 @@ English | [Русский](../ru/LIMITATIONS.md)
   initialisation, hashing, KDF, CipherState and Split. The adapter changes only deterministic
   ephemeral generation, standard ChaChaPoly and cipher metadata. This checks the real transitions,
   unlike replacing the symmetric backend separately. Frozen fixtures check the custom
-  combinations separately. This is no independent composition proof; neither setup nor link
-  handshake has a formal model, and a setup model is planned
-  ([#61](https://github.com/jimichi-org/jimichi/issues/61)).
+  combinations separately. This is no independent composition proof. The setup has a symbolic
+  ProVerif model ([formal/README.md](../../formal/README.md)): perfect primitives, no cache size
+  and no copies of the key on the heap; the link handshake has no formal model.
 - The generic production noise API accepts a complete handshake message or transport ciphertext
   of at most 65535 bytes; a 16-byte tag permits at most 65519 transport plaintext bytes. The bound
   includes keys and tags, not associated data; oversize input changes no state or nonce. link
@@ -615,8 +615,9 @@ English | [Русский](../ru/LIMITATIONS.md)
 - The logs of the testbed clients reach the disk of the node through kubelet: the round trip line
   per message and the counters line every minute give the time and number of messages, and the
   hash of the pinned card in the contact pinned line links the logs of the two clients of a pair.
-- The end-to-end layer is a Noise-shaped machine, not an instance of Noise; there is no formal
-  model of the KK handshake over CryptoProvider, and the GOST composition is checked by a harness
+- The end-to-end layer is a Noise-shaped machine, not an instance of Noise; the symbolic model of
+  the KK handshake over CryptoProvider ([formal/README.md](../../formal/README.md)) takes perfect
+  primitives and two records in each direction, and the GOST composition is checked by a harness
   matched on c25519 (CRYPTO).
 - Deniable authentication between clients is offline only (THREAT_MODEL, "Deniability"). Not
   claimed: online deniability, against a judge acting together with the recipient during the
@@ -625,8 +626,9 @@ English | [Русский](../ru/LIMITATIONS.md)
   witnessed by a mailbox or an observer of the sender's link colluding with the recipient; a
   sender's device compromised before the session. The perfect simulation argument rests on the
   symmetry of Agree under one context, which the provider tests and the vectors check, and on the
-  transcript holding no other random value; there is no formal model. `cmd/lab -set deny` shows a
-  forgery on concrete keys and measures nothing.
+  transcript holding no other random value. The symbolic model (formal/deny.pv) checks the
+  equivalence of the real and the forged transcript as terms, not as distributions.
+  `cmd/lab -set deny` shows a forgery on concrete keys and measures nothing.
 - The circuit setup cell leaves at once, not on the node's clock. Together with the TCP connection
   opening it marks the start of the circuit on every link, which is the same signal as the moment
   the connection opens.

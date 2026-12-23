@@ -1,0 +1,71 @@
+(* the key schedule of the KK handshake of package e2e over the noise state
+   machine and of its hash ratchet, shared by kk.pv and deny.pv; load after
+   primitives.pvl *)
+
+(* protections of the code, each one removed in a run of its own by run.sh *)
+letfun with_es = true.
+letfun with_ss = true.
+letfun with_ee = true.
+letfun with_se = true.
+letfun with_cards_in_prologue = true.
+letfun with_directions = true.
+letfun with_ratchet = true.
+
+type kind.
+const kk1, kk2, data: kind [data].
+type direction.
+const i2r, r2i: direction [data].
+type number.
+const zero, one: number [data].
+
+const zeroNonce: nonce.
+const zeroes, noCard: bitstring.
+const purposeKey, purposeSplitI2R, purposeSplitR2I, purposeStepKey, purposeStepNext: label.
+
+(* the queue and the identity key of a contact card *)
+fun card(bitstring, bitstring): bitstring [data].
+
+fun contextKey(bitstring): bitstring [data].
+fun contextSplit(bitstring): bitstring [data].
+fun contextStep(direction, number): bitstring [data].
+fun recordAD(number): bitstring [data].
+
+(* the hash of the MixHash chain after each message. Every part is public, so the
+   adversary may take a hash apart. The payload ciphertexts are left out: under
+   a fixed nonce and plaintext each is a function of the rest, so the model
+   binds less than the code *)
+fun hashKK1(bitstring, bitstring, bitstring, bitstring, bitstring): bitstring [data].
+fun hashKK2(bitstring, bitstring): bitstring [data].
+fun hashEnd(bitstring): bitstring [data].
+
+letfun afterKK1(cardI: bitstring, cardR: bitstring, sI: bitstring, sR: bitstring, eI: bitstring) =
+  if with_cards_in_prologue then hashKK1(cardI, cardR, sI, sR, eI)
+  else hashKK1(noCard, noCard, sI, sR, eI).
+
+(* the chaining key after the tokens of each message: Agree and MixKey as one
+   function of every agreement so far and the transcript. The values between the
+   tokens never leave the state machine, and nobody computes one without the
+   agreements in it. A token taken out leaves the public base point in its place *)
+fun chainKK1(point, point, bitstring): key.
+fun chainKK2(point, point, point, point, bitstring): key.
+letfun ckKK1(zES: point, zSS: point, h: bitstring) =
+  chainKK1((if with_es then zES else base), (if with_ss then zSS else base), h).
+letfun ckKK2(zES: point, zSS: point, zEE: point, zSE: point, h: bitstring) =
+  chainKK2((if with_es then zES else base), (if with_ss then zSS else base),
+           (if with_ee then zEE else base), (if with_se then zSE else base), h).
+
+letfun messageKey(ck: key, h: bitstring) = derive(ck, purposeKey, contextKey(h)).
+letfun splitI2R(ck: key, sid: bitstring) = derive(ck, purposeSplitI2R, contextSplit(sid)).
+letfun splitR2I(ck: key, sid: bitstring) =
+  if with_directions then derive(ck, purposeSplitR2I, contextSplit(sid))
+  else derive(ck, purposeSplitI2R, contextSplit(sid)).
+
+(* the session id is in the context of every ratchet step in the code; it adds
+   nothing here, since every chain is already a function of it *)
+letfun stepContext(d: direction, n: number) =
+  contextStep((if with_directions then d else i2r), n).
+letfun recordKey(ck: key, d: direction, n: number) = derive(ck, purposeStepKey, stepContext(d, n)).
+letfun nextChain(ck: key, d: direction, n: number) =
+  if with_ratchet then derive(ck, purposeStepNext, stepContext(d, n)) else ck.
+letfun record(ck: key, d: direction, n: number, m: bitstring) =
+  (data, n, seal(recordKey(ck, d, n), zeroNonce, recordAD(n), m)).

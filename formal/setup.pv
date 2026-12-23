@@ -1,0 +1,122 @@
+(* the one-cell circuit setup of package wire, the onion keys by epoch and the
+   setup cache of package relay; run with -lib primitives *)
+
+(* protections of the code, each one removed in a run of its own by run.sh *)
+letfun with_cache = true.
+letfun with_cache_kept_with_key = true.
+letfun with_identity_in_transcript = true.
+letfun with_key_release = true.
+
+free net: channel.
+
+type hop.
+const first, second, third: hop [data].
+const exit: bitstring [data].
+
+const purposeSetup, purposeCell, purposeReplay: label.
+fun nonceOf(bitstring): nonce [data].
+fun setupAD(hop): bitstring [data].
+fun descriptor(bitstring, bitstring): bitstring [data].
+fun certificate(verifier): bitstring [data].
+
+(* index, link id, onion key, client ephemeral, node identity *)
+fun context(hop, bitstring, bitstring, bitstring, verifier): bitstring [data].
+fun contextAnonymous(hop, bitstring, bitstring, bitstring): bitstring [data].
+
+letfun setupContext(i: hop, l: bitstring, onion: bitstring, e: bitstring, id: verifier) =
+  if with_identity_in_transcript then context(i, l, onion, e, id)
+  else contextAnonymous(i, l, onion, e).
+
+(* the node behind the identity is the adversary, or its signing key was taken *)
+event Rogue(verifier).
+(* the onion key was taken while the node held it *)
+event KeyTaken(bitstring).
+event Built(verifier, bitstring, hop, bitstring, bitstring, point, key).
+event Accepted(bitstring, verifier, bitstring, hop, bitstring, bitstring, point, key).
+event Remembered(bitstring, bitstring, key).
+
+(* SetupCache.Add under its mutex: one cache returns nil once per tag *)
+restriction a, b, cache: bitstring, tag: key;
+  event(Remembered(a, cache, tag)) && event(Remembered(b, cache, tag)) ==> a = b.
+
+(* layer-secrecy *)
+query id: verifier, onion: bitstring, i: hop, l, e: bitstring, z: point, k: key;
+  event(Built(id, onion, i, l, e, z, k)) && attacker(k) phase 1
+    ==> event(Rogue(id)) || event(KeyTaken(onion)).
+
+(* binding *)
+query s: bitstring, id, id2: verifier, onion, onion2: bitstring, i, i2: hop, l, l2, e, e2: bitstring, z: point, k, k2: key;
+  event(Accepted(s, id, onion, i, l, e, z, k)) && event(Built(id2, onion2, i2, l2, e2, z, k2))
+    ==> (id = id2 && onion = onion2 && i = i2 && l = l2 && e = e2 && k = k2) || event(KeyTaken(onion)).
+
+(* no-key-twice: a setup of anyone, the adversary included *)
+query s, t: bitstring, id, id2: verifier, onion, onion2: bitstring, i, i2: hop, l, l2, e, e2: bitstring, z, z2: point, k: key;
+  event(Accepted(s, id, onion, i, l, e, z, k)) && event(Accepted(t, id2, onion2, i2, l2, e2, z2, k)) ==> s = t.
+
+(* reach-exit: must be false, the setup of an honest client gets to the exit *)
+query s: bitstring, id: verifier, onion: bitstring, l, e: bitstring, z: point, k: key;
+  event(Built(id, onion, third, l, e, z, k)) && event(Accepted(s, id, onion, third, l, e, z, k)) ==> false.
+
+(* reach-two: must be false, one onion key accepts more than one setup *)
+query s, t: bitstring, id: verifier, onion: bitstring, i, i2: hop, l, l2, e, e2: bitstring, z, z2: point, k, k2: key;
+  event(Accepted(s, id, onion, i, l, e, z, k)) && event(Accepted(t, id, onion, i2, l2, e2, z2, k2)) ==> s = t.
+
+(* one layer of a setup around an inner part the adversary chooses: with the
+   layers of all hops in its hands it can put together every nested cell of a
+   client, so what holds here holds for the one cell on the wire *)
+let layer(ca: verifier) =
+  new x: scalar; new l: bitstring;
+  in(net, (i: hop, inner: bitstring)) [precise];
+  in(net, (cert: bitstring, desc: bitstring)) [precise];
+  let certificate(id) = signed(ca, cert) in
+  let descriptor(onion, epoch) = signed(id, desc) in
+  let bytes(Y, how) = onion in
+  let e = public(x) in
+  let z = dh(Y, x) in
+  let ctx = setupContext(i, l, onion, e, id) in
+  let s = agree(z, ctx) in
+  event Built(id, onion, i, l, e, z, derive(s, purposeCell, ctx));
+  out(net, (l, i, (e, seal(derive(s, purposeSetup, ctx), nonceOf(l), setupAD(i), inner)))).
+
+let opener(id: verifier, x: scalar, onion: bitstring, cache: bitstring) =
+  new session: bitstring;
+  in(net, (l: bitstring, i: hop, (e: bitstring, c: bitstring)));
+  let bytes(X, how) = e in
+  let z = dh(X, x) in
+  let ctx = setupContext(i, l, onion, e, id) in
+  let s = agree(z, ctx) in
+  let (next: bitstring, l2: bitstring, inner: bitstring) =
+    open(derive(s, purposeSetup, ctx), nonceOf(l), setupAD(i), c) in
+  event Remembered(session, (if with_cache then cache else session), derive(s, purposeReplay, ctx));
+  event Accepted(session, id, onion, i, l, e, z, derive(s, purposeCell, ctx));
+  out(net, (next, l2, inner)).
+
+(* one key of the ring: published, opening setups, then taken while held or
+   released with its cache *)
+let onionKey(idKey: signer) =
+  new x: scalar; new epoch: bitstring; new cache: bitstring;
+  let id = verifies(idKey) in
+  let onion = public(x) in
+  out(net, sign(idKey, descriptor(onion, epoch)));
+  ( ( !new emptied: bitstring;
+      !opener(id, x, onion, (if with_cache_kept_with_key then cache else emptied)) )
+  | ( event KeyTaken(onion); out(net, x) )
+  | ( phase 1; if with_key_release then 0 else out(net, x) ) ).
+
+let node(ca: signer) =
+  new idKey: signer;
+  let id = verifies(idKey) in
+  out(net, (id, sign(ca, certificate(id))));
+  ( !onionKey(idKey)
+  | ( event Rogue(id); out(net, idKey) )
+  | ( phase 1; out(net, idKey) ) ).
+
+let rogue(ca: signer) =
+  new idKey: signer;
+  event Rogue(verifies(idKey));
+  out(net, (idKey, sign(ca, certificate(verifies(idKey))))).
+
+process
+  new ca: signer;
+  out(net, verifies(ca));
+  ( !layer(verifies(ca)) | !node(ca) | !rogue(ca) )

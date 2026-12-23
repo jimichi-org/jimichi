@@ -1,0 +1,102 @@
+(* offline deniability of the KK session: the real transcript of two parties
+   and the one the receiver forges alone, as lab/scenario does, are equivalent
+   for a judge who holds both static keys and the receiver's ephemeral key and
+   chooses the plaintexts; run with -lib primitives -lib kk *)
+
+(* a biprocess that cannot be proved is reported with its trace at once, without
+   the retries on simplified biprocesses, which outlast all other runs together *)
+set simplifyProcess = false.
+
+(* the protection, removed in a run of its own by run.sh: no value in the
+   transcript that only the sender computes, which a signature would be *)
+letfun with_unsigned = true.
+(* the negative control of lab/scenario: the forger answers with a fresh key
+   instead of the receiver's own, and the judge must tell it apart *)
+letfun with_receiver_key = true.
+
+free net: channel.
+
+(* the transcript from public values, the plaintexts and the four agreements *)
+letfun session(cardI: bitstring, cardR: bitstring, SI: bitstring, SR: bitstring,
+               EI: bitstring, ER: bitstring,
+               zES: point, zSS: point, zEE: point, zSE: point,
+               fromI: bitstring, fromR: bitstring) =
+  let h1 = afterKK1(cardI, cardR, SI, SR, EI) in
+  let c1 = seal(messageKey(ckKK1(zES, zSS, h1), h1), zeroNonce, h1, zeroes) in
+  let h2 = hashKK2(h1, ER) in
+  let ck = ckKK2(zES, zSS, zEE, zSE, h2) in
+  let c2 = seal(messageKey(ck, h2), zeroNonce, h2, zeroes) in
+  let sid = hashEnd(h2) in
+  let i2r0 = splitI2R(ck, sid) in
+  let r2i0 = splitR2I(ck, sid) in
+  let i2r1 = nextChain(i2r0, i2r, zero) in
+  let r2i1 = nextChain(r2i0, r2i, zero) in
+  ((kk1, EI, c1), (kk2, ER, c2),
+   record(i2r0, i2r, zero, fromI), record(r2i0, r2i, zero, fromR),
+   record(i2r1, i2r, one, fromI), record(r2i1, r2i, one, fromR), sid).
+
+(* es, ss, ee, se as the initiator computes them *)
+letfun realI(sI: scalar, eI: scalar, PR: point, ER: point) =
+  (dh(PR, eI), dh(PR, sI), dh(ER, eI), dh(ER, sI)).
+
+(* es, ss, ee, se as the responder computes them *)
+letfun realR(sR: scalar, eR: scalar, PI: point, EI: point) =
+  (dh(EI, sR), dh(PI, sR), dh(EI, eR), dh(PI, eR)).
+
+(* the forgeries take no scalar of the sender, so by scope they are made from
+   the receiver's own key, both ephemeral keys it draws and public points *)
+
+(* the initiator is the sender: the forger holds s_R and answers the two
+   agreements of s_I with Agree(s_R, S_I) and Agree(e_R, S_I) *)
+letfun forgeI(own: scalar, eI: scalar, eR: scalar, PI: point, PR: point) =
+  (dh(PR, eI), dh(PI, own), dh(dh(base, eR), eI), dh(PI, eR)).
+
+(* the responder is the sender: the forger holds s_I and answers the two
+   agreements of s_R with Agree(e_I, S_R) and Agree(s_I, S_R) *)
+letfun forgeR(own: scalar, eI: scalar, eR: scalar, PI: point, PR: point) =
+  (dh(PR, eI), dh(PR, own), dh(dh(base, eI), eR), dh(PI, eR)).
+
+let initiatorSends(signer0: signer) =
+  new sI: scalar; new sR: scalar; new fresh: scalar; new forger: signer;
+  new qI: bitstring; new qR: bitstring;
+  let own = if with_receiver_key then sR else fresh in
+  let SI = public(sI) in
+  let SR = public(sR) in
+  let cardI = card(qI, SI) in
+  let cardR = card(qR, SR) in
+  out(net, (cardI, cardR, sI, sR));
+  in(net, (fromI: bitstring, fromR: bitstring));
+  new eI: scalar; new eR: scalar;
+  let (zES: point, zSS: point, zEE: point, zSE: point) =
+    choice[realI(sI, eI, dh(base, sR), dh(base, eR)),
+           forgeI(own, eI, eR, dh(base, sI), dh(base, sR))] in
+  let t = session(cardI, cardR, SI, SR, public(eI), public(eR),
+                  zES, zSS, zEE, zSE, fromI, fromR) in
+  let (t1: bitstring, t2: bitstring, t3: bitstring, t4: bitstring, t5: bitstring, t6: bitstring, sid: bitstring) = t in
+  if with_unsigned then out(net, (t1, t2, t3, t4, t5, t6, eR))
+  else out(net, (t1, t2, t3, t4, t5, t6, eR, sign(choice[signer0, forger], sid))).
+
+let responderSends(signer0: signer) =
+  new sI: scalar; new sR: scalar; new fresh: scalar; new forger: signer;
+  new qI: bitstring; new qR: bitstring;
+  let own = if with_receiver_key then sI else fresh in
+  let SI = public(sI) in
+  let SR = public(sR) in
+  let cardI = card(qI, SI) in
+  let cardR = card(qR, SR) in
+  out(net, (cardI, cardR, sI, sR));
+  in(net, (fromR: bitstring, fromI: bitstring));
+  new eI: scalar; new eR: scalar;
+  let (zES: point, zSS: point, zEE: point, zSE: point) =
+    choice[realR(sR, eR, dh(base, sI), dh(base, eI)),
+           forgeR(own, eI, eR, dh(base, sI), dh(base, sR))] in
+  let t = session(cardI, cardR, SI, SR, public(eI), public(eR),
+                  zES, zSS, zEE, zSE, fromI, fromR) in
+  let (t1: bitstring, t2: bitstring, t3: bitstring, t4: bitstring, t5: bitstring, t6: bitstring, sid: bitstring) = t in
+  if with_unsigned then out(net, (t1, t2, t3, t4, t5, t6, eI))
+  else out(net, (t1, t2, t3, t4, t5, t6, eI, sign(choice[signer0, forger], sid))).
+
+process
+  new senderI: signer; new senderR: signer;
+  out(net, (verifies(senderI), verifies(senderR)));
+  ( !initiatorSends(senderI) | !responderSends(senderR) )
