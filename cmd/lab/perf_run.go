@@ -102,6 +102,7 @@ type perfRow struct {
 	*perfChain
 	*perfNode
 	*perfGoodput
+	*perfSetup
 	netStatic
 	netRun
 }
@@ -158,6 +159,20 @@ type perfGoodput struct {
 	Min  *float64 `json:"goodput_min_bps"`
 }
 
+// every key starts with setup_: the groups of a row share one level, and
+// encoding/json drops both holders of a repeated name without an error
+type perfSetup struct {
+	// that began inside the measured window; failures are those of the whole run
+	SetupCircuits     int      `json:"setup_circuits"`
+	SetupFailed       int      `json:"setup_failed"`
+	SetupFailedExtend uint64   `json:"setup_failed_extend"`
+	SetupLinkModes    string   `json:"setup_link_modes"`
+	SetupGap          string   `json:"setup_gap"`
+	SetupDialP50      *float64 `json:"setup_dial_p50_us"`
+	SetupReadyP50     *float64 `json:"setup_ready_p50_us"`
+	SetupReadyP95     *float64 `json:"setup_ready_p95_us"`
+}
+
 func intp(v int) *int { return &v }
 
 // a run whose circuit closed, or where a relay limit acted, lost something the
@@ -165,7 +180,7 @@ func intp(v int) *int { return &v }
 // host load was never read may have; a warmup run is only a warmup; a node run
 // off its CPUs measured another machine
 func (r perfRow) broken() bool {
-	return r.NetSetupFailed || r.RelayBrokenCircuits > 0 || r.BrokenFlows > 0 || slices.Contains(r.FlowClosed, true)
+	return r.NetSetupFailed || r.perfSetup != nil && r.SetupFailed > 0 || r.RelayBrokenCircuits > 0 || r.BrokenFlows > 0 || slices.Contains(r.FlowClosed, true)
 }
 
 func (r perfRow) limited() bool {
@@ -563,6 +578,8 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	// the step is in the row before the run, so a run that failed under its
 	// profile is counted in the line of its own cell
 	switch c.part {
+	case "setup":
+		row.Hops = intp(c.hops)
 	case "latency":
 		row.Hops, row.Flows = intp(c.hops), intp(p.flows)
 		cfg.Flows, cfg.SendEvery, cfg.KeyMem = p.flows, p.send, keymem
@@ -610,7 +627,15 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 
 	row.LoadBefore = loadavg()
 	tcp0 := tcpNow()
-	run, err := execute(cfg)
+	var (
+		run    *lab.Run
+		setups *lab.SetupRun
+	)
+	if c.part == "setup" {
+		run, setups, err = runSetups(lab.SetupConfig{Hops: c.hops, Suite: c.suite, LinkKEM: c.kem, Duration: p.duration, Gap: p.setupGap, KeyMem: keymem, OnWindow: pr.onWindow})
+	} else {
+		run, err = execute(cfg)
+	}
 	row.TCPOutSegs, row.TCPRetransSegs = tcpDiff(tcp0, tcpNow())
 	res := pr.wait()
 	row.LoadAfter = loadavg()
@@ -625,7 +650,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	if res.err != nil {
 		return row, res.err
 	}
-	if len(run.Latency) == 0 {
+	if setups == nil && len(run.Latency) == 0 {
 		return row, stageError{"check", errors.New("no echo came back")}
 	}
 	if err := stall(&row, p, c, hb, res); err != nil {
@@ -689,6 +714,8 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	from, to := run.Origin+warmup, run.Origin+p.duration
 	window := to - from
 	switch c.part {
+	case "setup":
+		row.perfSetup = setupTimes(setups, p.setupGap, warmup, p.duration)
 	case "latency":
 		l := &perfLatency{SendMeanGap: p.send.String(), Duration: p.duration.String(), LatencySamples: len(run.Latency)}
 		for q, dst := range map[float64]**float64{0.5: &l.P50, 0.95: &l.P95, 0.99: &l.P99} {
@@ -773,6 +800,38 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	return row, nil
 }
 
+// a stand-in for tests
+var measureSetup = lab.MeasureSetup
+
+// the setups with what a row takes from any run: a circuit is a message, and
+// one that failed is a message without an echo
+func runSetups(cfg lab.SetupConfig) (*lab.Run, *lab.SetupRun, error) {
+	s, err := measureSetup(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &lab.Run{Sent: len(s.Circuits) + s.Failed, Unanswered: s.Failed, RelayDropped: s.Dropped, RelayBroken: s.Broken,
+		RelayTimedOut: s.TimedOut, RelayExpired: s.Expired, RelayRefused: s.Refused, LocalRelays: s.Relays, KeysLocked: s.KeysLocked, Payload: s.Payload}, s, nil
+}
+
+// the circuits that began in [from, to) after the window opened
+func setupTimes(s *lab.SetupRun, gap, from, to time.Duration) *perfSetup {
+	var at, dial, ready []time.Duration
+	for _, c := range s.Circuits {
+		at, dial, ready = append(at, c.At), append(dial, c.Dial), append(ready, c.Ready)
+	}
+	dial, ready = metrics.ValuesWithin(at, dial, from, to), metrics.ValuesWithin(at, ready, from, to)
+	us := func(v []time.Duration, q float64) *float64 {
+		d, ok := metrics.TailPercentile(v, q)
+		if !ok {
+			return nil
+		}
+		return opt(float64(d) / float64(time.Microsecond))
+	}
+	return &perfSetup{SetupCircuits: len(ready), SetupFailed: s.Failed, SetupFailedExtend: s.FailedExtend, SetupLinkModes: s.LinkModes, SetupGap: gap.String(),
+		SetupDialP50: us(dial, 0.5), SetupReadyP50: us(ready, 0.5), SetupReadyP95: us(ready, 0.95)}
+}
+
 // a node over another link than its cell would only fail its setups
 func sameLink(r perf.Ready, c perfCell) error {
 	if r.LinkKEM != c.kem.String() {
@@ -805,8 +864,9 @@ func stall(row *perfRow, p perfPlan, c perfCell, hb *perf.Heartbeat, res probeRe
 	return nil
 }
 
+// a stop of the host lands in one setup as it does in one round trip
 func (p perfPlan) stallLimit(part string) time.Duration {
-	if part == "latency" {
+	if part == "latency" || part == "setup" {
 		return p.maxStallLatency
 	}
 	return p.maxStall
