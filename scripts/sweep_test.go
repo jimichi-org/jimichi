@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -340,6 +341,14 @@ func TestDockerignoreFaults(t *testing.T) {
 	}
 }
 
+// the user of the container on this host: a bind mount on Linux keeps the owner
+func mountUser() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	return fmt.Sprintf("--user %d:%d ", os.Getuid(), os.Getgid())
+}
+
 // without NET_PROFILES the run is the run of the published series, byte for
 // byte: the bare netns of a container, no -net
 func TestSweepWithoutProfilesKeepsItsRun(t *testing.T) {
@@ -348,8 +357,8 @@ func TestSweepWithoutProfilesKeepsItsRun(t *testing.T) {
 		t.Fatalf("sweep.sh: %v\n%s", err, stderr)
 	}
 	run := calls[len(calls)-1]
-	if !strings.HasPrefix(run, "run --rm --ulimit memlock=-1 -v ") || !strings.HasSuffix(run, "/artifacts:/out jimichi/lab:dev -out /out -rev "+head+" -flows 3") ||
-		strings.Count(run, " ") != 12 {
+	if !strings.HasPrefix(run, "run --rm --ulimit memlock=-1 "+mountUser()+"-v ") || !strings.HasSuffix(run, "/artifacts:/out jimichi/lab:dev -out /out -rev "+head+" -flows 3") ||
+		strings.Count(run, " ") != 12+strings.Count(mountUser(), " ") {
 		t.Fatalf("docker run: %s", run)
 	}
 }
@@ -391,7 +400,7 @@ func TestSweepRunsProfilesInTheHolder(t *testing.T) {
 		t.Fatalf("status %d, stderr %q\n%s", status, stderr, strings.Join(calls, "\n"))
 	}
 	i := slices.IndexFunc(calls, func(c string) bool { return strings.Contains(c, " jimichi/lab:dev -out ") })
-	if i < 0 || !strings.HasPrefix(calls[i], "run --rm --ulimit memlock=-1 --cap-drop ALL --network container:jimichi-netns -v ") ||
+	if i < 0 || !strings.HasPrefix(calls[i], "run --rm --ulimit memlock=-1 --cap-drop ALL --network container:jimichi-netns "+mountUser()+"-v ") ||
 		!strings.HasSuffix(calls[i], " -net lan,wan30 -set paced -flows 3") {
 		t.Fatalf("calls\n%s", strings.Join(calls, "\n"))
 	}

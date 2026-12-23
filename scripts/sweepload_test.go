@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -281,6 +282,35 @@ func TestSweepLoadRefusals(t *testing.T) {
 	r = runLoadSweep(t, false, host, sys, []string{"SWEEP_SETTLE=0", "NO_SAMPLE=1", "HOSTLOAD_WAIT=1"}, "-set", "main")
 	if r.status != 2 || has(r.calls, "build ") || !strings.Contains(r.stderr, "host sampler did not start; HOSTLOAD=off runs without it") || !has(r.calls, "stopfile") {
 		t.Errorf("no header: status %d, calls %v, stderr %q", r.status, r.calls, r.stderr)
+	}
+}
+
+// on Linux the container runs as the owner of the reports, with and without the
+// holder; elsewhere it keeps the user of the image
+func TestSweepWritesReportsAsTheirOwner(t *testing.T) {
+	user := regexp.MustCompile(` --user \d+:\d+ -v \S+/artifacts:/out jimichi/lab:dev `)
+	for _, c := range []struct {
+		uname    string
+		profiles bool
+		want     bool
+	}{
+		{"Linux", false, true},
+		{"Linux", true, true},
+		{"Darwin", false, false},
+		{"MINGW64_NT-10.0-26200", false, false},
+	} {
+		env := []string{"SWEEP_SETTLE=0", "HOSTLOAD=off", "UNAME=" + c.uname}
+		if c.profiles {
+			env = append(env, "NET_PROFILES=lan")
+		}
+		r := runLoadSweep(t, c.profiles, nil, nil, env, "-set", "main")
+		i := index(r.calls, func(call string) bool { return strings.Contains(call, " jimichi/lab:dev -out ") })
+		if r.status != 0 || i < 0 {
+			t.Fatalf("%+v: status %d, stderr %q, calls %v", c, r.status, r.stderr, r.calls)
+		}
+		if run := r.calls[i]; user.MatchString(run) != c.want || strings.Contains(run, "--user") != c.want {
+			t.Errorf("%+v: docker run: %s", c, run)
+		}
 	}
 }
 
