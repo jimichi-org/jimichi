@@ -30,7 +30,7 @@ English | [Русский](../ru/GLOSSARY.md)
 | Load mark | load_flagged of a row: foreign cores above a limit in the guest or on the host, or a gap in the host record; the run stays in the medians, with the median without the marked runs next to them |
 | Unlinkability | the property that an observer cannot link sender and recipient |
 | Forward secrecy | compromise of a long-term key does not expose past sessions |
-| Post-quantum | of a primitive: expected to hold against an adversary with a large quantum computer; neither suite is (THREAT_MODEL, "What rests on the elliptic curves") |
+| Post-quantum | of a primitive: expected to hold against an adversary with a large quantum computer; of the primitives here only ML-KEM-1024 is, and neither suite as a whole (THREAT_MODEL, "What rests on the elliptic curves") |
 | Hybrid scheme | a classical and a post-quantum primitive combined so that the result holds while at least one of them does; planned, not implemented |
 | KK pattern | a handshake in which both sides know each other's static keys in advance: each of the two messages carries a fresh ephemeral key and mixes in agreements with the peer's keys; in the end-to-end layer these are the records kk1 and kk2 (CRYPTO, "End-to-end layer") |
 | Hash ratchet | the key chain of one direction: every step derives a record key and the next chain key and wipes the previous one, so compromise of the current key does not expose past records; it gives no post-compromise recovery |
