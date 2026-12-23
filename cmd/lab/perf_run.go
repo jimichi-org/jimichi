@@ -444,6 +444,10 @@ type probeResult struct {
 	err                        error
 }
 
+// what became due while this goroutine did not run is pending at once, and
+// select picks any of it. A warmup that is over by the clock goes before the
+// close of the window and the close before the end of the run, so a host that
+// stopped marks its run as stalled and does not end the series
 func startProbe(warmup, until time.Duration, hb *perf.Heartbeat, take func() (windowSnap, error)) *probe {
 	p := &probe{opened: make(chan time.Time, 1), closed: make(chan struct{}, 1), quit: make(chan struct{}), done: make(chan probeResult, 1)}
 	go func() {
@@ -452,8 +456,12 @@ func startProbe(warmup, until time.Duration, hb *perf.Heartbeat, take func() (wi
 		select {
 		case res.open = <-p.opened:
 		case <-p.quit:
-			res.err = stageError{"window", errors.New("the window never opened")}
-			return
+			select {
+			case res.open = <-p.opened:
+			default:
+				res.err = stageError{"window", errors.New("the window never opened")}
+				return
+			}
 		}
 		if hb != nil {
 			b, err := hb.Mark()
@@ -463,18 +471,21 @@ func startProbe(warmup, until time.Duration, hb *perf.Heartbeat, take func() (wi
 			}
 			res.h0 = b
 		}
+		fired, closed := false, false
 		if warmup > 0 {
 			t := time.NewTimer(time.Until(res.open.Add(warmup)))
+			defer t.Stop()
+			var early error
 			select {
 			case <-t.C:
-				res.firedWarmup = time.Since(res.open)
 			case <-p.closed:
-				t.Stop()
-				res.err = stageError{"window", errors.New("the window closed within the warmup")}
-				return
+				closed, early = true, errors.New("the window closed within the warmup")
 			case <-p.quit:
-				t.Stop()
-				res.err = stageError{"window", errors.New("the run ended within the warmup")}
+				early = errors.New("the run ended within the warmup")
+			}
+			res.firedWarmup = time.Since(res.open)
+			if early != nil && res.firedWarmup < warmup {
+				res.err = stageError{"window", early}
 				return
 			}
 		}
@@ -484,7 +495,6 @@ func startProbe(warmup, until time.Duration, hb *perf.Heartbeat, take func() (wi
 		}
 		deadline := time.NewTimer(time.Until(res.open.Add(until)))
 		defer deadline.Stop()
-		fired, closed := false, false
 		quit := p.quit
 		for !fired || !closed {
 			select {
@@ -496,8 +506,13 @@ func startProbe(warmup, until time.Duration, hb *perf.Heartbeat, take func() (wi
 				// the run may end between the close of its window and the
 				// deadline timer, which is then due within moments
 				if !closed {
-					res.err = stageError{"window", errors.New("the run ended before its window closed")}
-					return
+					select {
+					case <-p.closed:
+						closed = true
+					default:
+						res.err = stageError{"window", errors.New("the run ended before its window closed")}
+						return
+					}
 				}
 				quit = nil
 			}

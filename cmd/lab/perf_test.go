@@ -849,6 +849,44 @@ func TestPerfProbeWaitsForItsTimers(t *testing.T) {
 	}
 }
 
+// the timers, the close and the end of the run become due together, and a
+// normal run stays one whichever of them the probe sees first
+func TestPerfProbeTakesARunThatEndsAtItsDeadline(t *testing.T) {
+	const until = time.Millisecond
+	take := func() (windowSnap, error) { return windowSnap{at: time.Now()}, nil }
+	for _, warmup := range []time.Duration{0, until / 2, until} {
+		for i := range 300 {
+			p := startProbe(warmup, until, nil, take)
+			p.onWindow(true)
+			time.Sleep(until)
+			p.onWindow(false)
+			if res := p.wait(); res.err != nil || res.firedWarmup < warmup || res.firedDeadline < until {
+				t.Fatalf("warmup %v, run %d: err %v, warmup at %v, deadline at %v", warmup, i, res.err, res.firedWarmup, res.firedDeadline)
+			}
+		}
+	}
+}
+
+// a probe that slept from the first reading on finds everything pending
+func TestPerfProbeThatWokeLateTakesItsRun(t *testing.T) {
+	for i := range 100 {
+		entered, release := make(chan struct{}, 2), make(chan struct{})
+		p := startProbe(0, time.Microsecond, nil, func() (windowSnap, error) {
+			entered <- struct{}{}
+			<-release
+			return windowSnap{at: time.Now()}, nil
+		})
+		p.onWindow(true)
+		<-entered
+		p.onWindow(false)
+		close(p.quit)
+		close(release)
+		if res := <-p.done; res.err != nil {
+			t.Fatalf("run %d: %v", i, res.err)
+		}
+	}
+}
+
 func readReport(t *testing.T, dir, prefix string, v any) {
 	t.Helper()
 	files, _ := filepath.Glob(filepath.Join(dir, prefix+"*.json"))
