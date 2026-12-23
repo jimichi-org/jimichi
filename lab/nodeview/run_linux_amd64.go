@@ -24,6 +24,9 @@ func run(ctx context.Context, c Config) (Report, error) {
 	if c.Set == Compromise && c.Phase == Pilot && c.Suite.String() == "gost" {
 		return Report{}, ErrUnsupported
 	}
+	if e := checkFlightSize(c.Suite); e != nil {
+		return Report{}, e
+	}
 	tree, binary, e := sourceIdentity(c)
 	if e != nil {
 		return Report{}, e

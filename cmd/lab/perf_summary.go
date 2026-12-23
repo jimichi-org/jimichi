@@ -76,6 +76,7 @@ type perfFailure struct {
 	Warmup      bool     `json:"warmup"`
 	Part        string   `json:"part"`
 	Suite       string   `json:"suite"`
+	LinkKEM     string   `json:"link_kem"`
 	KeyMem      string   `json:"keymem"`
 	Step        string   `json:"step"`
 	StartedAt   string   `json:"started_at"`
@@ -103,6 +104,7 @@ type perfLine struct {
 	Part         string `json:"part"`
 	NetProfile   string `json:"net_profile"`
 	Suite        string `json:"suite"`
+	LinkKEM      string `json:"link_kem"`
 	KeyMem       string `json:"keymem"`
 	Hops         *int   `json:"hops,omitempty"`
 	Cores        *int   `json:"cores,omitempty"`
@@ -136,6 +138,7 @@ type perfVotes struct {
 type perfSaturation struct {
 	Part          string     `json:"part"`
 	Suite         string     `json:"suite"`
+	LinkKEM       string     `json:"link_kem"`
 	KeyMem        string     `json:"keymem"`
 	Hops          *int       `json:"hops,omitempty"`
 	Cores         *int       `json:"cores,omitempty"`
@@ -162,16 +165,18 @@ type perfSuiteCmp struct {
 }
 
 type perfCost struct {
-	Suite  string `json:"suite"`
-	KeyMem string `json:"keymem"`
-	Cores  int    `json:"cores"`
-	Runs   int    `json:"runs"`
-	Cost   perfCI `json:"core_ns_per_cell"`
-	Reason string `json:"reason"`
+	Suite   string `json:"suite"`
+	LinkKEM string `json:"link_kem"`
+	KeyMem  string `json:"keymem"`
+	Cores   int    `json:"cores"`
+	Runs    int    `json:"runs"`
+	Cost    perfCI `json:"core_ns_per_cell"`
+	Reason  string `json:"reason"`
 }
 
 type perfIncrement struct {
 	Suite        string `json:"suite"`
+	LinkKEM      string `json:"link_kem"`
 	KeyMem       string `json:"keymem"`
 	FromHops     int    `json:"from_hops"`
 	ToHops       int    `json:"to_hops"`
@@ -183,6 +188,7 @@ type perfIncrement struct {
 
 type perfScaling struct {
 	Suite        string `json:"suite"`
+	LinkKEM      string `json:"link_kem"`
 	KeyMem       string `json:"keymem"`
 	Cores        int    `json:"cores"`
 	Pairs        int    `json:"pairs"`
@@ -196,6 +202,7 @@ type perfKeyMem struct {
 	Metric          string  `json:"metric"`
 	Level           string  `json:"level"`
 	Suite           string  `json:"suite"`
+	LinkKEM         string  `json:"link_kem"`
 	Pairs           int     `json:"pairs"`
 	DroppedPairs    int     `json:"dropped_pairs"`
 	Ratio           perfCI  `json:"ratio_all_over_nolock"`
@@ -270,7 +277,7 @@ var perfLineMetrics = map[string][]string{
 }
 
 func (c perfCell) holds(r perfRow) bool {
-	if r.Part != c.part || r.Suite != c.suite.String() || r.KeyMemLevel != c.keymem {
+	if r.Part != c.part || r.Suite != c.suite.String() || kemOf(r.LinkKEM) != lab.LinkKEM.String() || r.KeyMemLevel != c.keymem {
 		return false
 	}
 	switch c.part {
@@ -461,7 +468,7 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 	}
 	cells := p.cells()
 	for _, c := range cells {
-		line := perfLine{Part: c.part, NetProfile: p.net.profile.Name, Suite: c.suite.String(), KeyMem: c.keymem, Metrics: map[string]perfCI{}}
+		line := perfLine{Part: c.part, NetProfile: p.net.profile.Name, Suite: c.suite.String(), LinkKEM: lab.LinkKEM.String(), KeyMem: c.keymem, Metrics: map[string]perfCI{}}
 		switch c.part {
 		case "latency":
 			line.Hops = intp(c.hops)
@@ -569,7 +576,7 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 						metric = "node_cells_per_s"
 					}
 					medians := make([]float64, len(ladder))
-					out := perfSaturation{Part: part, Suite: k.suite, KeyMem: level, LadderMedians: make([]*float64, len(ladder)), LadderClean: make([]int, len(ladder))}
+					out := perfSaturation{Part: part, Suite: k.suite, LinkKEM: lab.LinkKEM.String(), KeyMem: level, LadderMedians: make([]*float64, len(ladder)), LadderClean: make([]int, len(ladder))}
 					for i, c := range ladder {
 						v := cleanValues(c.rows(rows), metric)
 						medians[i] = median(v)
@@ -692,7 +699,7 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 							}
 						}
 					}
-					out := perfCost{Suite: su.String(), KeyMem: level, Cores: n, Runs: len(v), Cost: ciOf(v, perfLevel)}
+					out := perfCost{Suite: su.String(), LinkKEM: lab.LinkKEM.String(), KeyMem: level, Cores: n, Runs: len(v), Cost: ciOf(v, perfLevel)}
 					if !nodeSat[satKey{su.String(), level, n}] {
 						out.Cost, out.Reason = perfCI{}, "unsaturated"
 					}
@@ -711,7 +718,7 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 								e = append(e, v)
 							}
 						}
-						out := perfScaling{Suite: su.String(), KeyMem: level, Cores: n, Pairs: len(e), DroppedPairs: missing + len(x) - len(e), Efficiency: ciOf(e, perfLevel)}
+						out := perfScaling{Suite: su.String(), LinkKEM: lab.LinkKEM.String(), KeyMem: level, Cores: n, Pairs: len(e), DroppedPairs: missing + len(x) - len(e), Efficiency: ciOf(e, perfLevel)}
 						if !nodeSat[satKey{su.String(), level, n}] || !nodeSat[satKey{su.String(), level, 1}] {
 							out.Efficiency, out.Reason = perfCI{}, "unsaturated"
 						}
@@ -725,7 +732,7 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 						metric := "latency_" + q + "_us"
 						x, y, missing := pairUp(latencyCell(su.String(), level, h).clean(rows), latencyCell(su.String(), level, h-1).clean(rows), metric, nil)
 						d, dropped := metrics.Differences(x, y)
-						s.Increments = append(s.Increments, perfIncrement{Suite: su.String(), KeyMem: level, FromHops: h - 1, ToHops: h, Quantile: q,
+						s.Increments = append(s.Increments, perfIncrement{Suite: su.String(), LinkKEM: lab.LinkKEM.String(), KeyMem: level, FromHops: h - 1, ToHops: h, Quantile: q,
 							Pairs: len(d), DroppedPairs: missing + dropped, Delta: ciOf(d, perfLevel)})
 					}
 				}
@@ -738,7 +745,7 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 		claim := func(part, metric, lvl, suite string, all, nolock perfCell, saturated bool) {
 			x, y, missing := pairUp(all.clean(rows), nolock.clean(rows), metric, nil)
 			lambda, dropped := metrics.Ratios(x, y)
-			out := perfKeyMem{Part: part, Metric: metric, Level: lvl, Suite: suite, Pairs: len(lambda), DroppedPairs: missing + dropped,
+			out := perfKeyMem{Part: part, Metric: metric, Level: lvl, Suite: suite, LinkKEM: lab.LinkKEM.String(), Pairs: len(lambda), DroppedPairs: missing + dropped,
 				Ratio: ciOf(lambda, level), CILevel: level, Margin: p.margin}
 			switch {
 			case !saturated:

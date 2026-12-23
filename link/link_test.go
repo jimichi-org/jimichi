@@ -51,6 +51,28 @@ func eachSuite(t *testing.T, run func(t *testing.T, p jcrypto.CryptoProvider)) {
 	}
 }
 
+// what a KEM choice puts on the wire, written out here and not asked of the
+// package
+type wireFormat struct {
+	version byte
+	size    int
+	// the KEM share of each message, tag of the protected ones apart
+	ek, ct int
+}
+
+var formats = map[link.KEM]wireFormat{
+	link.KEMNone:      {version: 4, size: 528},
+	link.KEMMLKEM1024: {version: 5, size: 2112, ek: 1568, ct: 1568},
+}
+
+// the format of the default KEM: hybrid on c25519, classical on GOST
+func formatOn(p jcrypto.CryptoProvider) wireFormat {
+	if p.Suite() == jcrypto.SuiteC25519 {
+		return formats[link.KEMMLKEM1024]
+	}
+	return formats[link.KEMNone]
+}
+
 func modeName(auth bool) string {
 	if auth {
 		return "authenticated"
@@ -173,7 +195,7 @@ func TestHeaderIsHidden(t *testing.T) {
 func TestFramesHaveOneSize(t *testing.T) {
 	client, server, rec := pair(t, false)
 	p := c25519.New()
-	hs, _ := link.InitiatorHandshakeSize(p)
+	hs := formatOn(p).size
 	frame, _ := link.FrameSize(p)
 
 	go func() {
@@ -196,7 +218,7 @@ func TestFramesHaveOneSize(t *testing.T) {
 func TestPaddingIsDroppedByTheReceiver(t *testing.T) {
 	client, server, rec := pair(t, false)
 	p := c25519.New()
-	hs, _ := link.InitiatorHandshakeSize(p)
+	hs := formatOn(p).size
 	frame, _ := link.FrameSize(p)
 
 	go func() {
@@ -407,11 +429,12 @@ func (m *meter) totals() (read, written int) {
 // each direction carries one authenticated handshake flight before frame 0
 func TestResponderConfirmsTheKeys(t *testing.T) {
 	eachMode(t, func(t *testing.T, p jcrypto.CryptoProvider, auth bool) {
-		hello, _ := link.InitiatorHandshakeSize(p)
-		answer, _ := link.ResponderHandshakeSize(p)
+		hello := formatOn(p).size
+		answer := hello
+		size, err := link.HandshakeSize(p, link.KEMDefault)
 		frame, _ := link.FrameSize(p)
-		if hello != 528 || answer != 528 || frame != 528 {
-			t.Fatalf("handshake/frame sizes = %d/%d/%d, want 528 each", hello, answer, frame)
+		if err != nil || size != hello || frame != 528 {
+			t.Fatalf("handshake and frame sizes = %d and %d, want %d and 528: %v", size, frame, hello, err)
 		}
 		priv, pub := keyPair(t, p)
 		a, b := net.Pipe()
@@ -480,7 +503,7 @@ func refused(t *testing.T, p jcrypto.CryptoProvider, m *meter, b net.Conn, dialS
 // binds
 func refusedAs(t *testing.T, p jcrypto.CryptoProvider, m *meter, b net.Conn, dialStatic, dialIdentity []byte, acceptPriv *secmem.Buffer, acceptPub, acceptIdentity []byte) {
 	t.Helper()
-	hello, _ := link.InitiatorHandshakeSize(p)
+	hello := formatOn(p).size
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -650,8 +673,16 @@ func TestReencodedEphemeralKeyFailsTheHandshake(t *testing.T) {
 // an authenticated hello to a responder that holds no link key is refused
 // before the responder generates or agrees anything
 func TestAuthenticatedHelloNeedsALinkKey(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
-		priv, pub := keyPair(t, p)
+	eachSuite(t, func(t *testing.T, inner jcrypto.CryptoProvider) {
+		priv, pub := keyPair(t, inner)
+		f := formatOn(inner)
+		hello := append([]byte{f.version, 1, 0}, make([]byte, f.size-3)...)
+		// the same hello to a responder that has its key passes the version and
+		// the mode and reaches the agreement, which refuses the zero key
+		if p := (&trackingProvider{CryptoProvider: inner}); !reachesTheHandshake(t, p, hello, priv, pub) {
+			t.Fatal("the hello of this test is refused before the link key matters")
+		}
+		p := &trackingProvider{CryptoProvider: inner}
 		for _, tc := range []struct {
 			name string
 			priv *secmem.Buffer
@@ -664,7 +695,7 @@ func TestAuthenticatedHelloNeedsALinkKey(t *testing.T) {
 		} {
 			a, b := net.Pipe()
 			m := &meter{Conn: b}
-			go func() { _, _ = a.Write(append([]byte{4, 1, 0}, make([]byte, 525)...)) }()
+			go func() { _, _ = a.Write(hello) }()
 			_ = b.SetDeadline(time.Now().Add(2 * time.Second))
 			conn, err := link.AcceptWithConfig(m, p, link.AcceptConfig{Local: link.Local{StaticPriv: tc.priv, StaticPub: tc.pub, Identity: nil}, AllowAnonymous: true})
 			if !errors.Is(err, link.ErrHandshake) || conn != nil {
@@ -673,10 +704,34 @@ func TestAuthenticatedHelloNeedsALinkKey(t *testing.T) {
 			if _, written := m.totals(); written != 0 {
 				t.Fatalf("%s: the responder wrote %d bytes", tc.name, written)
 			}
+			if made, _ := p.counts(); made != 0 {
+				t.Fatalf("%s: the responder made %d secrets", tc.name, made)
+			}
 			_ = a.Close()
 			_ = b.Close()
 		}
 	})
+}
+
+// whether the responder read the whole hello and went on to the handshake
+// state: it then either answers or fails inside noise
+func reachesTheHandshake(t *testing.T, p jcrypto.CryptoProvider, hello []byte, priv *secmem.Buffer, pub []byte) bool {
+	t.Helper()
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	m := &meter{Conn: b}
+	go func() {
+		_, _ = a.Write(hello)
+		_, _ = io.Copy(io.Discard, a)
+	}()
+	_ = b.SetDeadline(time.Now().Add(2 * time.Second))
+	conn, err := link.AcceptWithConfig(m, p, link.AcceptConfig{Local: link.Local{StaticPriv: priv, StaticPub: pub}, AllowAnonymous: true})
+	if conn != nil {
+		_ = conn.Close()
+	}
+	read, _ := m.totals()
+	return read == len(hello) && (err == nil || errors.Is(err, noise.ErrMessage))
 }
 
 // a hello whose first byte names no mode is refused the same way, although the
@@ -685,11 +740,19 @@ func TestHelloOfAnUnknownModeIsRefused(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		priv, pub := keyPair(t, p)
 		_, eph := keyPair(t, p)
+		f := formatOn(p)
+		hello := func(mode byte) []byte {
+			return append([]byte{f.version, mode, 0}, append(bytes.Clone(eph), make([]byte, f.size-3-len(eph))...)...)
+		}
+		// the control: a known mode in the same bytes passes the header
+		if !reachesTheHandshake(t, p, hello(1), priv, pub) {
+			t.Fatal("the hello of this test is refused for another reason than its mode")
+		}
 		for _, mode := range []byte{0x03, 0x80, 0xff} {
 			a, b := net.Pipe()
 			m := &meter{Conn: b}
 			go func() {
-				_, _ = a.Write(append([]byte{4, mode, 0}, eph...))
+				_, _ = a.Write(hello(mode))
 				_, _ = io.Copy(io.Discard, a)
 			}()
 			_ = b.SetDeadline(time.Now().Add(2 * time.Second))
@@ -697,8 +760,8 @@ func TestHelloOfAnUnknownModeIsRefused(t *testing.T) {
 			if !errors.Is(err, link.ErrHandshake) || conn != nil {
 				t.Fatalf("mode %#02x: Accept = %v, want %v", mode, err, link.ErrHandshake)
 			}
-			if _, written := m.totals(); written != 0 {
-				t.Fatalf("mode %#02x: the responder wrote %d bytes", mode, written)
+			if read, written := m.totals(); read != 3 || written != 0 {
+				t.Fatalf("mode %#02x: the responder read %d and wrote %d bytes, want 3 and none", mode, read, written)
 			}
 			_ = a.Close()
 			_ = b.Close()
@@ -779,13 +842,14 @@ func (p *keyingProvider) NoiseKDF2(chain, secret *secmem.Buffer) (*secmem.Buffer
 // independent production vectors in noise pin its cryptographic operations
 func handResponder(t *testing.T, p jcrypto.CryptoProvider, conn net.Conn, staticPriv *secmem.Buffer, staticPub, identity []byte, how keying, prefix []byte) (answer []byte, send, recv jcrypto.AEAD, ok bool) {
 	t.Helper()
-	flight := make([]byte, 528)
+	f := formatOn(p)
+	flight := make([]byte, f.size)
 	if _, err := io.ReadFull(conn, flight); err != nil {
 		t.Errorf("hello: %v", err)
 		return
 	}
 	mode := flight[1]
-	if flight[0] != 4 || flight[2] != 0 || mode > 1 {
+	if flight[0] != f.version || flight[2] != 0 || mode > 1 {
 		t.Error("unexpected handshake header")
 		return
 	}
@@ -798,7 +862,10 @@ func handResponder(t *testing.T, p jcrypto.CryptoProvider, conn net.Conn, static
 	} else {
 		identity = nil
 	}
-	prologue := append([]byte("jimichi/link/v1/"+p.Suite().String()+"/"+name), 0, wire.Version, 0, 3, 4, mode, 0, 1, 0, 0, 2)
+	if f.ek > 0 {
+		pattern = map[byte]noise.Pattern{0: noise.NNhfs, 1: noise.NKhfs}[mode]
+	}
+	prologue := append([]byte("jimichi/link/v1/"+p.Suite().String()+"/"+name), 0, wire.Version, 0, 3, f.version, mode, 0, 1, 0, 0, 2)
 	prologue = binary.BigEndian.AppendUint16(prologue, uint16(len(identity)))
 	prologue = append(prologue, identity...)
 	hs, err := noise.NewNoise(noise.NoiseConfig{Provider: profile, Pattern: pattern, Prologue: prologue, Local: local})
@@ -811,7 +878,11 @@ func handResponder(t *testing.T, p jcrypto.CryptoProvider, conn net.Conn, static
 		t.Error(err)
 		return
 	}
-	payload := make([]byte, 528-len(staticPub)-16)
+	size := f.size - len(staticPub) - 16
+	if f.ct > 0 {
+		size -= f.ct + 16
+	}
+	payload := make([]byte, size)
 	copy(payload, prefix)
 	answer, err = hs.WriteMessage(payload)
 	if err != nil {
@@ -931,8 +1002,7 @@ func directionsHaveSeparateKeys(t *testing.T, p jcrypto.CryptoProvider, auth boo
 
 func TestHandshakeNeedsTheConfirmation(t *testing.T) {
 	eachMode(t, func(t *testing.T, p jcrypto.CryptoProvider, auth bool) {
-		hello, _ := link.InitiatorHandshakeSize(p)
-		frame, _ := link.FrameSize(p)
+		hello := formatOn(p).size
 		priv, pub := keyPair(t, p)
 		_, eph := keyPair(t, p)
 		var static []byte
@@ -954,7 +1024,7 @@ func TestHandshakeNeedsTheConfirmation(t *testing.T) {
 			{"a nonzero payload under the right keys", answer(keyedInFull, sample(0)), false, false},
 			{"a frame of noise", func(conn net.Conn) {
 				_, _ = io.ReadFull(conn, make([]byte, hello))
-				_, _ = conn.Write(append(bytes.Clone(eph), bytes.Repeat([]byte{0xA5}, frame-len(eph))...))
+				_, _ = conn.Write(append(bytes.Clone(eph), bytes.Repeat([]byte{0xA5}, hello-len(eph))...))
 			}, false, false},
 			{"the key and then silence", func(conn net.Conn) {
 				_, _ = io.ReadFull(conn, make([]byte, hello))

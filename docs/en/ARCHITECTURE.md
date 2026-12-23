@@ -224,15 +224,18 @@ with two explicitly selected profiles: NewNoise for links and the legacy New for
 The link profile runs Noise transitions: initialise h and ck from the protocol name, MixHash
 with H(h || d), MixKey with NoiseDH and NoiseKDF2, EncryptAndHash, and Split with NoiseKDF2(ck, nil).
 
-CryptoProvider supplies HandshakeInfo, NoiseDH and NoiseKDF2; sizes and ownership rules are in
-[CRYPTO](CRYPTO.md). The primitive combination names are:
+CryptoProvider supplies HandshakeInfo, NoiseDH, NoiseKDF2 and the KEM operations; sizes and
+ownership rules are in [CRYPTO](CRYPTO.md). The primitive combination names are:
 
 ```text
+Noise_<NN|NK|KK>hfs_25519+MLKEM1024_JimichiXChaChaPoly_SHA256
 Noise_<NN|NK|KK>_25519_JimichiXChaChaPoly_SHA256
 Noise_<NN|NK|KK>_JimichiVKO1_JimichiKuznyechikMGM_Streebog256
 ```
 
-Both combinations are custom; no stock Noise wire interoperability is claimed. GOST additionally
+The first name is the hybrid link, the default on c25519; the second is the same suite with the KEM
+of the link off; the third is GOST, which has no KEM. The combinations are custom; no stock Noise wire
+interoperability is claimed. GOST additionally
 uses VKO with UKM=1 and separate public-key and agreement-output sizes. End-to-end KK retains its
 legacy contextual formulas and exact card, record, SID, Split and ratchet bytes; the link profile
 does not fall back to those formulas.
@@ -243,6 +246,27 @@ does not fall back to those formulas.
 | 2, KK | between authenticated nodes | both static keys | e, es, ss | e, ee, se |
 | 0, NN | explicit unauthenticated baseline | none | e | e, ee |
 
+The hybrid link puts KEM tokens into the same patterns: the ek of the initiator (e1) goes in the first
+message right after the first key, the ciphertext of the responder (ekem1) in the second after ee. The
+order, h and ck, the security argument and the assumptions are in [CRYPTO](CRYPTO.md), "Hybrid link
+handshake".
+
+| Link | First byte | Handshake message | When |
+|---|---|---|---|
+| hybrid, hfs with ML-KEM-1024 | 0x05 | 2112 bytes, 4 x 528 | c25519, -link-kem suite (the default) or mlkem1024 |
+| classical | 0x04 | 528 bytes | GOST; c25519 with -link-kem none |
+
+- The byte 0x05 means exactly hfs with ML-KEM-1024. Another KEM or another size takes a new byte.
+- The format is set by the configuration of a side. There is no negotiation and no retry without the
+  KEM: a side reads three bytes and closes a connection of a foreign version without an answer. A
+  version byte changed on the way does not help: it is part of the prologue.
+- The default follows from the suite: c25519 takes its KEM, GOST the classical link. A c25519 whose
+  provider has no KEM or another one is an error before the first byte on the socket, not a classical
+  link. GOST with -link-kem mlkem1024 does not start.
+- The flag -link-kem of a node and a client: suite, mlkem1024 or none. Both check the KEM with one
+  round at start, before the first key. The start line of a node and the circuit line of a client carry
+  `link_kem=<mlkem1024|none>`; c25519 with none prints a WARNING.
+
 - NK authenticates the pinned responder to the initiator; the entry does not authenticate the
   client or establish its roster membership. Protected commands take keys and identities from
   verified descriptors. For KK the initiator sends its roster address; the responder checks the
@@ -251,17 +275,31 @@ does not fall back to those formulas.
   Public slices are cloned under the cache lock and again by the link constructor. Later cache
   replacement, expiry or refusal does not change the handshake or revoke a live link; existing
   deadlines and connection lifetimes bound its continued use.
-- Both handshake messages are 528 bytes. The first starts with the header
-  `0x04 | mode u8 | address length u8 | address`, followed by an ephemeral public key and payload.
+- There is one handshake message each way, of the size S of its link: 2112 or 528 bytes. The first
+  starts with the header `version u8 | mode u8 | address length u8 | address`, followed by an
+  ephemeral public key, ek in a hybrid link (with a tag in NK and KK) and the payload.
   The address is a canonical host:port of at most 64 bytes, nonempty only for KK; NK and NN omit
-  it. The answer contains an ephemeral public key and payload, without that header.
+  it. The answer contains an ephemeral public key, ct with a tag in a hybrid link, and the payload,
+  without that header. A hybrid message is one write to the socket and its four blocks carry no
+  numbers: TCP keeps the order.
 - The payload is zero padding filling the remaining space. A 16-byte AEAD tag protects it in
   every NK/KK message and in the NN answer. The first NN payload is clear and unauthenticated.
   The receiver checks its exact length and zero bytes. The ephemeral key is 32 bytes on c25519
-  and 64 on GOST; the message length does not depend on the suite or mode. The clear mode, KK
-  address and key encoding remain visible.
-- For public-key size D and header size H = 3 + address length, the first NN payload is 528-H-D
-  bytes, the first NK/KK payload 528-H-D-16 bytes, and every answer payload 528-D-16 bytes.
+  and 64 on GOST. The message length does not depend on the mode or the role, but tells whether the
+  link is hybrid. The clear version, mode, KK address and key encoding remain visible; ek is clear in
+  NN and encrypted under the key from es in NK and KK.
+- For public-key size D and header size H = 3 + address length, the first NN payload is S-H-D
+  bytes, the first NK/KK payload S-H-D-16 bytes, and every answer payload S-D-16 bytes. A hybrid link
+  also subtracts ek, 1568 bytes (1584 with the tag in NK and KK), from the first and ct, 1584 bytes,
+  from the answer:
+
+  | Mode | First without payload | Payload | Answer without payload | Payload |
+  |---|---|---|---|---|
+  | NN | 3 + 32 + 1568 = 1603 | 509 | 32 + 1584 + 16 = 1632 | 480 |
+  | NK | 3 + 32 + 1584 + 16 = 1635 | 477 | 1632 | 480 |
+  | KK, address 64 | 67 + 32 + 1584 + 16 = 1699 | 413 | 1632 | 480 |
+
+  Three blocks (1584 bytes) are too few for any mode.
 - The prologue has the exact encoding below. Every length is u16be, the cell version is u8,
   and the suite is c25519 or gost. Static keys enter as pre-messages; the machine mixes in
   ephemeral keys and ciphertexts.
@@ -290,18 +328,18 @@ does not fall back to those formulas.
   only with the first initiator frame. Under the Noise payload-property model, the responder's
   outbound direction has weak forward secrecy before that frame and a stronger boundary after
   it, assuming the required secrets remain safe and ephemerals are handled correctly. Applying
-  those properties to both custom combinations is an explicit composition assumption. The
+  those properties to the custom combinations is an explicit composition assumption. The
   responder sends nothing before confirmation.
 - SplitTransport transfers two CipherState instances to transport. The same CipherState
   operations encrypt protected handshake payloads. Each direction starts its nonce at zero: a zero prefix followed
   by LE64(n). MaxUint64 is rejected before AEAD; the counter advances only on success. A frame
   is a 512-byte cell and a 16-byte tag, 528 bytes, with empty associated data and no clear
-  identifiers or counters. The lab harness skips the first 528 bytes of each direction as the
-  handshake.
+  identifiers or counters. The frame is the same on both links. The lab harness runs the classical
+  link and skips the first 528 bytes of each direction as the handshake.
 - The generic production noise API limits a complete handshake message and transport ciphertext
   to 65535 bytes, including keys and tags; a 16-byte tag permits at most 65519 transport plaintext
   bytes. Oversize input returns ErrMessageTooLarge without changing state or nonce. The link
-  format is always smaller: exactly 528 bytes per handshake message or frame.
+  format is always smaller: 2112 or 528 bytes per handshake message, 528 per frame.
 - With -auth a node extends only to a roster node with a live descriptor and uses KK. Missing
   its own address or a verified peer key never falls back to NK/NN. It refuses inbound NN and
   accepts NK as a client link. A setup naming an address outside the roster is refused without
@@ -314,12 +352,16 @@ does not fall back to those formulas.
 - Defaults are c25519, -auth=true and NN disabled. Accept refuses NN; AcceptWithConfig and relay
   allow it only with explicit AllowAnonymous. Without a roster, outbound NN also needs that
   permission. A missing protected-client key or an NK/KK failure never selects NN.
-- Versions are not negotiated. Former hellos starting with 0 or 1 and draft version 3 are
-  refused, with no automatic fallback. Nodes, clients and observers are updated together;
+- Versions are not negotiated. Hellos with the first byte of the other link, former ones starting
+  with 0 or 1 and draft version 3 are refused, with no automatic fallback. Nodes, clients and
+  observers are updated together, and a change of -link-kem on c25519 concerns the whole network at
+  once;
   the cell version and end-to-end record format do not change.
 - The machine borrows the node static key until the handshake ends and does not release it.
-  Ephemeral keys and intermediate secrets in secmem are released after successful Split or
-  Close. Messages and Split are transactional: errors preserve prior state bytes and ownership.
+  Ephemeral keys, the KEM seed and intermediate secrets in secmem are released after successful
+  Split or Close. Messages and Split are transactional: errors preserve prior state bytes and
+  ownership. The exception: a refusal of the second message of a hybrid handshake releases the
+  secrets of the initiator and closes the state, so the read cannot be repeated (CRYPTO).
   Refused or discarded plaintext is wiped. Borrowed keys must stay live until the handshake
   ends; HandshakeState does not support concurrent operations. Copies inside AEAD, HMAC and
   big-integer libraries remain an implementation limitation (CRYPTO, "Known gaps").
@@ -329,7 +371,9 @@ does not fall back to those formulas.
   partially written message is not resumed. Truncation, write or authentication failure, required
   I/O deadline failure and nonce exhaustion close the entire link. It retains the first terminal
   error, closes the socket immediately and destroys both CipherState instances; later operations
-  perform no I/O. Close and cipher destruction are idempotent and unblock waiting I/O.
+  perform no I/O. Close and cipher destruction are idempotent and unblock waiting I/O. The buffer of
+  the first message is made after the three header bytes: a silent connection does not take 2112
+  bytes.
 - A link padding cell lives on one link only: the receiver drops it before it reaches a circuit.
   From outside it looks like any other transport frame.
 
@@ -337,7 +381,7 @@ Cacophony vectors in a noisevectors build use public NewNoise and SplitTransport
 changes only deterministic ephemeral generation, ChaChaPoly and cipher metadata. Initialisation,
 hashing, KDF and CipherState are production operations. This checks Noise transitions rather than
 stock Noise interoperability of the custom combinations. Separate frozen fixtures cover both
-production suites; all previous expected end-to-end KK bytes are preserved.
+production suites and the three hybrid patterns; all previous expected end-to-end KK bytes are preserved.
 
 ## Sending modes
 
@@ -844,10 +888,12 @@ list and the anchor.
 Start order:
 
 1. The key memory policy and the dump prevention. With locked memory (-keymem all, the default)
-   RLIMIT_MEMLOCK must be at least 96 KiB, or the client refuses with code 1 before any key: at its
-   peak it holds about 19 locked pages (the circuit and its link about 9, the identity and F 2, a
-   handshake up to 5, the ratchet up to 3). The client pods get IPC_LOCK.
-2. The suite, the check of the flags, the anchor.
+   RLIMIT_MEMLOCK must be at least 104 KiB, or the client refuses with code 1 before any key: at its
+   peak a client without a container holds about 19 locked pages (the circuit and its link about 9, the
+   identity and F 2, a handshake up to 5, the ratchet up to 3), about 22 on c25519 while a hybrid entry
+   link is rebuilt, and the bound is set by the client with
+   a container. The client pods get IPC_LOCK.
+2. The suite, the KEM of the link with a trial round, the check of the flags, the anchor.
 3. The fetch capability F, 16 random bytes drawn straight into secmem, not all zero, and the
    identity: a static agreement key from GenerateEphemeral in secmem and a card with the mailbox
    address and the queue QueueID(F).
@@ -856,7 +902,7 @@ Start order:
    can put into the owner's queue and push out the contact's puts.
 5. The first circuit to the mailbox. A refusal: the line `refusing to build the circuit: <class>`
    and code 1. Success: the line `circuit of N hops among M listed nodes to the mailbox, request
-   period R`.
+   period R, link_kem=K`.
 6. The conversation, then the admin listener and the line `admin listening on <address>`.
 
 The contact card, binary form version 1:
@@ -917,7 +963,7 @@ The log:
 | Line | When |
 |---|---|
 | `card_hash=<hash>` | once at start |
-| `circuit of N hops among M listed nodes to the mailbox, request period R` | the first circuit |
+| `circuit of N hops among M listed nodes to the mailbox, request period R, link_kem=K` | the first circuit |
 | `admin listening on <address>` | the admin port is open |
 | `contact pinned card_hash=<hash> role=<role>` | the contact is pinned |
 | `e2e round trip in <time>` | the reply to an own message |
@@ -954,8 +1000,8 @@ cannot be removed (`the leftover of a vault creation could not be removed`).
 
 Start order with -vault:
 
-1. The key memory policy, the dump prevention, RLIMIT_MEMLOCK of at least 96 KiB; the suite, the
-   flags, the anchor, as above.
+1. The key memory policy, the dump prevention, RLIMIT_MEMLOCK of at least 104 KiB; the suite, the KEM
+   of the link, the flags, the anchor, as above.
 2. vault.Clean removes a `<path>.tmp` that a creation killed before its link left behind, or a
    write that did not end after its link.
 3. The admin listener: `admin listening on <address>`, then `vault locked`. No card_hash line and
@@ -1186,9 +1232,12 @@ under a real RLIMIT_MEMLOCK on both suites):
 | running, written | 19 | 20 |
 | running, draft, the first PUT /contact | 19 | 20 |
 | running, draft, a repeated write during the handshake | 23 | 24 |
+| the same, with the circuit being rebuilt | 26 | 24 |
 
-GOST is one page higher at each point of a handshake: its MixKey holds its input and its output at
-once. The 96 KiB bound (24 pages) stays, and the GOST peak meets it with no room to spare.
+GOST is one page higher at each point of a KK handshake: its MixKey holds its input and its output at
+once. The last row is a sum of peaks: the hybrid NK handshake of the entry link holds three pages more
+at the initiator than the classical one (the seed, K and its chaining), and GOST has no KEM. The bound
+of 104 KiB (26 pages) is one for both suites.
 
 ## Circuit setup
 
@@ -2118,13 +2167,13 @@ statistical conditions and model-release limits.
 | crypto/secmem | key memory | x/sys/unix |
 | crypto/providertest | contract conformance tests | crypto |
 | wire | cell format, layers, counter order | crypto, crypto/secmem |
-| link | link encryption between neighbours, frames of one size | crypto, crypto/secmem, noise, pki, wire |
+| link | link encryption between neighbours, the choice of the link KEM, frames of one size | crypto, crypto/secmem, noise, pki, wire |
 | pki | certificate, descriptor and request of a node, roster and mirror formats, issuing and checking, descriptor consistency rules and the proof of inconsistency | crypto, crypto/secmem, wire |
 | internal/fetch | reading bundles and the mirror from an info port | pki |
 | internal/verify | node bundle checks over pki: the client reads every bundle of its entry's mirror on its own (one that fails counts as not served), applies the mirror rule and draws the other hops among those that pass; a node takes a peer's link key and identity only from a verified bundle; the record of a node's statements, mirrors carrying proofs, refused nodes counted apart from -missing. One implementation for cmd/client and cmd/relay, against which a lab test checks the chain sampler | client, crypto, pki, relay |
 | relay | relay node, sending on its own clock | crypto, crypto/secmem, link, pki, wire |
 | client | choice of the chain, send, receive, cover traffic; the mirror rule with refused nodes (JudgeMirrorAmong) | crypto, crypto/secmem, link, wire |
-| noise | shared NN/NK/KK tokens and transactions over CryptoProvider, a Noise profile for links, a legacy profile for end-to-end KK, shared CipherState | crypto, crypto/secmem |
+| noise | shared tokens and transactions of NN/NK/KK and their hfs variants over CryptoProvider, a Noise profile for links, a legacy profile for end-to-end KK, shared CipherState | crypto, crypto/secmem |
 | e2e | the end-to-end layer: contact card, identity, KK session, hash ratchet, session recovery | crypto, crypto/secmem, noise, wire, pki |
 | mailbox | queue store at the exit, request and reply format | crypto |
 | conversation | a client's conversation with its contact: a request per tick, the window of puts, the sticky record, matching replies, epochs, rebuilding the circuit | crypto, crypto/secmem, e2e, mailbox |
@@ -2383,7 +2432,8 @@ is indistinguishable from it.
   enrollment and helpers; a missing ConfigMap prevents pods from silently starting with a
   default. Relay suite selection is checked before enrollment. Deployment evidence ties the
   ConfigMap value, arguments and environment of all seven current pods, relay suite startup
-  lines, fresh anchor and verified descriptors to a successful three-hop conversation.
+  lines with the link KEM of the suite (link_kem=mlkem1024 on c25519, none on GOST; the manifests do
+  not set the flag), fresh anchor and verified descriptors to a successful three-hop conversation.
 - Network profiles (EXPERIMENT, "Network profiles") in kind: `NET_PROFILE=wan30 make netem` or
   `NET_PROFILE=wan100 bash scripts/e2e.sh`. scripts/netem.sh kind finds the host side veth of every
   running relay and client pod (the route to the pod's address in the node's netns, the address

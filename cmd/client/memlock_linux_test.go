@@ -148,7 +148,8 @@ func TestPeerUnderTheMemlockMinimumNamesTheLimit(t *testing.T) {
 // of two volumes whose second checks its contact as the initiator, a first
 // write that fails before the link so that its repeat runs while the
 // handshake does, talk, a restart, the unlock and talk again, without a page
-// it could not lock
+// it could not lock. In the second case the circuit is gone by then as well,
+// and the repeat runs while the client waits for the answer of a new link
 func TestVaultPeerTalksAtTheMemlockMinimum(t *testing.T) {
 	if !lockingIsBounded(t) {
 		t.Skip("locked memory is not bounded by RLIMIT_MEMLOCK here")
@@ -158,13 +159,15 @@ func TestVaultPeerTalksAtTheMemlockMinimum(t *testing.T) {
 		suites = suites[:1]
 	}
 	for _, s := range suites {
-		t.Run(s.String(), func(t *testing.T) {
-			for attempt := 1; !vaultAtTheMinimum(t, s); attempt++ {
-				if attempt == 3 {
-					t.Fatal("three vaults in a row drew no initiator's side")
+		for _, rebuilding := range []bool{false, true} {
+			t.Run(s.String()+map[bool]string{false: "/a standing circuit", true: "/a circuit being rebuilt"}[rebuilding], func(t *testing.T) {
+				for attempt := 1; !vaultAtTheMinimum(t, s, rebuilding); attempt++ {
+					if attempt == 3 {
+						t.Fatal("three vaults in a row drew no initiator's side")
+					}
 				}
-			}
-		})
+			})
+		}
 	}
 }
 
@@ -172,7 +175,7 @@ func TestVaultPeerTalksAtTheMemlockMinimum(t *testing.T) {
 // its key (u^24 at key position u, 1/25 over u), or the second volume took the
 // responder's side of its check (about 2^-9 with a decoy key starting 0xff);
 // three fresh vaults all miss with about 0.042^3 = 7e-5
-func vaultAtTheMinimum(t *testing.T, s jcrypto.Suite) bool {
+func vaultAtTheMinimum(t *testing.T, s jcrypto.Suite, rebuilding bool) bool {
 	bed := newPeerBed(t, s)
 	// a restart recovers in about 4 min at the default stale bound
 	stale := max(3*time.Second, 40*bed.rate)
@@ -202,7 +205,30 @@ func vaultAtTheMinimum(t *testing.T, s jcrypto.Suite) bool {
 	if st := vaultStatus(t, adminA); st.State != "handshaking" {
 		t.Fatalf("the write repeats in the state %s", st.State)
 	}
+	if rebuilding {
+		for _, g := range bed.gates {
+			g.cut()
+		}
+		// both clients had a circuit and dial a new entry link each
+		for limit := time.Now().Add(maxWait); ; time.Sleep(5 * time.Millisecond) {
+			waiting := 0
+			for _, g := range bed.gates {
+				waiting += g.waiting()
+			}
+			if waiting >= 2 {
+				break
+			}
+			if time.Now().After(limit) {
+				t.Fatalf("%d links wait for an answer, want one of each client:\n%s", waiting, a.out.String())
+			}
+		}
+	}
 	mustCall(t, http.MethodPut, adminA+"/contact", textB, http.StatusNoContent)
+	if rebuilding {
+		for _, g := range bed.gates {
+			g.open()
+		}
+	}
 	if st := vaultStatus(t, adminA); st.State != "handshaking" || st.Container != containerWritten {
 		t.Fatalf("after the repeat: %+v", st)
 	}

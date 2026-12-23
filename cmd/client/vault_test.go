@@ -1299,6 +1299,7 @@ type tracking struct {
 	mu      sync.Mutex
 	secrets [][]byte
 	noise   int
+	kems    int
 }
 
 func (tr *tracking) keep(bufs ...*secmem.Buffer) {
@@ -1353,6 +1354,9 @@ func (tr *tracking) Encapsulate(peerPub []byte) (*secmem.Buffer, []byte, error) 
 func (tr *tracking) Decapsulate(priv *secmem.Buffer, ciphertext []byte) (*secmem.Buffer, error) {
 	out, err := tr.CryptoProvider.Decapsulate(priv, ciphertext)
 	tr.keep(out)
+	tr.mu.Lock()
+	tr.kems++
+	tr.mu.Unlock()
 	return out, err
 }
 
@@ -1470,6 +1474,14 @@ func TestVaultSessionKeysNeverReachTheVolume(t *testing.T) {
 	secrets, dh := tr.recorded()
 	if dh == 0 || len(secrets) < 10 {
 		t.Fatalf("%d secrets and %d noise agreements recorded", len(secrets), dh)
+	}
+	// the link of the circuit is hybrid: its KEM seed, of a size of its own, and
+	// the decapsulated secret are among them
+	tr.mu.Lock()
+	kems := tr.kems
+	tr.mu.Unlock()
+	if seed := slices.IndexFunc(secrets, func(s []byte) bool { return len(s) == 64 }); seed < 0 || kems == 0 {
+		t.Fatalf("no KEM seed among the secrets, %d decapsulations", kems)
 	}
 
 	file := fileBytes(t, path)

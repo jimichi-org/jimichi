@@ -30,6 +30,7 @@ type perfRow struct {
 	BaseSeed      int64    `json:"base_seed"`
 	Seed          int64    `json:"seed"`
 	Suite         string   `json:"suite"`
+	LinkKEM       string   `json:"link_kem"`
 	KeyMemLevel   string   `json:"keymem_level"`
 	KeyMemPolicy  string   `json:"keymem_policy"`
 	LocalRelays   int      `json:"local_relays"`
@@ -526,7 +527,7 @@ func seconds(d time.Duration) *float64 { return opt(d.Seconds()) }
 
 func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat) (perfRow, error) {
 	seed := lab.Derive(p.seed, uint64(r))
-	row := perfRow{Part: c.part, Repeat: r, BaseSeed: p.seed, Seed: seed, Suite: c.suite.String(), KeyMemLevel: c.keymem,
+	row := perfRow{Part: c.part, Repeat: r, BaseSeed: p.seed, Seed: seed, Suite: c.suite.String(), LinkKEM: lab.LinkKEM.String(), KeyMemLevel: c.keymem,
 		Rev: p.rev, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(), NumCPU: runtime.NumCPU(),
 		GOMAXPROCS: runtime.GOMAXPROCS(0), CPUModel: env.CPUModel, Kernel: env.Kernel, Governors: env.Governors,
 		Virtualized: env.Virtualized, NoiseScope: env.NoiseScope, MemlockBudget: env.MemlockBudget, SeriesEligible: env.SeriesEligible}

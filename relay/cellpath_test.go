@@ -131,6 +131,14 @@ func TestEchoPathCreatesNoKey(t *testing.T) {
 		}
 		echo()
 		before := w.snapshot()
+		// the one link of the circuit ran the KEM once where the suite has it, so
+		// the counter would see it on the echo path as well
+		links := map[bool]int{true: 1, false: 0}[p.KEMInfo().Valid()]
+		for _, name := range []string{"GenerateKEM", "Encapsulate", "Decapsulate"} {
+			if n := int(before[name]); n != links {
+				t.Fatalf("%d calls of %s while the circuit was built, want %d", n, name, links)
+			}
+		}
 		for range 100 {
 			echo()
 		}

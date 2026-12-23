@@ -131,6 +131,7 @@ type coverRow struct {
 	BaseSeed    int64  `json:"base_seed"`
 	Seed        int64  `json:"seed"`
 	Suite       string `json:"suite"`
+	LinkKEM     string `json:"link_kem"`
 	Mode        string `json:"mode"`
 	Rate        string `json:"rate"`
 	CoverEvery  string `json:"cover_every"`
@@ -422,7 +423,7 @@ func coverRun(cfg coverFlags, v variant, role string, repeat int, seed int64, st
 	cfg.load.after(lr)
 	if nr.NetSetupFailed {
 		fmt.Fprintf(stderr, "%s %s %d: a flow could not be set up under %s, the run is counted as broken\n", v.label, role, repeat, cfg.net.profile.Name)
-		row := coverRow{Traffic: v.label, Seed: c.Seed, Suite: c.Suite.String(), Mode: modeName(c.Mode), Rate: c.Rate.String(),
+		row := coverRow{Traffic: v.label, Seed: c.Seed, Suite: c.Suite.String(), LinkKEM: lab.LinkKEM.String(), Mode: modeName(c.Mode), Rate: c.Rate.String(),
 			CoverEvery: c.CoverEvery.String(), RelayPeriod: c.RelayPeriod.String(), Jitter: c.Jitter.String(), Send: c.SendEvery.String(),
 			Duration: c.Duration.String(), Flows: c.Flows, Hops: c.Hops, FlowClosed: []bool{}, FlowClosedAfter: []string{}}
 		coverStamp(&row, cfg, role, repeat, step, order, before, nr)
@@ -482,6 +483,7 @@ func coverBase(run *lab.Run, traffic string) coverRow {
 		Traffic:     traffic,
 		Seed:        cfg.Seed,
 		Suite:       cfg.Suite.String(),
+		LinkKEM:     lab.LinkKEM.String(),
 		Mode:        modeName(cfg.Mode),
 		Rate:        cfg.Rate.String(),
 		CoverEvery:  cfg.CoverEvery.String(),
@@ -750,6 +752,7 @@ func optTest(t metrics.Test, holm float64) coverTest {
 // value
 type coverLevel struct {
 	Traffic          string   `json:"traffic"`
+	LinkKEM          string   `json:"link_kem"`
 	Mode             string   `json:"mode"`
 	Rate             string   `json:"rate"`
 	CoverEvery       string   `json:"cover_every"`
@@ -809,6 +812,7 @@ type coverSummary struct {
 	Set       string       `json:"set"`
 	Plan      string       `json:"plan,omitempty"`
 	Suite     string       `json:"suite"`
+	LinkKEM   string       `json:"link_kem"`
 	Hops      int          `json:"hops"`
 	Flows     int          `json:"flows"`
 	ClockStep string       `json:"clock_step"`
@@ -835,6 +839,12 @@ func summariseCover(rows []coverRow, s float64, claims int) coverSummary {
 	return summarisePlan(rows, coverPlans()[0], s, claims)
 }
 
+// what shares a median: levels over links with another KEM do not
+type coverKey struct{ traffic, kem string }
+
+func (r coverRow) level() coverKey   { return coverKey{r.Traffic, kemOf(r.LinkKEM)} }
+func (l coverLevel) level() coverKey { return coverKey{l.Traffic, l.LinkKEM} }
+
 // every level twice: over all rows, and with the flagged claim runs left out;
 // the tests and Holm stay those of all rows
 func summarisePlan(rows []coverRow, plan coverPlan, s float64, claims int) coverSummary {
@@ -850,7 +860,7 @@ func summarisePlan(rows []coverRow, plan coverPlan, s float64, claims int) cover
 		l := &sum.Levels[i]
 		for _, r := range rows {
 			switch {
-			case r.Traffic != l.Traffic:
+			case r.level() != l.level():
 			case r.Role == "training":
 				if r.LoadFlagged {
 					l.TrainingRunsFlagged++
@@ -868,7 +878,7 @@ func summarisePlan(rows []coverRow, plan coverPlan, s float64, claims int) cover
 			}
 		}
 		for _, u := range unflagged.Levels {
-			if u.Traffic == l.Traffic {
+			if u.level() == l.level() {
 				l.Unflagged = &u
 			}
 		}
@@ -890,17 +900,17 @@ func deref(p *string) string {
 
 // G and H_peak against the AUC of the clean claim runs, pooled over levels
 func coverOutcome(rows []coverRow) []loadOutcome {
-	var order []string
-	byLevel := map[string]*loadPairs{}
+	var order []coverKey
+	byLevel := map[coverKey]*loadPairs{}
 	for _, r := range rows {
 		if r.Role != "claim" || !r.clean() || r.AUC == nil {
 			continue
 		}
-		p, ok := byLevel[r.Traffic]
+		p, ok := byLevel[r.level()]
 		if !ok {
 			p = &loadPairs{}
-			byLevel[r.Traffic] = p
-			order = append(order, r.Traffic)
+			byLevel[r.level()] = p
+			order = append(order, r.level())
 		}
 		p.add(r.loadMark, *r.AUC)
 	}
@@ -919,23 +929,24 @@ func summariseCoverRows(rows []coverRow, plan coverPlan, s float64, claims int) 
 		sum.Plan = plan.name
 	}
 	if len(rows) > 0 {
-		sum.Suite, sum.Hops, sum.Flows, sum.ClockStep = rows[0].Suite, rows[0].Hops, rows[0].Flows, rows[0].ClockStep
+		sum.Suite, sum.LinkKEM, sum.Hops, sum.Flows, sum.ClockStep = rows[0].Suite, kemOf(rows[0].LinkKEM), rows[0].Hops, rows[0].Flows, rows[0].ClockStep
 	}
-	var order []string
-	groups := map[string][]coverRow{}
+	var order []coverKey
+	groups := map[coverKey][]coverRow{}
 	for _, r := range rows {
-		if _, seen := groups[r.Traffic]; !seen {
-			order = append(order, r.Traffic)
+		k := r.level()
+		if _, seen := groups[k]; !seen {
+			order = append(order, k)
 		}
-		groups[r.Traffic] = append(groups[r.Traffic], r)
+		groups[k] = append(groups[k], r)
 	}
 	claimRows := make([][]coverRow, len(order))
 	var nullFamily []coverTest
 	var nullTests []metrics.Test
-	for i, traffic := range order {
-		g := groups[traffic]
+	for i, k := range order {
+		g, traffic := groups[k], k.traffic
 		l := coverLevel{
-			Traffic: traffic, Mode: g[0].Mode, Rate: g[0].Rate, CoverEvery: g[0].CoverEvery,
+			Traffic: traffic, LinkKEM: k.kem, Mode: g[0].Mode, Rate: g[0].Rate, CoverEvery: g[0].CoverEvery,
 			EquivalenceClaim: traffic == plan.claim,
 			NoDirection:      g[0].noDirection, Unused: g[0].levelUnused,
 		}
@@ -1056,7 +1067,9 @@ func summariseCoverRows(rows []coverRow, plan coverPlan, s float64, claims int) 
 		}
 	}
 	sum.Tests = append(sum.Tests, family(nullFamily, nullTests)...)
-	a, b := slices.Index(order, plan.levels[0].label), slices.Index(order, plan.levels[1].label)
+	// both levels over the link of the summary: a pair across two KEMs would
+	// compare the links and not the levels
+	a, b := slices.Index(order, coverKey{plan.levels[0].label, sum.LinkKEM}), slices.Index(order, coverKey{plan.levels[1].label, sum.LinkKEM})
 	if a >= 0 && b >= 0 {
 		sum.Tests = append(sum.Tests, pairFamily(plan.family, plan.pairs, claimRows[a], claimRows[b])...)
 	}

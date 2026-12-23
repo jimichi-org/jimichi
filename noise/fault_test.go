@@ -183,15 +183,15 @@ func secretBytes(b *secmem.Buffer) []byte {
 }
 
 type stateImage struct {
-	h, ck, key, e, re, rs []byte
-	ckp, kp, ep           *secmem.Buffer
-	nonce                 uint64
-	msg                   int
-	split, closed         bool
+	h, ck, key, e, re, rs, e1, re1 []byte
+	ckp, kp, ep, e1p               *secmem.Buffer
+	nonce                          uint64
+	msg                            int
+	split, closed                  bool
 }
 
 func image(h *HandshakeState) stateImage {
-	return stateImage{bytes.Clone(h.h), secretBytes(h.ck), secretBytes(h.key), secretBytes(h.e), bytes.Clone(h.re), bytes.Clone(h.rs), h.ck, h.key, h.e, h.nonce, h.msg, h.split, h.closed}
+	return stateImage{bytes.Clone(h.h), secretBytes(h.ck), secretBytes(h.key), secretBytes(h.e), bytes.Clone(h.re), bytes.Clone(h.rs), secretBytes(h.e1), bytes.Clone(h.re1), h.ck, h.key, h.e, h.e1, h.nonce, h.msg, h.split, h.closed}
 }
 func assertImage(t *testing.T, h *HandshakeState, want stateImage) {
 	t.Helper()
@@ -479,8 +479,11 @@ func TestConstructorAllocationRollback(t *testing.T) {
 }
 
 func TestProductionOwnedBufferPeak(t *testing.T) {
+	// pages of the initiator and of the responder, which the memlock bounds of a
+	// node and a client are counted from
+	peaks := map[string][2]int{"NN": {5, 5}, "NK": {6, 6}, "KK": {8, 8}, "NNhfs": {8, 7}, "NKhfs": {9, 8}, "KKhfs": {9, 8}}
 	for _, kind := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
-		for _, pattern := range []Pattern{canonicalNN, canonicalNK, canonicalKK} {
+		for _, pattern := range patternsOf(kind) {
 			_, name, _ := canonicalPattern(pattern)
 			t.Run(kind.String()+"/"+name, func(t *testing.T) {
 				i, r, pi, pr, _, _ := faultPair(t, kind, true, pattern)
@@ -510,6 +513,9 @@ func TestProductionOwnedBufferPeak(t *testing.T) {
 						t.Fatal("transport split retained handshake secret")
 					}
 					t.Logf("role %d: peak owned secmem buffers=%d, page-rounded owned buffers=%d (borrowed statics and library internals excluded)", role, p.peak, p.peakPages)
+					if want := peaks[name][role]; p.peakPages != want {
+						t.Errorf("role %d: peak of %d pages, want %d", role, p.peakPages, want)
+					}
 				}
 			})
 		}

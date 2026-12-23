@@ -254,7 +254,7 @@ func TestFailedSendLeavesNoMessageUnanswered(t *testing.T) {
 		t.Fatalf("startNode: %v", err)
 	}
 	defer n.priv.Release()
-	c, err := client.Dial(client.Config{Provider: provider, Chain: []client.Node{{Addr: n.addr, StaticPub: n.pub}}})
+	c, err := client.Dial(client.Config{Provider: provider, Chain: []client.Node{{Addr: n.addr, StaticPub: n.pub}}, LinkKEM: LinkKEM})
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/jimichi-org/jimichi/lab/metrics"
 	"github.com/jimichi-org/jimichi/lab/nodeview"
 	"github.com/jimichi-org/jimichi/lab/perf"
+	"github.com/jimichi-org/jimichi/link"
 )
 
 // one row per run and observation window; the configuration travels with the
@@ -36,6 +37,7 @@ type result struct {
 	BaseSeed    int64  `json:"base_seed"`
 	Seed        int64  `json:"seed"`
 	Suite       string `json:"suite"`
+	LinkKEM     string `json:"link_kem"`
 	Mode        string `json:"mode"`
 	Rate        string `json:"rate"`
 	CoverEvery  string `json:"cover_every"`
@@ -591,6 +593,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 type summary struct {
 	Topology string `json:"topology"`
 	Suite    string `json:"suite"`
+	LinkKEM  string `json:"link_kem"`
 	// lines of different profiles or of the bare loopback and the holder never
 	// share a median
 	NetNetns   string  `json:"net_netns"`
@@ -666,9 +669,23 @@ func limited(r result) bool {
 	return r.RelayTimedOut > 0 || r.RelayExpired > 0 || r.RelayRefused > 0
 }
 
-type summaryKey struct{ netns, profile, traffic, bin string }
+type summaryKey struct{ netns, profile, kem, traffic, bin string }
 
-func keyOf(r result) summaryKey { return summaryKey{r.NetNetns, r.NetProfile, r.Traffic, r.Bin} }
+func keyOf(r result) summaryKey {
+	return summaryKey{r.NetNetns, r.NetProfile, kemOf(r.LinkKEM), r.Traffic, r.Bin}
+}
+
+func (s summary) key() summaryKey {
+	return summaryKey{s.NetNetns, s.NetProfile, s.LinkKEM, s.Traffic, s.Bin}
+}
+
+// the link KEM of a row; reports from before the field ran the classical link
+func kemOf(s string) string {
+	if s == "" {
+		return link.KEMNone.String()
+	}
+	return s
+}
 
 func clean(r result) bool { return !broken(r) && !limited(r) && !r.NetMismatch }
 
@@ -683,11 +700,11 @@ func summarise(rows []result, base float64) []summary {
 	}
 	unflagged := map[summaryKey]summary{}
 	for _, s := range summariseLines(kept, base) {
-		unflagged[summaryKey{s.NetNetns, s.NetProfile, s.Traffic, s.Bin}] = s
+		unflagged[s.key()] = s
 	}
 	for i := range out {
 		s := &out[i]
-		k := summaryKey{s.NetNetns, s.NetProfile, s.Traffic, s.Bin}
+		k := s.key()
 		for _, r := range rows {
 			if keyOf(r) != k || !clean(r) {
 				continue
@@ -704,7 +721,7 @@ func summarise(rows []result, base float64) []summary {
 		}
 		u, ok := unflagged[k]
 		if !ok {
-			u = summary{Topology: s.Topology, Suite: s.Suite, NetNetns: s.NetNetns, NetProfile: s.NetProfile, NetDelay: s.NetDelay,
+			u = summary{Topology: s.Topology, Suite: s.Suite, LinkKEM: s.LinkKEM, NetNetns: s.NetNetns, NetProfile: s.NetProfile, NetDelay: s.NetDelay,
 				NetJitter: s.NetJitter, NetLoss: s.NetLoss, Traffic: s.Traffic, Bin: s.Bin, BaseRate: base}
 		}
 		s.Unflagged = &u
@@ -758,7 +775,7 @@ func summariseLines(rows []result, base float64) []summary {
 	out := make([]summary, 0, len(order))
 	for _, k := range order {
 		g := groups[k]
-		s := summary{Topology: g[0].Topology, Suite: g[0].Suite, NetNetns: k.netns, NetProfile: k.profile, NetDelay: g[0].NetDelay,
+		s := summary{Topology: g[0].Topology, Suite: g[0].Suite, LinkKEM: k.kem, NetNetns: k.netns, NetProfile: k.profile, NetDelay: g[0].NetDelay,
 			NetJitter: g[0].NetJitter, NetLoss: g[0].NetLoss, Traffic: k.traffic, Bin: k.bin, Runs: len(g)}
 		var auc, top, mult, relay, p50, ranks, retrans, zero, node []float64
 		var counts []float64
@@ -1000,6 +1017,7 @@ func analyse(run *lab.Run, traffic string, bin time.Duration) (result, detail) {
 		Bin:         bin.String(),
 		Seed:        cfg.Seed,
 		Suite:       cfg.Suite.String(),
+		LinkKEM:     lab.LinkKEM.String(),
 		Mode:        modeName(cfg.Mode),
 		Rate:        cfg.Rate.String(),
 		CoverEvery:  cfg.CoverEvery.String(),
@@ -1144,7 +1162,7 @@ func shiftedAUC(run *lab.Run, entry [][]float64, bin time.Duration, offset time.
 // configuration and nothing measured
 func setupFailedResult(cfg lab.Config, traffic string, bin time.Duration) result {
 	return result{
-		Topology: echoTopology, Traffic: traffic, Bin: bin.String(), Seed: cfg.Seed, Suite: cfg.Suite.String(),
+		Topology: echoTopology, Traffic: traffic, Bin: bin.String(), Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: lab.LinkKEM.String(),
 		Mode: modeName(cfg.Mode), Rate: cfg.Rate.String(), CoverEvery: cfg.CoverEvery.String(), RelayPeriod: cfg.RelayPeriod.String(),
 		RelayDelay: cfg.RelayDelay.String(), Jitter: cfg.Jitter.String(), Send: cfg.SendEvery.String(), Payload: cfg.Payload, Duration: cfg.Duration.String(),
 		Flows: cfg.Flows, Hops: cfg.Hops, FlowClosed: []bool{}, FlowClosedAfter: []string{},

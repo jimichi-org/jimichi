@@ -155,7 +155,7 @@ func TestSetupIsNotForwardedToANodeWithAnotherKey(t *testing.T) {
 	if n := dials.Load(); n != 1 {
 		t.Fatalf("the relay dialled %d times, want 1", n)
 	}
-	hello, _ := link.InitiatorHandshakeSize(p)
+	_, hello := relay.HelloFormat(p, link.KEMDefault)
 	if n := written.Load(); n != int64(hello) {
 		t.Fatalf("the relay wrote %d bytes to the node with another key, want its hello of %d and no setup", n, hello)
 	}
@@ -305,13 +305,14 @@ func TestChainWithPeersDeliversOnEverySuite(t *testing.T) {
 			}
 			exitPeers, middlePeers := &peerBook{}, &peerBook{}
 			var peerFlights atomic.Int32
+			version, size := relay.HelloFormat(p, link.KEMDefault)
 			observe := func(ctx context.Context, network, addr string) (net.Conn, error) {
 				var d net.Dialer
 				c, err := d.DialContext(ctx, network, addr)
 				if err != nil {
 					return nil, err
 				}
-				return &modeRecorder{Conn: c, t: t, want: 2, seen: &peerFlights}, nil
+				return &modeRecorder{Conn: c, t: t, want: 2, version: version, size: size, seen: &peerFlights}, nil
 			}
 			exit := startRelay(t, p, relay.Config{
 				Deliver: func(_ uint64, payload []byte) []byte { return append([]byte("echo:"), payload...) },
@@ -352,17 +353,20 @@ func TestChainWithPeersDeliversOnEverySuite(t *testing.T) {
 
 type modeRecorder struct {
 	net.Conn
-	t     *testing.T
-	want  byte
-	seen  *atomic.Int32
-	first bool
+	t    *testing.T
+	want byte
+	// of the suite's default format
+	version byte
+	size    int
+	seen    *atomic.Int32
+	first   bool
 }
 
 func (m *modeRecorder) Write(b []byte) (int, error) {
 	if !m.first {
 		m.first = true
-		if len(b) != 528 || b[0] != 4 || b[1] != m.want {
-			m.t.Errorf("first flight has %d bytes and mode %x, want 528 and mode %d", len(b), b[:min(3, len(b))], m.want)
+		if len(b) != m.size || b[0] != m.version || b[1] != m.want {
+			m.t.Errorf("first flight has %d bytes and header %x, want %d, version %d and mode %d", len(b), b[:min(3, len(b))], m.size, m.version, m.want)
 		}
 		m.seen.Add(1)
 	}

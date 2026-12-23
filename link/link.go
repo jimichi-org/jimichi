@@ -42,11 +42,6 @@ func handshakeInfo(p jcrypto.CryptoProvider) (jcrypto.HandshakeInfo, error) {
 	return info, nil
 }
 
-func InitiatorHandshakeSize(p jcrypto.CryptoProvider) (int, error) {
-	_, err := handshakeInfo(p)
-	return handshakeSize, err
-}
-func ResponderHandshakeSize(p jcrypto.CryptoProvider) (int, error) { return InitiatorHandshakeSize(p) }
 func FrameSize(p jcrypto.CryptoProvider) (int, error) {
 	info, err := handshakeInfo(p)
 	if err != nil {

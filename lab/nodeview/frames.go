@@ -5,7 +5,27 @@ import (
 	"net"
 	"strconv"
 	"sync"
+
+	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/link"
 )
+
+// the classical link of the registered series
+const linkKEM = link.KEMNone
+
+// the reassembler cuts a stream at 528 bytes from its first one and would take
+// a longer handshake for frames, so the size is checked before a run
+func checkFlightSize(s jcrypto.Suite) error {
+	p, e := suite.New(s)
+	if e != nil {
+		return ErrInvalid
+	}
+	if n, e := link.HandshakeSize(p, linkKEM); e != nil || n != 528 {
+		return ErrInvalid
+	}
+	return nil
+}
 
 func addressPort(b []byte) uint16 {
 	h, p, e := net.SplitHostPort(string(b))

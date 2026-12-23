@@ -131,11 +131,6 @@ func serveCounted(t *testing.T, cfg Config) (*served, *countingProvider) {
 		t.Fatal(err)
 	}
 	p := &countingProvider{CryptoProvider: c25519.New()}
-	// the hello size is learned once per suite; learning it here keeps that key
-	// pair out of the counts
-	if _, err := link.ResponderHandshakeSize(p); err != nil {
-		t.Fatal(err)
-	}
 	s := serveOn(t, p, cfg, ln)
 	p.keyPairs.Store(0)
 	p.agreements.Store(0)
@@ -516,10 +511,7 @@ func startSilentHop(t *testing.T, answersKey bool) (addr string, pub []byte) {
 		t.Fatal(err)
 	}
 	priv.Release()
-	hello, err := link.InitiatorHandshakeSize(p)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, hello := HelloFormat(p, link.KEMDefault)
 	held := make(chan net.Conn, 1)
 	go func() {
 		raw, err := ln.Accept()
@@ -635,10 +627,7 @@ func rawConn(t *testing.T, s *served) net.Conn {
 
 func TestAdmissionLimitsRefuseAndCount(t *testing.T) {
 	off := Config{HandshakeTimeout: -1, MaxHandshakes: -1, MaxHandshakesPerSource: -1, MaxLinks: -1, MaxLinksPerSource: -1, SourceLinkRate: -1, SourceSetupRate: -1}
-	hello, err := link.InitiatorHandshakeSize(c25519.New())
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, hello := HelloFormat(c25519.New(), link.KEMDefault)
 	for _, tc := range []struct {
 		name    string
 		cfg     func(Config) Config
@@ -677,6 +666,16 @@ func TestAdmissionLimitsRefuseAndCount(t *testing.T) {
 				t.Fatalf("after one link closed a new one was admitted: %v, want %v", refilled, want)
 			}
 		})
+	}
+}
+
+// the zeroes above mean something only while an admitted hello costs what they
+// count: one encapsulation at the responder, by the cost counter of the refusals
+func TestAnAdmittedHelloCostsOneEncapsulation(t *testing.T) {
+	s, cost := serveCounted(t, Config{Deliver: echo})
+	idleLink(t, s)
+	if k, a, m := cost.keyPairs.Load(), cost.agreements.Load(), cost.kems.Load(); k != 1 || a != 2 || m != 1 {
+		t.Fatalf("an admitted NK hello cost %d key pairs, %d agreements and %d KEM operations, want 1, 2 and 1", k, a, m)
 	}
 }
 

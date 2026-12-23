@@ -89,11 +89,7 @@ func newTapper(p jcrypto.CryptoProvider) (func(conn net.Conn, out, in *Trace) ne
 	if err != nil {
 		return nil, err
 	}
-	handshake, err := link.InitiatorHandshakeSize(p)
-	if err != nil {
-		return nil, err
-	}
-	answer, err := link.ResponderHandshakeSize(p)
+	handshake, err := link.HandshakeSize(p, LinkKEM)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +97,7 @@ func newTapper(p jcrypto.CryptoProvider) (func(conn net.Conn, out, in *Trace) ne
 		return &tappedConn{
 			Conn: conn,
 			out:  &counter{trace: out, skip: handshake, frame: frame},
-			in:   &counter{trace: in, skip: answer, frame: frame},
+			in:   &counter{trace: in, skip: handshake, frame: frame},
 		}
 	}, nil
 }
@@ -114,18 +110,14 @@ func newAcceptTapper(p jcrypto.CryptoProvider) (func(conn net.Conn, fwd, back *T
 	if err != nil {
 		return nil, err
 	}
-	handshake, err := link.InitiatorHandshakeSize(p)
-	if err != nil {
-		return nil, err
-	}
-	answer, err := link.ResponderHandshakeSize(p)
+	handshake, err := link.HandshakeSize(p, LinkKEM)
 	if err != nil {
 		return nil, err
 	}
 	return func(conn net.Conn, fwd, back *Trace) net.Conn {
 		return &tappedConn{
 			Conn: conn,
-			out:  &counter{trace: back, skip: answer, frame: frame},
+			out:  &counter{trace: back, skip: handshake, frame: frame},
 			in:   &counter{trace: fwd, skip: handshake, frame: frame},
 		}
 	}, nil

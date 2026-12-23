@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -59,6 +60,8 @@ func tagKeys(t reflect.Type, prefix string, seen map[reflect.Type]bool) []string
 	return out
 }
 
+var linkKEMLine = regexp.MustCompile(`(?m)^ *"link_kem": "none",\n`)
+
 // the summary of the modes plan as a function of its rows, in the bytes of the
 // report, for the rows of TestCoverSummaryKnownAnswer. Go may fuse a multiply
 // and an add on other architectures, so the bytes are held on amd64 only
@@ -69,13 +72,16 @@ func TestModesPlanSummaryBytes(t *testing.T) {
 	sum := summariseCover(coverKnownRows(), 0.2, 1)
 	var printed bytes.Buffer
 	printCoverSummary(&printed, sum)
+	full := reportBytes(t, sum)
 	for _, c := range []struct {
 		name string
 		b    []byte
 		hash string
 		size int
 	}{
-		{"json", reportBytes(t, sum), "322ff3ab13443e3a9ef537e8259f98f93748629b0c60acff00f47b7bfb67d0ad", 10002},
+		{"json", full, "8c734cfabdcb44e85e4918cfeccdbc067bb41363cb89c857e2bcbaecfeca7968", 10132},
+		// the bytes of the report before the field
+		{"json without link_kem", linkKEMLine.ReplaceAll(full, nil), "322ff3ab13443e3a9ef537e8259f98f93748629b0c60acff00f47b7bfb67d0ad", 10002},
 		{"print", printed.Bytes(), "1ffa985b6bccf8b72e63828b938ca5734a5c5ade5dc3ca26b26ae55a47f5858b", 1725},
 	} {
 		if got := sha(c.b); got != c.hash || len(c.b) != c.size {
@@ -87,7 +93,7 @@ func TestModesPlanSummaryBytes(t *testing.T) {
 // the tags of the cover reports, and plan, omitted under modes: a tag
 // added to a row would change the bytes of every report without a word
 var coverKeys = map[string]string{
-	"coverRow": `role traffic repeat base_seed seed suite mode rate cover_every relay_period jitter send_mean_gap
+	"coverRow": `role traffic repeat base_seed seed suite link_kem mode rate cover_every relay_period jitter send_mean_gap
 payload_bytes duration flows hops rev goos num_cpu gomaxprocs loadavg_before,omitempty
 loadavg_after,omitempty clock_step messages dropped cells bandwidth_multiplier payload_labels
 label_mismatch payload_cells cover_cells undefined_cells lda_auc lda_auc_ci_low lda_auc_ci_high
@@ -107,7 +113,7 @@ load_guest_status load_guest_pre_cores load_guest_post_cores load_guest_cores lo
 load_guest_busy_cores load_guest_bound_cores load_host_status load_host_peak_cores
 load_host_mean_cores load_host_b_cores load_host_max_interval_s load_host_intervals load_flagged
 load_flagged_by load_checked`,
-	"coverSummary": `set plan,omitempty suite hops flows clock_step corridor_s claims levels levels.traffic levels.mode levels.rate
+	"coverSummary": `set plan,omitempty suite link_kem hops flows clock_step corridor_s claims levels levels.traffic levels.link_kem levels.mode levels.rate
 levels.cover_every levels.equivalence_claim levels.training_runs levels.training_runs_used
 levels.no_direction levels.unused_features levels.runs levels.broken_runs levels.limited_runs
 levels.label_mismatch_runs levels.net_mismatch_runs levels.net_setup_failed_runs levels.clean_runs

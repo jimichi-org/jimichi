@@ -516,6 +516,33 @@ verdict comes only after lab exits:
   before the first run with a host record. Without a record there is no such pause, and
   first_run_guest_cores shows the first run.
 
+## The link of the testbed
+
+The lab harness builds its nodes and clients with the classical link (KEM none, a 528-byte handshake)
+on both suites, although a node and a client default to the hybrid one on c25519: rows stay comparable
+with the recorded series. The choice is explicit in the code, a source test lets no configuration in lab
+and cmd/lab leave it to the default, and the frame taps skip the handshake by the size of the same
+choice. The lab has no flag for another link yet: that comes with the cost series ([#271](https://github.com/jimichi-org/jimichi/issues/271)) of the hybrid
+handshake, which is planned. Rows and summaries of runs over a link that name a suite carry the field
+`link_kem`, always `none` now; an earlier report of such runs without the field reads as `none`. Rows
+with different link_kem never share a line or a median. The `lab/nodeview` report has no such field: its
+plan is frozen, and the setting follows from the revision and from the check of the handshake size (528)
+before a run. The reports of the bench, deny and vault sets and of the stretch target of keymem have
+none either: they measure no link.
+
+| Published numbers | Comparable |
+|---|---|
+| main, rates, paced at 8a7b140, the network profiles at 8b7b963, the timing mark at f0f1885 | as far as the link goes, with runs at link_kem = none; the cell path changed after these revisions too (block 6), which the round trips below a millisecond can show |
+| perf, 7435107 | as far as the link goes, with runs at link_kem = none; the changes of the cell path after 7435107 are listed in block 6 |
+| the relay and wire benchmarks, 7435107 | the link is not in them: BenchmarkSetupAtNode measures a setup without the link handshake; the changes of the cell path after 7435107 are listed in block 6 |
+| block 5 (the container), the sampling of paths | there is no link |
+| block 3, node observations ee804c8 and 8a7b140 | the classical link only |
+| block 4, key memory eddddb2 | cell keys and the classical link only; neither zero nor nonzero matches say anything about ML-KEM keys |
+| block 4, the stretch target cae1ad0 | there is no link |
+
+The cover (plans modes and clock), silent and conversation sets and the middle part of the perf set have
+no recorded series; their future rows carry link_kem as well.
+
 ## Experiment blocks
 
 ### Block 1. Flow linking, adversary A1
@@ -693,7 +720,8 @@ In repeat r every level runs on the seed of repeat r in a random order from stre
 position of the level is written in the row. Before the first run comes a memlock preflight: under
 a policy that locks, a page that cannot be locked is an error of the call that wanted it, which may
 come mid-window from the ratchet, and a failed seal leaves the message in the queue without a
-counter. The estimate 2K x 96 KiB for the clients plus Hops x 2K x 6 pages of circuit keys on the
+counter. The estimate 2K x 104 KiB for the clients (an upper bound: the link of the harness has no KEM) plus
+Hops x 2K x 6 pages of circuit keys on the
 relays is compared with RLIMIT_MEMLOCK, and a shortage gives code 2. Series run in the lab image
 through `scripts/sweep.sh`, whose container starts with `--ulimit memlock=-1`: echo runs that
 passed under a locking policy never exhausted that limit, so the lifted limit does not change their
@@ -706,7 +734,7 @@ removal, the sums S and the K x K score matrix).
 
 | Row field group | Fields |
 |---|---|
-| configuration | topology, traffic, role (claim or control), bin, span_bins, span, period_bins_a, period_bins_b, repeat, position, seeds, suite, hops, conversations, clients, duration, send_mean_gap, rate_a, rate_b, cover_puts, leak, relay_period, jitter, payload_bytes, claims, rev, host load, memlock_budget |
+| configuration | topology, traffic, role (claim or control), bin, span_bins, span, period_bins_a, period_bins_b, repeat, position, seeds, suite, link_kem, hops, conversations, clients, duration, send_mean_gap, rate_a, rate_b, cover_puts, leak, relay_period, jitter, payload_bytes, claims, rev, host load, memlock_budget |
 | feature | direction, deseasoned |
 | score | auc and its BCa interval over the K groups of A, tpr_at_fpr_0.01, top1_accuracy, pairs, undefined_pairs, ci_degenerate, true_rank, rank_counts, null_auc_sd |
 | readiness | sessions_ready, ready_after, unready_conversations |
@@ -1941,13 +1969,21 @@ keys and the chaining of two agreements, the key from a password and the pair fr
 both suites (crypto/suite), the three ML-KEM-1024 operations on c25519 only (crypto/suite,
 BenchmarkKEM: each apart, encapsulation with the parsing of ek, decapsulation with the expansion of
 the seed; there is no recorded series), the setup at a node with one and with two onion keys (relay)
-and the layer operations of a cell by position (wire) on both suites, and the KK handshake and one
-record of the hash ratchet on both suites (e2e). The set `cmd/lab -set perf` measures the latency of
+and the layer operations of a cell by position (wire) on both suites, the KK handshake and one
+record of the hash ratchet on both suites (e2e), one side of an NK and of a KK link handshake (link,
+BenchmarkHandshake) and the price of garbage under a valid header (BenchmarkHandshakeGarbage). The set `cmd/lab -set perf` measures the latency of
 chains of one node and more, the throughput of a chain at saturation, a node on pinned CPUs and,
 by the explicit middle part, the middle of a three-node chain,
 both suites in one invocation, with memory locking and without; `cmd/lab -set bench` summarises
 go test -bench calls of the relay and wire packages. Numbers are published only from a recorded
 series.
+
+The benchmark of the link handshake is `BenchmarkHandshake/<suite>/<nk|kk>/kem=<none|mlkem1024>/side=<initiator|responder>/keymem=<level>`,
+over a socket in memory, from the call to an open link and its close. One first message recorded in
+advance serves the responder; the answer to an initiator is made anew at every iteration with the timer
+stopped, because a finished handshake releases its keys, and its time includes both expansions of the
+seed. GOST has kem=none only, and the suites compare at none on both. B/op is the Go heap and sees no
+page of secmem. There is no recorded series, and `-set bench` does not summarise the link package yet.
 
 Constants: the cell body is 494 bytes, the AEAD overhead is 16 bytes on both suites, and the
 payload is MaxPayload(h) = 494 - 16h - 2 bytes at h hops (476, 460, 444). The GOST suite fits no
@@ -2212,7 +2248,7 @@ Not measured in block 6:
   by construction);
 - latency under a network profile is measured by the latency part alone (`-net`, section "Network profiles"); chain and node only under lan;
 - the rate of setups under load and parallel setups;
-- the link handshake with authentication;
+- the link handshake with authentication: there is a benchmark and no recorded series;
 - the exit into a mailbox;
 - the testbed under a cgroup quota;
 - the contributions of offheap, dontdump and zero one by one;
@@ -2496,8 +2532,8 @@ client-entry link of flows the harness hands no message differ from the gaps of 
 
 | Where | What |
 |---|---|
-| run row, flows-silent-*.json | traffic, repeat, seeds, suite, mode, rate, cover_every, relay_period, send_mean_gap, payload_bytes, duration, flows, hops, silent, silent_flows, null_flows, partitions (C(F, k)), revision and environment, clock_step, order_index; messages, dropped, cells, gaps_silent, gaps_talking; ks_distance, ks_null, ks_perm_p, tv, tv_null, tv_perm_p, degenerate; the signs of closed circuits and node limits and the load mark, as for cover |
-| summary, summary-silent-*.json | suite, hops, flows, silent, partitions, perm_alpha, clock_step; for each level runs, broken_runs, limited_runs, clean_runs, degenerate_runs, ks_runs, the medians with intervals, the fields of the permutation p and the load mark; the tests of the family null; the load object |
+| run row, flows-silent-*.json | traffic, repeat, seeds, suite, link_kem, mode, rate, cover_every, relay_period, send_mean_gap, payload_bytes, duration, flows, hops, silent, silent_flows, null_flows, partitions (C(F, k)), revision and environment, clock_step, order_index; messages, dropped, cells, gaps_silent, gaps_talking; ks_distance, ks_null, ks_perm_p, tv, tv_null, tv_perm_p, degenerate; the signs of closed circuits and node limits and the load mark, as for cover |
+| summary, summary-silent-*.json | suite, link_kem, hops, flows, silent, partitions, perm_alpha, clock_step; for each level runs, broken_runs, limited_runs, clean_runs, degenerate_runs, ks_runs, the medians with intervals, the fields of the permutation p and the load mark; the tests of the family null; the load object |
 
 ## Statistics
 

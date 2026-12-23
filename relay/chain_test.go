@@ -660,7 +660,7 @@ func TestRepliesDoNotRevealPayload(t *testing.T) {
 		} else if err := cl.SendCover(); err != nil {
 			t.Fatalf("SendCover: %v", err)
 		}
-		answer, _ := link.ResponderHandshakeSize(p)
+		_, answer := relay.HelloFormat(p, link.KEMDefault)
 		want := answer + 5*frame
 		deadline := time.Now().Add(3 * time.Second)
 		for seen.total() < want && time.Now().Before(deadline) {

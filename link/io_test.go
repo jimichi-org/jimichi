@@ -14,6 +14,7 @@ import (
 
 type flightFixture struct {
 	p             jcrypto.CryptoProvider
+	f             format
 	mode          byte
 	local, peer   Local
 	first, second []byte
@@ -38,52 +39,54 @@ func flights(t *testing.T, kind jcrypto.Suite, mode byte) flightFixture {
 	if mode == modePeer {
 		selector = i.Addr
 	}
-	header := append([]byte{4, mode, byte(len(selector))}, selector...)
-	n, tag, err := handshakeSizes(p)
+	f, err := formatOf(p, KEMDefault)
 	if err != nil {
 		t.Fatal(err)
 	}
-	firstTag := tag
-	if mode == modeAnonymous {
-		firstTag = 0
-	}
-	ini, err := newHandshake(p, mode, true, i, Peer{LinkPub: r.StaticPub}, header, handshakeSize-n-tag)
+	header := append([]byte{f.version, mode, byte(len(selector))}, selector...)
+	ini, err := newHandshake(p, f, mode, true, i, Peer{LinkPub: r.StaticPub}, header)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ini.Close()
-	resp, err := newHandshake(p, mode, false, r, Peer{LinkPub: i.StaticPub}, header, handshakeSize-len(header)-n-firstTag)
+	resp, err := newHandshake(p, f, mode, false, r, Peer{LinkPub: i.StaticPub}, header)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Close()
-	first, err := ini.WriteMessage(make([]byte, handshakeSize-len(header)-n-firstTag))
+	first, err := ini.WriteMessage(make([]byte, f.firstPayload(mode, len(header))))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := resp.ReadMessage(first); err != nil {
 		t.Fatal(err)
 	}
-	second, err := resp.WriteMessage(make([]byte, handshakeSize-n-tag))
+	second, err := resp.WriteMessage(make([]byte, f.secondPayload()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return flightFixture{p, mode, i, r, append(header, first...), second}
+	return flightFixture{p, f, mode, i, r, append(header, first...), second}
 }
 func TestEveryFlightPrefixAndFragmentBoundary(t *testing.T) {
 	for _, kind := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
 		for mode := byte(0); mode <= 2; mode++ {
 			f := flights(t, kind, mode)
+			size := map[jcrypto.Suite]int{jcrypto.SuiteC25519: 2112, jcrypto.SuiteGOST: 528}[kind]
+			if len(f.first) != size || len(f.second) != size {
+				t.Fatalf("%s mode %d: flights of %d and %d bytes, want %d", kind, mode, len(f.first), len(f.second), size)
+			}
+			first := func(r io.Reader) ([]byte, error) { return readFirstFlight(r, f.f) }
+			whole := func(r io.Reader) ([]byte, error) { return readFlight(r, size) }
 			for _, tc := range []struct {
 				raw  []byte
 				read func(io.Reader) ([]byte, error)
-			}{{f.first, readFirstFlight}, {f.first, readFlight}, {f.second, readFlight}} {
-				for n := 0; n < handshakeSize; n++ {
+			}{{f.first, first}, {f.first, whole}, {f.second, whole}} {
+				for n := 0; n < size; n++ {
 					if out, err := tc.read(bytes.NewReader(tc.raw[:n])); out != nil || err == nil {
 						t.Fatalf("%s mode %d accepted prefix %d", kind, mode, n)
 					}
 				}
-				for n := 1; n < handshakeSize; n++ {
+				for n := 1; n < size; n++ {
 					out, err := tc.read(io.MultiReader(bytes.NewReader(tc.raw[:n]), bytes.NewReader(tc.raw[n:])))
 					if err != nil || !bytes.Equal(out, tc.raw) {
 						t.Fatalf("%s mode %d fragment %d: %v", kind, mode, n, err)
@@ -178,7 +181,7 @@ func TestPublicFlightIOFailuresCloseSocket(t *testing.T) {
 				if dial {
 					inbound = f.second
 				}
-				cuts := []int{0, 1, 2, 3, 3 + len(f.local.Addr), 3 + f.p.HandshakeInfo().PublicKeySize, handshakeSize - 17, handshakeSize - 1}
+				cuts := []int{0, 1, 2, 3, 3 + len(f.local.Addr), 3 + f.p.HandshakeInfo().PublicKeySize, 527, 528 % f.f.size, 1056 % f.f.size, 1584 % f.f.size, f.f.size - 17, f.f.size - 1}
 				for _, cut := range cuts {
 					for _, cause := range []error{io.EOF, sentinel, timeoutFault{}} {
 						s := &scriptedSocket{input: bytes.Clone(inbound[:cut]), readErr: cause}
@@ -213,11 +216,10 @@ func TestHandshakeMetadataDoesNotProbeCryptography(t *testing.T) {
 	if n, err := FrameSize(p); err != nil || n != 528 {
 		t.Fatal("metadata frame size mismatch")
 	}
-	if n, err := InitiatorHandshakeSize(p); err != nil || n != 528 {
-		t.Fatal("metadata flight size mismatch")
-	}
-	if n, err := ResponderHandshakeSize(p); err != nil || n != 528 {
-		t.Fatal("metadata response size mismatch")
+	for k, want := range map[KEM]int{KEMDefault: 2112, KEMMLKEM1024: 2112, KEMNone: 528} {
+		if n, err := HandshakeSize(p, k); err != nil || n != want {
+			t.Fatalf("%s: a handshake message of %d bytes, %v; want %d", k, n, err, want)
+		}
 	}
 }
 
@@ -226,4 +228,6 @@ type metadataOnly struct{ jcrypto.CryptoProvider }
 func (metadataOnly) HandshakeInfo() jcrypto.HandshakeInfo {
 	return jcrypto.HandshakeInfo{DHName: "25519", CipherName: "JimichiXChaChaPoly", HashName: "SHA256", PublicKeySize: 32, DHSize: 32, HashSize: 32, KeySize: 32, NonceSize: 24, TagSize: 16}
 }
-func (metadataOnly) KeySize() int { return 32 }
+func (metadataOnly) KeySize() int             { return 32 }
+func (metadataOnly) Suite() jcrypto.Suite     { return jcrypto.SuiteC25519 }
+func (metadataOnly) KEMInfo() jcrypto.KEMInfo { return mlkem1024 }

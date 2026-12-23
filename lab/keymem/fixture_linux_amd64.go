@@ -136,7 +136,7 @@ func newFixture(ctx context.Context, p jcrypto.CryptoProvider) (f *fixture, err 
 	}
 	lookup := func(addr string) (relay.Peer, bool) { peer, ok := peers[addr]; return peer, ok }
 	for i, v := range verified {
-		f.relays[i], err = relay.New(relay.Config{Provider: p, Addr: v.Addr, StaticPriv: f.links[i], StaticPub: linkPubs[i], Identity: v.Identity, Onion: f.rings[i], Peers: lookup, AllowAnonymous: false, Deliver: func(_ uint64, payload []byte) []byte { return payload }})
+		f.relays[i], err = relay.New(relay.Config{Provider: p, Addr: v.Addr, StaticPriv: f.links[i], StaticPub: linkPubs[i], Identity: v.Identity, Onion: f.rings[i], Peers: lookup, AllowAnonymous: false, LinkKEM: linkKEM, Deliver: func(_ uint64, payload []byte) []byte { return payload }})
 		if err != nil {
 			return f, err
 		}

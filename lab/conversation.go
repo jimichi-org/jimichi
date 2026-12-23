@@ -378,6 +378,7 @@ func executeConversation(cfg Config) (*Run, error) {
 				Provider: provider,
 				Chain:    chain,
 				Jitter:   cfg.Jitter,
+				LinkKEM:  LinkKEM,
 				Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 					var d net.Dialer
 					conn, err := d.DialContext(ctx, network, addr)

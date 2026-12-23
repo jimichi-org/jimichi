@@ -18,6 +18,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/internal/fetch"
+	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/pki"
 	"github.com/jimichi-org/jimichi/relay"
@@ -44,6 +45,8 @@ type config struct {
 	// for the startup line only
 	keymem string
 	harden bool
+	// the KEM of its links, resolved against the suite
+	linkKEM link.KEM
 	// only the limit fields are set, straight from the flags
 	limits relay.Config
 	// time.Now when nil
@@ -52,7 +55,7 @@ type config struct {
 
 func main() {
 	var cfg config
-	suiteName, peers := registerFlags(flag.CommandLine, &cfg)
+	suiteName, linkKEM, peers := registerFlags(flag.CommandLine, &cfg)
 	flag.Parse()
 	cfg.peers = splitList(*peers)
 
@@ -101,6 +104,9 @@ func main() {
 	if err != nil {
 		logger.Fatal(err)
 	}
+	if cfg.linkKEM, err = parseLinkKEM(provider, *linkKEM); err != nil {
+		logger.Fatal(err)
+	}
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
@@ -112,13 +118,14 @@ func main() {
 	}
 }
 
-func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, peers *string) {
+func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, linkKEM, peers *string) {
 	fs.StringVar(&cfg.listen, "listen", ":9000", "address for cells")
 	fs.StringVar(&cfg.info, "info", ":9100", "address for the node descriptor and health check")
 	fs.StringVar(&cfg.stats, "stats", "127.0.0.1:9101", "loopback address for counters and enrollment")
 	fs.DurationVar(&cfg.logEvery, "log-every", time.Minute, "print aggregated counters to stdout this often; 0 disables")
 	fs.BoolVar(&cfg.harden, "harden", true, "disable core dumps and ptrace access for the process")
 	suiteName = fs.String("suite", suite.Default.String(), "primitive suite: gost or c25519")
+	linkKEM = fs.String("link-kem", link.KEMDefault.String(), "KEM of the link handshake: suite, mlkem1024 or none; suite is mlkem1024 on c25519 and none on gost, which has no KEM; it must be the same at every node and client, a side set otherwise is refused and nothing falls back; none leaves a recorded link of c25519 to X25519 alone")
 	fs.StringVar(&cfg.keymem, "keymem", "all", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero; secret is n/a")
 	fs.StringVar(&cfg.exit, "exit", exitEcho, "as an exit: echo sends the payload back along the circuit, mailbox keeps queues of end-to-end records and answers every request, none sends a cover reply")
 	cfg.mailbox = mailbox.DefaultLimits()
@@ -152,7 +159,18 @@ func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, peers *string) {
 	fs.IntVar(&cfg.limits.SourceLinkBurst, "source-link-burst", relay.DefaultSourceLinkBurst, "links one address may open at once before -source-link-rate applies; covers a client building several circuits; 0 for the default, a negative -source-link-rate turns the limit off")
 	fs.Float64Var(&cfg.limits.SourceSetupRate, "source-setup-rate", relay.DefaultSourceSetupRate, "circuit setups per second from one address, checked after the link handshake and before the agreement with the node key, each costing that agreement, twice while a replaced onion key is held, a dial onwards and a tag held as long as the onion key; at the default one address needs about 91 hours to fill -setup-cache; negative turns it off")
 	fs.IntVar(&cfg.limits.SourceSetupBurst, "source-setup-burst", relay.DefaultSourceSetupBurst, "setups one address may send at once before -source-setup-rate applies; 0 for the default, a negative -source-setup-rate turns the limit off")
-	return suiteName, peers
+	return suiteName, linkKEM, peers
+}
+
+func parseLinkKEM(p jcrypto.CryptoProvider, name string) (link.KEM, error) {
+	k, err := link.ParseKEM(name)
+	if err != nil {
+		return 0, fmt.Errorf("-link-kem %w", err)
+	}
+	if k, err = k.Resolve(p); err != nil {
+		return 0, fmt.Errorf("-link-kem %s on suite %s: %w", name, p.Suite(), err)
+	}
+	return k, nil
 }
 
 func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, stop <-chan os.Signal) error {
@@ -162,6 +180,19 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 		if err := checkMemlock(); err != nil {
 			return err
 		}
+	}
+	// before any key as well: once the relay is built the link key, the onion
+	// key and the identity exist and the pin is printed
+	kem, err := cfg.linkKEM.Resolve(provider)
+	if err != nil {
+		return fmt.Errorf("link KEM: %w", err)
+	}
+	if err := link.CheckKEM(provider, kem); err != nil {
+		return fmt.Errorf("link KEM: %w", err)
+	}
+	cfg.linkKEM = kem
+	if kem == link.KEMNone && provider.Suite() == jcrypto.SuiteC25519 {
+		logger.Print("WARNING: -link-kem none, a link recorded today opens once X25519 falls")
 	}
 	staticPriv, staticPub, err := provider.GenerateEphemeral()
 	if err != nil {
@@ -295,8 +326,8 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 	}
 
 	// no work of a relay runs under Secret, so the measure is not applicable
-	logger.Printf("relay listening on %s, info on %s, suite=%s, keymem=%s, secret=n/a, locked=%v, harden=%v, period=%v, delay=%v, auth=%v, onion_rotate=%v, consistency=%v, exit=%s",
-		cells.Addr(), infoLn.Addr(), provider.Suite(), cfg.keymem, staticPriv.Locked(), cfg.harden, cfg.period, cfg.delay, cfg.auth, cfg.onionRotate, n.check, cfg.exit)
+	logger.Printf("relay listening on %s, info on %s, suite=%s, link_kem=%s, keymem=%s, secret=n/a, locked=%v, harden=%v, period=%v, delay=%v, auth=%v, onion_rotate=%v, consistency=%v, exit=%s",
+		cells.Addr(), infoLn.Addr(), provider.Suite(), cfg.linkKEM, cfg.keymem, staticPriv.Locked(), cfg.harden, cfg.period, cfg.delay, cfg.auth, cfg.onionRotate, n.check, cfg.exit)
 	return untilStopped(stop, served, logger)
 }
 
@@ -324,6 +355,7 @@ func relayConfig(provider jcrypto.CryptoProvider, staticPriv *secmem.Buffer, sta
 		Delay:          cfg.delay,
 		QueueCells:     cfg.queue,
 		SetupCache:     cfg.setupCache,
+		LinkKEM:        cfg.linkKEM,
 
 		HandshakeTimeout:       cfg.limits.HandshakeTimeout,
 		SetupTimeout:           cfg.limits.SetupTimeout,
@@ -408,7 +440,10 @@ func splitList(s string) []string {
 // a setup holds a handful of key pages at once, the static and identity keys
 // one more each, and a rotating node two onion keys, the rotationPages it keeps
 // for the next one and one more page per setup while both keys are tried; below
-// this the node would start and then fail its first circuits
+// this the node would start and then fail its first circuits. One circuit
+// through a rotating node with -auth peaks at 17 pages on c25519 with the hybrid
+// link and 16 on gost, by TestExtendingNodeRunsAtTheMemlockMinimum; two setups
+// at once are not promised room
 const minMemlock = 80 << 10
 
 func checkMemlock() error {
