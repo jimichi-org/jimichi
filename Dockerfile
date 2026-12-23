@@ -16,8 +16,8 @@ FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f366835
 # every package exact, dependencies included: a new build in the repository
 # fails the build instead of entering an image that holds NET_ADMIN
 RUN apk add --no-cache \
-    iproute2=7.0.0-r0 iproute2-minimal=7.0.0-r0 iproute2-tc=7.0.0-r0 iproute2-ss=7.0.0-r0 \
-    ethtool=7.0-r0 libcap2=2.78-r0 libelf=0.195-r0 libmnl=1.0.5-r2 libxtables=1.8.13-r0 zstd-libs=1.6.0-r1
+    iproute2=7.3.0-r0 iproute2-minimal=7.3.0-r0 iproute2-tc=7.3.0-r0 iproute2-ss=7.3.0-r0 \
+    ethtool=7.2-r0 libcap2=2.78-r1 libelf=0.195-r0 libmnl=1.0.5-r2 libxtables=1.8.13-r0 zstd-libs=1.6.0-r1
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=build /out/app /app
