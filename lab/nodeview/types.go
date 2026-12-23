@@ -1,8 +1,10 @@
 package nodeview
 
 import (
-	"github.com/jimichi-org/jimichi/lab/metrics"
 	"math"
+
+	"github.com/jimichi-org/jimichi/conversation"
+	"github.com/jimichi-org/jimichi/lab/metrics"
 )
 
 type executionTask struct {
@@ -51,6 +53,13 @@ type Counts struct {
 	Negative          uint64 `json:"negative"`
 	Unknown           uint64 `json:"unknown"`
 	Released          uint64 `json:"released"`
+	Asks              uint64 `json:"asks"`
+	Answers           uint64 `json:"answers"`
+	AsksReceived      uint64 `json:"asks_received"`
+}
+
+func (c *Counts) setConversation(st conversation.Stats) {
+	c.Rebuilt, c.Asks, c.Answers, c.AsksReceived = st.Rebuilds, st.Asks, st.Answers, st.Session.AsksReceived
 }
 
 type CounterChecks struct {

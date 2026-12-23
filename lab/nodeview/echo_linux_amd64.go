@@ -564,14 +564,14 @@ func clientChild(c *childIO) (err error) {
 		boundaryState.mu.Unlock()
 	}
 	cancel()
-	if boundary {
+	if conv != nil {
 		st := conv.Stats()
-		counts.Rebuilt = st.Rebuilds
-		if e = checkBoundaryClient(cfg.settings.ControlProfile, plan.side, boundaryResponder, st, priv, epoch, cutoff, &boundaryState); e != nil {
-			err = e
+		counts.setConversation(st)
+		if boundary {
+			if e = checkBoundaryClient(cfg.settings.ControlProfile, plan.side, boundaryResponder, st, priv, epoch, cutoff, &boundaryState); e != nil {
+				err = e
+			}
 		}
-	} else if conv != nil {
-		counts.Rebuilt = conv.Stats().Rebuilds
 	}
 	if e = observer.join(); e != nil && reasonOf(e) != ReasonCancelled {
 		err = mergeChildFailure(c, err, e)

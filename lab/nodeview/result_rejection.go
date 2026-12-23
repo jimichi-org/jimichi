@@ -35,7 +35,7 @@ func validatedExecutionCounts(task executionTask, counts Counts) (Counts, error)
 	if counts.Planned != planned || counts.Attempted > planned || counts.Established > counts.Attempted || counts.PreflightOK > counts.Established || counts.MessageBearing > counts.PreflightOK || counts.Refused > counts.Attempted-counts.Established || counts.SetupFailed > counts.Attempted-counts.Established-counts.Refused {
 		return Counts{}, fail(ReasonContract)
 	}
-	return Counts{Planned: planned, Attempted: counts.Attempted, Refused: counts.Refused, SetupFailed: counts.SetupFailed, Established: counts.Established, PreflightOK: counts.PreflightOK, MessageBearing: counts.MessageBearing, Unanswered: counts.Unanswered, Rebuilt: counts.Rebuilt, Missing: planned}, nil
+	return Counts{Planned: planned, Attempted: counts.Attempted, Refused: counts.Refused, SetupFailed: counts.SetupFailed, Established: counts.Established, PreflightOK: counts.PreflightOK, MessageBearing: counts.MessageBearing, Unanswered: counts.Unanswered, Rebuilt: counts.Rebuilt, Asks: counts.Asks, Answers: counts.Answers, AsksReceived: counts.AsksReceived, Missing: planned}, nil
 }
 
 func finalizeTaskOutput(c Config, task executionTask, row RunResult, audits []RankAudit, charge *resultCharge) (RunResult, []RankAudit, error) {

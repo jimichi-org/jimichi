@@ -15,7 +15,7 @@ func TestRejectedTaskClearsOwnedMeasurementsBeforeFallback(t *testing.T) {
 			c := Config{Phase: Structural, Seed: -117}
 			task := executionTask{coordinate: Coordinate{ID: "node-1", Controlled: []int{0, 4}}, plannedSides: 4}
 			row := unavailableTask(c, task, ReasonBroken)
-			row.Counts = Counts{Planned: 4, Attempted: 3, Established: 1, PreflightOK: 1, MessageBearing: 1, Refused: 1, SetupFailed: 1, Rebuilt: 3, Unanswered: 2}
+			row.Counts = Counts{Planned: 4, Attempted: 3, Established: 1, PreflightOK: 1, MessageBearing: 1, Refused: 1, SetupFailed: 1, Rebuilt: 3, Unanswered: 2, Asks: 3, Answers: 1, AsksReceived: 7}
 			row.Methods = make([]MethodResult, 1, 16)
 			row.Methods[0] = MethodResult{Method: "setup", Candidates: 2, Partners: 1, Made: 1, AUC: number(1, ReasonNone), TPR: number(1, ReasonNone), TopOne: number(1, ReasonNone)}
 			row.Methods[:cap(row.Methods)][1].AUC = number(.7, ReasonNone)
@@ -65,7 +65,7 @@ func TestRejectedTaskClearsOwnedMeasurementsBeforeFallback(t *testing.T) {
 				}
 				return
 			}
-			if stub.Configuration != task.coordinate.ID || stub.Counts.Planned != 4 || stub.Counts.Attempted != 3 || stub.Counts.Established != 1 || stub.Counts.Refused != 1 || stub.Counts.SetupFailed != 1 || stub.Counts.Rebuilt != 3 || stub.Counts.Unanswered != 2 || stub.Counts.Missing != 4 || !slices.Contains(stub.Flags, ReasonIncomplete) || !slices.Contains(stub.Flags, ReasonLimit) {
+			if stub.Configuration != task.coordinate.ID || stub.Counts.Planned != 4 || stub.Counts.Attempted != 3 || stub.Counts.Established != 1 || stub.Counts.Refused != 1 || stub.Counts.SetupFailed != 1 || stub.Counts.Rebuilt != 3 || stub.Counts.Unanswered != 2 || stub.Counts.Asks != 3 || stub.Counts.Answers != 1 || stub.Counts.AsksReceived != 7 || stub.Counts.Missing != 4 || !slices.Contains(stub.Flags, ReasonIncomplete) || !slices.Contains(stub.Flags, ReasonLimit) {
 				t.Fatal("failed descriptor lost known execution or admission causes")
 			}
 			if len(stub.Methods) != 0 || len(stub.RouteHistogram) != 0 || len(stub.LinkingTimes) != 0 || stub.QueueJoined.Value != nil || stub.CostsNS != [7]int64{} || stub.MaxRSS != 0 || stub.Capture != (CaptureSummary{}) {
