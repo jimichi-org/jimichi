@@ -155,7 +155,7 @@ make sweep-profiles
 ```
 
 - `scripts/sweep.sh` собирает образ lab, запускает в нём `cmd/lab` и записывает ревизию в каждую строку, с пометкой `-dirty`, если дерево отличается от коммита.
-- Из Git Bash на Windows `scripts/sweep.sh` пишет рядом с отчётами журнал нагрузки хоста `hostload-<stamp>.log` и вердикт часов `hostload-<stamp>.clock` и ждёт `SWEEP_SETTLE` секунд (60) после сборки образа до первого набора; `HOSTLOAD=off` идёт без журнала. Наборы main, rates, paced, cover и conversation отмечают прогоны с чужой нагрузкой и печатают медианы с ними и без них ([EXPERIMENT](docs/ru/EXPERIMENT.md#нагрузка-хоста), «Нагрузка хоста»).
+- Из Git Bash на Windows `scripts/sweep.sh` пишет рядом с отчётами журнал нагрузки хоста `hostload-<stamp>.log` и вердикт часов `hostload-<stamp>.clock` и ждёт `SWEEP_SETTLE` секунд (60) после сборки образа до первого набора; `HOSTLOAD=off` идёт без журнала. Наборы main, rates, paced, cover, conversation и silent отмечают прогоны с чужой нагрузкой и печатают медианы с ними и без них ([EXPERIMENT](docs/ru/EXPERIMENT.md#нагрузка-хоста), «Нагрузка хоста»).
 - Отчёты это JSON-файлы в `artifacts/`, которых нет в репозитории: строки с конфигурацией, зёрнами и ревизией (`correlation-*`, `paths-*`), медианы (`summary-*`), подсчёты по окнам (`detail-*`) и вердикты (`deny-*`). Графики выше построены по отчётам `summary-*`. Запускать серии при остановленном кластере kind и без сборки на хосте.
 
 ## Результаты временной метки

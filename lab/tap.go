@@ -105,3 +105,41 @@ func newTapper(p jcrypto.CryptoProvider) (func(conn net.Conn, out, in *Trace) ne
 		}
 	}, nil
 }
+
+// taps one link from the accepting side: what it reads is the forward
+// direction after the initiator's handshake, what it writes the backward one
+// after its answer
+func newAcceptTapper(p jcrypto.CryptoProvider) (func(conn net.Conn, fwd, back *Trace) net.Conn, error) {
+	frame, err := link.FrameSize(p)
+	if err != nil {
+		return nil, err
+	}
+	handshake, err := link.InitiatorHandshakeSize(p)
+	if err != nil {
+		return nil, err
+	}
+	answer, err := link.ResponderHandshakeSize(p)
+	if err != nil {
+		return nil, err
+	}
+	return func(conn net.Conn, fwd, back *Trace) net.Conn {
+		return &tappedConn{
+			Conn: conn,
+			out:  &counter{trace: back, skip: answer, frame: frame},
+			in:   &counter{trace: fwd, skip: handshake, frame: frame},
+		}
+	}, nil
+}
+
+type tapListener struct {
+	net.Listener
+	tap func(net.Conn) net.Conn
+}
+
+func (l *tapListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return l.tap(conn), nil
+}

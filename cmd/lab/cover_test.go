@@ -425,7 +425,8 @@ func TestCoverRefusesFlagsAndACoarseClock(t *testing.T) {
 	empty(t, dir)
 }
 
-func TestCoverSummaryKnownAnswer(t *testing.T) {
+// the rows of TestCoverSummaryKnownAnswer
+func coverKnownRows() []coverRow {
 	var rows []coverRow
 	for r, v := range [][5]float64{
 		{0.62, 0.30, 0.10, 0.50, 0.20}, {0.70, 0.25, 0.12, 0.45, 0.22}, {0.66, 0.40, 0.09, 0.60, 0.18},
@@ -450,7 +451,11 @@ func TestCoverSummaryKnownAnswer(t *testing.T) {
 	} {
 		rows = append(rows, claimRow("fixed-2x", "constant-rate", r, f(v[0]), f(v[1]), f(v[2]), f(v[3]), f(v[4])))
 	}
-	sum := summariseCover(rows, 0.2, 1)
+	return rows
+}
+
+func TestCoverSummaryKnownAnswer(t *testing.T) {
+	sum := summariseCover(coverKnownRows(), 0.2, 1)
 	if len(sum.Levels) != 2 || len(sum.Tests) != 7 {
 		t.Fatalf("%d levels and %d tests: %s", len(sum.Levels), len(sum.Tests), encode(t, sum))
 	}

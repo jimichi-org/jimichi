@@ -311,8 +311,8 @@ func TestLoadFlagsRequireSets(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"-host-load", "x", "-set", "mark"}, "-host-load and -load-* require -set main, rates, paced, cover or conversation"},
-		{[]string{"-load-max-guest", "0.3", "-set", "perf"}, "-host-load and -load-* require -set main, rates, paced, cover or conversation"},
+		{[]string{"-host-load", "x", "-set", "mark"}, "-host-load and -load-* require -set main, rates, paced, cover, conversation or silent"},
+		{[]string{"-load-max-guest", "0.3", "-set", "perf"}, "-host-load and -load-* require -set main, rates, paced, cover, conversation or silent"},
 		{[]string{"-host-clock", "1,0"}, "lo is above hi"},
 		{[]string{"-host-clock", "1"}, "want lo,hi"},
 		{[]string{"-host-clock", "0,1"}, "-host-clock requires -host-load"},

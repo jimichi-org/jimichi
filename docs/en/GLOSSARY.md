@@ -75,12 +75,13 @@ English | [Русский](../ru/GLOSSARY.md)
 | Cooperative known-secret exposure assay | exact-byte matching of three known client cell keys in one evaluated runtime-export Object view; no unknown-key discovery, external acquisition or proof of erasure (EXPERIMENT, block 4) |
 | ROC, AUC | the error curve and the area under it, the measure of success of the correlation attack and of the cell distinguisher |
 | Discriminant | a linear rule that turns the features of a cell into one number, its score: w = S_t^-1 (mu1 - mu0), trained on the training runs (EXPERIMENT, "Traffic indistinguishability") |
+| Silent flow | a flow of the silent set that is open for the whole window and sends by the client mode, cover or slots, while the harness hands it no message; the silent flows are drawn at random from a seed stream of their own (EXPERIMENT, block 7) |
 | Cell labels | the truth "the cell carries a message" for every data cell of a client; a wrapper of the client's provider in the lab gives it, and the observer has no access to it (EXPERIMENT, block 7) |
 | Rank of the true sender | for an exit flow, the number of entry flows scoring no lower than the true one, averaged over the exit flows; 1 when the true one is the only best |
 | Degree of anonymity | the entropy of the adversary's distribution of the sender divided by log2 F, from 0 to 1; computed from ranks, an upper bound, and from the posterior distribution (EXPERIMENT, "Linking sender and recipient") |
 | Effective anonymity set size | 2^H, the number of equally likely candidates with the same entropy H, from 1 to F |
 | Bootstrap | a resampling method for confidence intervals |
-| Echo topology | the measured path in which the last relay of the chain returns each message as an echo; the main, rates and paced sets (block 1), cover (block 7), mark, perf and the three-relay echo of keymem run over it (EXPERIMENT) |
+| Echo topology | the measured path in which the last relay of the chain returns each message as an echo; the main, rates and paced sets (block 1), cover and silent (block 7), mark, perf and the three-relay echo of keymem run over it (EXPERIMENT) |
 | Conversation topology | the measured path of K conversations: 2K -peer clients over one chain of Hops relays whose last relay holds the mailbox, with taps only on the entry links of the clients (EXPERIMENT, block 1, "Conversation topology") |
 | Side A, side B | the load roles of a conversation: A sends messages, B answers each one; the protocol picks the initiator of the end-to-end layer, not the harness |
 | Client entry | the TCP connection of a client to the first relay; after a circuit rebuild a new connection through the same tap |
