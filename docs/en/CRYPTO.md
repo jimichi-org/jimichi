@@ -511,9 +511,9 @@ Known answers: a subset of C2SP Wycheproof (seed -> ek; seed and ct -> K, with a
 implicit rejection and every wrong length; ek and m -> ct and K, with all 16 ModulusOverflow keys,
 which hold a coefficient out of range) in crypto/c25519/testdata with the address, the commit and
 the SHA-256 of the source files, and an example computed by a separate Python implementation of
-FIPS 203. The randomness m is
-set by crypto/mlkem/mlkemtest, which only tests may use. A source test forbids importing crypto/mlkem
-and crypto/hpke outside crypto/.
+FIPS 203. The randomness m is set by crypto/mlkem/mlkemtest, which only tests may use. A source test
+allows outside crypto/ only crypto/rand of the standard cryptography (and crypto/sha256 in tests) and
+only golang.org/x/sys of the third-party modules, so a KEM cannot be imported past the provider.
 
 ## Signatures
 

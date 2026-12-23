@@ -1938,9 +1938,11 @@ Changed after this series ([#139](https://github.com/jimichi-org/jimichi/issues/
 go test -bench covers key generation, key agreement,
 signing, verification, one AEAD layer of a cell, the transcript hash, the derivation of the hop
 keys and the chaining of two agreements, the key from a password and the pair from a secret on
-both suites (crypto/suite), the setup at a node with one and with two onion keys (relay) and the
-layer operations of a cell by position (wire) on both suites, and the KK handshake and one record
-of the hash ratchet on both suites (e2e). The set `cmd/lab -set perf` measures the latency of
+both suites (crypto/suite), the three ML-KEM-1024 operations on c25519 only (crypto/suite,
+BenchmarkKEM: each apart, encapsulation with the parsing of ek, decapsulation with the expansion of
+the seed; there is no recorded series), the setup at a node with one and with two onion keys (relay)
+and the layer operations of a cell by position (wire) on both suites, and the KK handshake and one
+record of the hash ratchet on both suites (e2e). The set `cmd/lab -set perf` measures the latency of
 chains of one node and more, the throughput of a chain at saturation, a node on pinned CPUs and,
 by the explicit middle part, the middle of a three-node chain,
 both suites in one invocation, with memory locking and without; `cmd/lab -set bench` summarises
