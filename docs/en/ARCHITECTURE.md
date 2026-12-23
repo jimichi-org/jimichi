@@ -263,7 +263,9 @@ handshake".
 - The default follows from the suite: c25519 takes its KEM, GOST the classical link. A c25519 whose
   provider has no KEM or another one is an error before the first byte on the socket, not a classical
   link. GOST with -link-kem mlkem1024 does not start.
-- A node and a client check the KEM with one round at start, before the first key.
+- The flag -link-kem of a node and a client: suite, mlkem1024 or none. Both check the KEM with one
+  round at start, before the first key. The start line of a node and the circuit line of a client carry
+  `link_kem=<mlkem1024|none>`; c25519 with none prints a WARNING.
 
 - NK authenticates the pinned responder to the initiator; the entry does not authenticate the
   client or establish its roster membership. Protected commands take keys and identities from
@@ -899,7 +901,7 @@ Start order:
    can put into the owner's queue and push out the contact's puts.
 5. The first circuit to the mailbox. A refusal: the line `refusing to build the circuit: <class>`
    and code 1. Success: the line `circuit of N hops among M listed nodes to the mailbox, request
-   period R`.
+   period R, link_kem=K`.
 6. The conversation, then the admin listener and the line `admin listening on <address>`.
 
 The contact card, binary form version 1:
@@ -960,7 +962,7 @@ The log:
 | Line | When |
 |---|---|
 | `card_hash=<hash>` | once at start |
-| `circuit of N hops among M listed nodes to the mailbox, request period R` | the first circuit |
+| `circuit of N hops among M listed nodes to the mailbox, request period R, link_kem=K` | the first circuit |
 | `admin listening on <address>` | the admin port is open |
 | `contact pinned card_hash=<hash> role=<role>` | the contact is pinned |
 | `e2e round trip in <time>` | the reply to an own message |
@@ -2164,13 +2166,13 @@ statistical conditions and model-release limits.
 | crypto/secmem | key memory | x/sys/unix |
 | crypto/providertest | contract conformance tests | crypto |
 | wire | cell format, layers, counter order | crypto, crypto/secmem |
-| link | link encryption between neighbours, frames of one size | crypto, crypto/secmem, noise, pki, wire |
+| link | link encryption between neighbours, the choice of the link KEM, frames of one size | crypto, crypto/secmem, noise, pki, wire |
 | pki | certificate, descriptor and request of a node, roster and mirror formats, issuing and checking, descriptor consistency rules and the proof of inconsistency | crypto, crypto/secmem, wire |
 | internal/fetch | reading bundles and the mirror from an info port | pki |
 | internal/verify | node bundle checks over pki: the client reads every bundle of its entry's mirror on its own (one that fails counts as not served), applies the mirror rule and draws the other hops among those that pass; a node takes a peer's link key and identity only from a verified bundle; the record of a node's statements, mirrors carrying proofs, refused nodes counted apart from -missing. One implementation for cmd/client and cmd/relay, against which a lab test checks the chain sampler | client, crypto, pki, relay |
 | relay | relay node, sending on its own clock | crypto, crypto/secmem, link, pki, wire |
 | client | choice of the chain, send, receive, cover traffic; the mirror rule with refused nodes (JudgeMirrorAmong) | crypto, crypto/secmem, link, wire |
-| noise | shared NN/NK/KK tokens and transactions over CryptoProvider, a Noise profile for links, a legacy profile for end-to-end KK, shared CipherState | crypto, crypto/secmem |
+| noise | shared tokens and transactions of NN/NK/KK and their hfs variants over CryptoProvider, a Noise profile for links, a legacy profile for end-to-end KK, shared CipherState | crypto, crypto/secmem |
 | e2e | the end-to-end layer: contact card, identity, KK session, hash ratchet, session recovery | crypto, crypto/secmem, noise, wire, pki |
 | mailbox | queue store at the exit, request and reply format | crypto |
 | conversation | a client's conversation with its contact: a request per tick, the window of puts, the sticky record, matching replies, epochs, rebuilding the circuit | crypto, crypto/secmem, e2e, mailbox |
@@ -2429,7 +2431,8 @@ is indistinguishable from it.
   enrollment and helpers; a missing ConfigMap prevents pods from silently starting with a
   default. Relay suite selection is checked before enrollment. Deployment evidence ties the
   ConfigMap value, arguments and environment of all seven current pods, relay suite startup
-  lines, fresh anchor and verified descriptors to a successful three-hop conversation.
+  lines with the link KEM of the suite (link_kem=mlkem1024 on c25519, none on GOST; the manifests do
+  not set the flag), fresh anchor and verified descriptors to a successful three-hop conversation.
 - Network profiles (EXPERIMENT, "Network profiles") in kind: `NET_PROFILE=wan30 make netem` or
   `NET_PROFILE=wan100 bash scripts/e2e.sh`. scripts/netem.sh kind finds the host side veth of every
   running relay and client pod (the route to the pod's address in the node's netns, the address

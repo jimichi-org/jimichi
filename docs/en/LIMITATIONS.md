@@ -77,8 +77,9 @@ English | [Русский](../ru/LIMITATIONS.md)
   but no protection class is claimed.
 - The two suites do not mix. A node runs one suite, and a client refuses an anchor or descriptor
   of the other one, so GOST and c25519 users form separate networks and anonymity sets. The
-  first link messages and transport frames are 528 bytes on both suites, but the suite is not
-  cryptographically hidden: public-key encoding depends on it, and descriptors travel over plain
+  transport frames are 528 bytes on both suites, but the suite is not hidden: a handshake message
+  takes 2112 bytes and starts with 0x05 on c25519 with the KEM of the link, 528 and 0x04 on GOST,
+  public-key encoding depends on the suite, and descriptors travel over plain
   HTTP with its name. The NN/NK/KK mode and KK initiator address are clear in the header. Hiding
   the suite and role in the first message is planned
   ([#57](https://github.com/jimichi-org/jimichi/issues/57)).
@@ -191,7 +192,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   key-only link does not interoperate with a peer binding identities. Empty fields establish no
   certificate-identity claim. Protected commands supply verified descriptor identities.
 - The prologue binds the domain with suite and mode, the cell version, the length and exact
-  version 4 header bytes, then length-prefixed, role-tagged identities. The KK initiator address
+  bytes of the header with the link version, then length-prefixed, role-tagged identities. The KK initiator address
   enters the header; the responder address and certificate hash are not mixed separately: the
   certificate certifies the address, and its bytes change on renewal. The setup transcript binds
   an identity only with -auth. The client does not compare bundles of different nodes; enroll
@@ -211,6 +212,29 @@ English | [Русский](../ru/LIMITATIONS.md)
   proof. The responder sends no transport before confirmation. The first NN message carries
   clear unauthenticated padding; the mode and KK selector are visible
   ([#57](https://github.com/jimichi-org/jimichi/issues/57)).
+- The hybrid link handshake (CRYPTO, "Hybrid link handshake") acts only on c25519 with the KEM of the
+  link on: a recording of such a link does not open while at least one of the two halves, X25519 or
+  ML-KEM-1024, holds, under the assumptions of CRYPTO; there is no ready proof of these exact patterns.
+  Limits:
+  - the GOST link, circuit setup (the setup cell,
+    [#77](https://github.com/jimichi-org/jimichi/issues/77)), the end-to-end layer and the signatures
+    stay classical, so a node that kept a setup cell is not stopped by the hybrid;
+  - the measure does not stop an adversary who breaks the curve during the handshake: nodes are
+    authenticated by X25519 keys and Ed25519 signatures
+    ([#259](https://github.com/jimichi-org/jimichi/issues/259)), and it takes both post-quantum
+    signatures and a static KEM;
+  - it does not hide static keys from whoever broke the curve: ek is encrypted under the key from es, and
+    the tag tests a candidate node key;
+  - once the seed is released, copies made by the library remain in memory: σ, which gives back the
+    decapsulation key, m' and K' (CRYPTO, "Known gaps"), until the memory is reused. A node has no
+    measure secret, so an image of its memory can open the KEM half of a recent handshake;
+  - the strength of the generator of the OS is not checked and conformance to FIPS 203 is not claimed;
+  - a valid foreign NN or NK message costs the responder one more encapsulation, and an NN one can be
+    composed by anyone, without a key of the node, while a foreign setup costs a node one more key
+    generation and decapsulation; the cost is not measured. The existing limits on connections,
+    handshakes and setups hold it back;
+  - the measurement series ran over the classical link, and the effect of the hybrid one on circuit setup
+    is not measured.
 - A peer entry is checked once at admission under the existing time policy: roster membership, certificate and descriptor
   lifetime, and current inconsistency refusal. The handshake receives an independent snapshot
   of public fields. Later cache replacement, expiry or refusal does not change that snapshot
@@ -232,11 +256,13 @@ English | [Русский](../ru/LIMITATIONS.md)
 - The generic production noise API accepts a complete handshake message or transport ciphertext
   of at most 65535 bytes; a 16-byte tag permits at most 65519 transport plaintext bytes. The bound
   includes keys and tags, not associated data; oversize input changes no state or nonce. link
-  still accepts only 528 bytes: a 512-byte cell and tag, or one handshake message. A nonce is a
+  accepts only its own sizes: a frame of 528 bytes (a 512-byte cell and tag) and a handshake message
+  of 2112 or 528 bytes, by the KEM setting of the link. A nonce is a
   zero prefix followed by LE64(n); MaxUint64 is not used. Success advances the counter;
   authentication failure does not.
-- A failed noise message or Split preserves prior state and ownership; Close and Destroy are
-  idempotent. Static keys are borrowed and their owner must keep them live until the handshake
+- A failed noise message or Split preserves prior state and ownership, but for a refusal of the
+  second message of a hybrid handshake, which closes the state of the initiator (CRYPTO). Close and
+  Destroy are idempotent. Static keys are borrowed and their owner must keep them live until the handshake
   ends. HandshakeState does not support concurrent operations. secmem does not erase inaccessible
   copies inside AEAD, HMAC, HKDF or big-integer libraries; complete heap erasure is not claimed.
 - Dial, DialPeer, Accept and AcceptWithConfig take socket ownership at entry: any configuration,
@@ -245,8 +271,10 @@ English | [Русский](../ru/LIMITATIONS.md)
   required I/O deadline failure and nonce exhaustion close the entire link and both ciphers.
   Later calls return the first terminal error without I/O. ErrUnconfirmed is a nonfatal
   exception. These failures give no availability against a neighbour that breaks the connection.
-- There is no version negotiation or automatic fallback. Link version 4 rejects former first
-  bytes 0 and 1 and draft version 3. Nodes, clients, helpers and observers update together;
+- There is no version negotiation or automatic fallback. A link takes one first byte, 0x05 with the
+  KEM or 0x04 without it, and rejects the other of the two, the former 0 and 1 and draft version 3. A
+  node or a client with another -link-kem builds no link with the network. Nodes, clients, helpers and
+  observers update together;
   the cell version, cards and end-to-end records do not change. A full rollout, suite switch
   or rollback needs a complete verified-cohort stop barrier: clients, then relays, every old
   pod gone before new startup, and fresh enrollment. Unexpected workloads or unhealthy nodes

@@ -32,6 +32,8 @@
 
 ## Results
 
+Every series below was recorded over the classical link (a 528-byte handshake). On c25519 the link is now hybrid, and its cost has not been measured ([EXPERIMENT](docs/en/EXPERIMENT.md#the-link-of-the-testbed)).
+
 A passive observer sees only when frames cross the entry link and the last link between relays. It
 counts frames per time window for every flow and correlates every entry flow with every exit flow.
 The window is the observer's choice, so both 10 ms and 100 ms are scored and the figure takes the
@@ -354,8 +356,10 @@ Threat modelling follows the FSTEC methodology of 2021-02-05; scenarios are name
 
 | Suite | Primitives | Checked against |
 |---|---|---|
-| `c25519`, the default | X25519, XChaCha20-Poly1305, Ed25519 | the conformance tests; signing against RFC 8032 |
+| `c25519`, the default | X25519, XChaCha20-Poly1305, Ed25519; ML-KEM-1024 as well in the link handshake | the conformance tests; signing against RFC 8032; ML-KEM against the Wycheproof vectors |
 | `gost`, `-suite gost` | VKO GOST R 34.10-2012, Kuznyechik-MGM, Streebog | the conformance tests; the known-answer examples of its standards |
+
+On `c25519` the link handshake between neighbours is hybrid (X25519 and ML-KEM-1024, the Noise HFS extension): a recorded link does not open while at least one of the two halves holds, under the assumptions of [CRYPTO](docs/en/CRYPTO.md) ("Hybrid link handshake"); there is no ready proof of these exact patterns. `-link-kem none` turns the measure off, and every node and client of a network must be set alike. GOST, circuit setup, the end-to-end layer and the signatures stay classical ([LIMITATIONS](docs/en/LIMITATIONS.md)).
 
 All primitives sit behind a single `CryptoProvider` interface. The default suite keeps results comparable with international work; a difference between the two points at the suite, not at the harness. See [docs/en/CRYPTO.md](docs/en/CRYPTO.md).
 
