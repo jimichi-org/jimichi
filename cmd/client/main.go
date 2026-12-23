@@ -124,14 +124,10 @@ func main() {
 	if err != nil {
 		logger.Fatal(err)
 	}
-	kem, err := parseLinkKEM(provider, *linkKEM)
-	if err != nil {
-		logger.Fatal(err)
+	kem, code := chooseLinkKEM(provider, *linkKEM, logger)
+	if code != 0 {
+		os.Exit(1)
 	}
-	if err := link.CheckKEM(provider, kem); err != nil {
-		logger.Fatalf("link KEM: %v", err)
-	}
-	warnClassical(provider, kem, logger)
 	addrs := splitList(*nodes)
 	if err := checkNodes(provider, addrs, *hops, *infoPort); err != nil {
 		logger.Fatal(err)
@@ -192,6 +188,24 @@ func main() {
 	}
 }
 
+// the choice of -link-kem checked and working, or the exit code of a -peer
+// client with the reason logged
+func chooseLinkKEM(p jcrypto.CryptoProvider, name string, logger *log.Logger) (link.KEM, int) {
+	k, err := parseLinkKEM(p, name)
+	if err != nil {
+		logger.Print(err)
+		return 0, exitFlags
+	}
+	if err := link.CheckKEM(p, k); err != nil {
+		logger.Printf("link KEM: %v", err)
+		return 0, 1
+	}
+	if k == link.KEMNone && p.Suite() == jcrypto.SuiteC25519 {
+		logger.Print("WARNING: -link-kem none, a link recorded today opens once X25519 falls")
+	}
+	return k, 0
+}
+
 func parseLinkKEM(p jcrypto.CryptoProvider, name string) (link.KEM, error) {
 	k, err := link.ParseKEM(name)
 	if err != nil {
@@ -201,12 +215,6 @@ func parseLinkKEM(p jcrypto.CryptoProvider, name string) (link.KEM, error) {
 		return 0, fmt.Errorf("-link-kem %s on suite %s: %w", name, p.Suite(), err)
 	}
 	return k, nil
-}
-
-func warnClassical(p jcrypto.CryptoProvider, k link.KEM, logger *log.Logger) {
-	if k == link.KEMNone && p.Suite() == jcrypto.SuiteC25519 {
-		logger.Print("WARNING: -link-kem none, a link recorded today opens once X25519 falls")
-	}
 }
 
 type circuit interface {

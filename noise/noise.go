@@ -770,6 +770,10 @@ func (st *step) mix(sec *secmem.Buffer, ctx jcrypto.Context) error {
 	return nil
 }
 
+func holds(b *secmem.Buffer, size int) bool {
+	return b != nil && len(b.Bytes()) == size
+}
+
 func (st *step) sendKEMKey() ([]byte, error) {
 	if st.hs.e1 != nil || st.e1 != nil {
 		return nil, ErrPattern
@@ -778,7 +782,7 @@ func (st *step) sendKEMKey() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if seed == nil || len(seed.Bytes()) != st.hs.kem.PrivateKeySize || len(pub) != st.hs.kem.PublicKeySize {
+	if !holds(seed, st.hs.kem.PrivateKeySize) || len(pub) != st.hs.kem.PublicKeySize {
 		if seed != nil {
 			seed.Release()
 		}
@@ -807,7 +811,7 @@ func (st *step) sendKEMSecret() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if sec == nil || len(ct) != st.hs.kem.CiphertextSize {
+	if !holds(sec, st.hs.kem.SecretSize) || len(ct) != st.hs.kem.CiphertextSize {
 		if sec != nil {
 			sec.Release()
 		}
@@ -832,6 +836,12 @@ func (st *step) receiveKEMSecret(c []byte) error {
 	sec, err := st.hs.p.Decapsulate(st.hs.e1, ct)
 	if err != nil {
 		return err
+	}
+	if !holds(sec, st.hs.kem.SecretSize) {
+		if sec != nil {
+			sec.Release()
+		}
+		return ErrConfig
 	}
 	return st.mix(sec, jcrypto.Context{})
 }

@@ -218,16 +218,10 @@ func prelude(f peerFlags, logger *log.Logger) (*peerSetup, int) {
 		logger.Print(err)
 		return nil, 1
 	}
-	kem, err := parseLinkKEM(p, f.linkKEM)
-	if err != nil {
-		logger.Print(err)
-		return nil, exitFlags
+	kem, code := chooseLinkKEM(p, f.linkKEM, logger)
+	if code != 0 {
+		return nil, code
 	}
-	if err := link.CheckKEM(p, kem); err != nil {
-		logger.Printf("link KEM: %v", err)
-		return nil, 1
-	}
-	warnClassical(p, kem, logger)
 	addrs, exit, err := checkPeer(p, f)
 	if err != nil {
 		logger.Print(err)

@@ -64,6 +64,7 @@ type kemProvider struct {
 	info        *jcrypto.KEMInfo
 	publicKey   func([]byte) []byte
 	sealed      func(*secmem.Buffer, []byte) (*secmem.Buffer, []byte)
+	opened      func(*secmem.Buffer) *secmem.Buffer
 	agreed      func(*secmem.Buffer)
 	decapsulate error
 }
@@ -98,7 +99,11 @@ func (p *kemProvider) Decapsulate(priv *secmem.Buffer, ct []byte) (*secmem.Buffe
 	if p.decapsulate != nil {
 		return nil, p.decapsulate
 	}
-	return p.CryptoProvider.Decapsulate(priv, ct)
+	k, err := p.CryptoProvider.Decapsulate(priv, ct)
+	if err == nil && p.opened != nil {
+		k = p.opened(k)
+	}
+	return k, err
 }
 
 func (p *kemProvider) NoiseDH(priv *secmem.Buffer, pub []byte) (*secmem.Buffer, error) {
@@ -375,6 +380,49 @@ func TestHybridRefusesABadKEMValueUnderAGenuineTag(t *testing.T) {
 				t.Fatal("the refusal kept a secret")
 			}
 		})
+	})
+}
+
+// a KEM that hands out less than it declares must not pass for a hybrid
+func TestHybridRefusesASecretOfAnotherSize(t *testing.T) {
+	eachHybrid(t, func(t *testing.T, name string, pattern Pattern) {
+		for _, n := range []int{0, 1, 31, 33} {
+			var wrong *secmem.Buffer
+			swap := func(k *secmem.Buffer) *secmem.Buffer {
+				k.Release()
+				if n == 0 {
+					return nil
+				}
+				b, err := secmem.New(n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wrong = b
+				return b
+			}
+			kept := func() bool { return wrong != nil && wrong.Bytes() != nil }
+
+			h := newHybridPair(t, pattern)
+			read(t, h.resp, write(t, h.ini, nil))
+			before, held := image(h.resp), h.heldR.live()
+			h.pr.sealed = func(k *secmem.Buffer, ct []byte) (*secmem.Buffer, []byte) { return swap(k), ct }
+			if answer, err := h.resp.WriteMessage(nil); answer != nil || !errors.Is(err, ErrConfig) {
+				t.Fatalf("%d bytes from Encapsulate: WriteMessage = %v, want %v and no answer", n, err, ErrConfig)
+			}
+			assertImage(t, h.resp, before)
+			if h.heldR.live() != held || kept() {
+				t.Fatalf("%d bytes from Encapsulate: the refusal left a secret", n)
+			}
+
+			h.pr.sealed = nil
+			h.pi.opened = swap
+			if _, err := h.ini.ReadMessage(write(t, h.resp, nil)); !errors.Is(err, ErrConfig) {
+				t.Fatalf("%d bytes from Decapsulate: ReadMessage = %v, want %v", n, err, ErrConfig)
+			}
+			if h.heldI.live() != 0 || kept() {
+				t.Fatalf("%d bytes from Decapsulate: the refusal left a secret", n)
+			}
+		}
 	})
 }
 

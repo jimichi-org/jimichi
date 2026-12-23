@@ -89,18 +89,28 @@ func CheckKEM(p jcrypto.CryptoProvider, k KEM) error {
 	if err != nil {
 		return err
 	}
+	if priv == nil {
+		return errKEMRound
+	}
 	defer priv.Release()
 	sent, ct, err := p.Encapsulate(pub)
 	if err != nil {
 		return err
+	}
+	if sent == nil {
+		return errKEMRound
 	}
 	defer sent.Release()
 	got, err := p.Decapsulate(priv, ct)
 	if err != nil {
 		return err
 	}
+	if got == nil {
+		return errKEMRound
+	}
 	defer got.Release()
-	if !got.Equal(sent) {
+	// two short secrets can be equal as well
+	if len(got.Bytes()) != mlkem1024.SecretSize || !got.Equal(sent) {
 		return errKEMRound
 	}
 	return nil

@@ -28,6 +28,8 @@ type kemSpy struct {
 	// a public key or a ciphertext other than the genuine one
 	publicKey, ciphertext func([]byte) []byte
 	fail                  string
+	// a secret of either side in place of the genuine one
+	secret func(*secmem.Buffer) *secmem.Buffer
 
 	mu                                    sync.Mutex
 	generated, encapsulated, decapsulated int
@@ -80,6 +82,10 @@ func (p *kemSpy) Encapsulate(pub []byte) (*secmem.Buffer, []byte, error) {
 	if err == nil && p.ciphertext != nil {
 		ct = p.ciphertext(ct)
 	}
+	if err == nil && p.secret != nil {
+		k = p.secret(k)
+		p.count(new(int), k)
+	}
 	return k, ct, err
 }
 
@@ -89,6 +95,10 @@ func (p *kemSpy) Decapsulate(priv *secmem.Buffer, ct []byte) (*secmem.Buffer, er
 	}
 	k, err := p.CryptoProvider.Decapsulate(priv, ct)
 	p.count(&p.decapsulated, k)
+	if err == nil && p.secret != nil {
+		k = p.secret(k)
+		p.count(new(int), k)
+	}
 	return k, err
 }
 
@@ -281,6 +291,22 @@ func TestCheckKEM(t *testing.T) {
 	p := &kemSpy{CryptoProvider: c, ciphertext: func(ct []byte) []byte { ct[9] ^= 1; return ct }}
 	if err := CheckKEM(p, KEMDefault); !errors.Is(err, errKEMRound) || p.live() != 0 {
 		t.Errorf("a KEM that disagrees with itself: %v, %d secrets live", err, p.live())
+	}
+	for _, n := range []int{0, 1, 31, 33} {
+		p := &kemSpy{CryptoProvider: c, secret: func(k *secmem.Buffer) *secmem.Buffer {
+			k.Release()
+			if n == 0 {
+				return nil
+			}
+			b, err := secmem.New(n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}}
+		if err := CheckKEM(p, KEMDefault); !errors.Is(err, errKEMRound) || p.live() != 0 {
+			t.Errorf("both sides agree on %d bytes: %v, %d secrets live", n, err, p.live())
+		}
 	}
 }
 
