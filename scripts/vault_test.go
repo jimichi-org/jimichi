@@ -85,6 +85,7 @@ case "$args" in
   "config current-context") echo "${CONTEXT:-kind-jimichi}" ;;
   "config view --minify"*) printf 'https://127.0.0.1:16443' ;;
   "get nodes "*) printf 'jimichi-control-plane||True\njimichi-worker||True\njimichi-worker2||True\n' ;;
+  *"get configmap jimichi-config "*link_kem*) printf suite ;;
   *"get configmap jimichi-config "*) printf c25519 ;;
   *"get configmap jimichi-ca "*) printf 'c25519:anchor' ;;
   *"get deployments,replicasets,"*) inventory ;;
@@ -99,8 +100,8 @@ case "$args" in
   *"get pods -l app=relay "*) for i in 1 2 3 4 5; do echo "relay-$i-x"; done ;;
   *"get pods -l app=client "*)
     for c in a b; do [ -e "$STAND/$c.deployed" ] && echo "client-$c-$(st $c.gen 0)"; done; true ;;
-  *"get pod relay-"*"-o go-template"*) printf '1|relay|-suite;$(JIMICHI_SUITE);|jimichi-config/suite' ;;
-  *"get pod client-"*"-o go-template"*) printf '1|client|-suite;$(JIMICHI_SUITE);|jimichi-config/suite' ;;
+  *"get pod relay-"*"-o go-template"*) printf '1|relay|-suite;$(JIMICHI_SUITE);-link-kem;$(JIMICHI_LINK_KEM);|jimichi-config/suite|jimichi-config/link_kem' ;;
+  *"get pod client-"*"-o go-template"*) printf '1|client|-suite;$(JIMICHI_SUITE);-link-kem;$(JIMICHI_LINK_KEM);|jimichi-config/suite|jimichi-config/link_kem' ;;
   *"logs pod/relay-"*) echo "2026/11/27 12:00:00 relay listening on 0.0.0.0:9000 suite=c25519, link_kem=mlkem1024, roster 5" ;;
   *"get deployment client-"*)
     [ -e "$STAND/$which.deployed" ] || exit 1
@@ -411,7 +412,7 @@ func vaultDemo(t *testing.T, args []string, env ...string) vaultRun {
 		name, _, _ := strings.Cut(kv, "=")
 		switch strings.ToUpper(name) {
 		case "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "SHELLOPTS", "BASHOPTS", "BASH_ENV", "ENV", "CDPATH",
-			"KUBECONFIG", "JIMICHI", "JIMICHI_CONTEXT", "JIMICHI_HEALTHY_NODES", "SUITE", "CLUSTER", "NAMESPACE", "INTRODUCE":
+			"KUBECONFIG", "JIMICHI", "JIMICHI_CONTEXT", "JIMICHI_HEALTHY_NODES", "SUITE", "LINK_KEM", "CLUSTER", "NAMESPACE", "INTRODUCE":
 			continue
 		}
 		if strings.HasPrefix(strings.ToUpper(name), "VAULT_") {

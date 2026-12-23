@@ -2427,13 +2427,20 @@ is indistinguishable from it.
   until deliberately restarted from the same revision. Rollback selects the previous binaries,
   images, helpers and observers, then repeats the same barrier and fresh enrollment; a rolling
   restart is not rollback evidence.
-- ConfigMap jimichi-config holds the public suite field. All five relays and both clients take
-  JIMICHI_SUITE from it and explicit `-suite $(JIMICHI_SUITE)` arguments. The suite also selects
-  enrollment and helpers; a missing ConfigMap prevents pods from silently starting with a
-  default. Relay suite selection is checked before enrollment. Deployment evidence ties the
-  ConfigMap value, arguments and environment of all seven current pods, relay suite startup
-  lines with the link KEM of the suite (link_kem=mlkem1024 on c25519, none on GOST; the manifests do
-  not set the flag), fresh anchor and verified descriptors to a successful three-hop conversation.
+- ConfigMap jimichi-config holds the public fields suite and link_kem. All five relays and both
+  clients take JIMICHI_SUITE and JIMICHI_LINK_KEM from it and explicit `-suite $(JIMICHI_SUITE)` and
+  `-link-kem $(JIMICHI_LINK_KEM)` arguments. The suite also selects enrollment and helpers; without
+  the ConfigMap or either of its keys no pod silently starts with a default. Relay suite selection
+  is checked before enrollment. Deployment evidence ties the ConfigMap values, arguments and
+  environment of all seven current pods, relay startup lines with the suite and the link KEM that
+  follows from the two, fresh anchor and verified descriptors to a successful three-hop
+  conversation.
+- The variable LINK_KEM sets the KEM of the links of the stand: suite (the default: ML-KEM-1024 on
+  c25519, no KEM on GOST), mlkem1024 (refused on GOST before the barrier) or none. `LINK_KEM=none
+  make redeploy` brings up c25519 over the classical link, `make redeploy` returns to the hybrid
+  one. The change goes through the same barrier and concerns the whole network at once; the WARNING
+  of nodes and clients about `-link-kem none` is expected then. `make enroll` and `make vault-demo`
+  run with the same SUITE and LINK_KEM: they hold them to the ConfigMap.
 - Network profiles (EXPERIMENT, "Network profiles") in kind: `NET_PROFILE=wan30 make netem` or
   `NET_PROFILE=wan100 bash scripts/e2e.sh`. scripts/netem.sh kind finds the host side veth of every
   running relay and client pod (the route to the pod's address in the node's netns, the address

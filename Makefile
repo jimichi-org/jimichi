@@ -1,8 +1,9 @@
 CLUSTER ?= jimichi
 NAMESPACE ?= jimichi
 SUITE ?= c25519
+LINK_KEM ?= suite
 NET_PROFILE ?= lan
-export CLUSTER NAMESPACE SUITE NET_PROFILE
+export CLUSTER NAMESPACE SUITE LINK_KEM NET_PROFILE
 
 .PHONY: check test lint images kind-up kind-load deploy enroll introduce up redeploy start stop down logs stats sweep vault-demo netem-image netem netem-check netem-clear netem-lab-up netem-lab-down sweep-profiles
 

@@ -123,6 +123,27 @@ func confined(t *testing.T, m manifest, wants []want) {
 	}
 }
 
+// the client with a foreign anchor runs outside the manifests and is set up as
+// the clients of the stand are
+func TestDeploymentHandsTheLinkKEMOver(t *testing.T) {
+	b, err := os.ReadFile(script(t, "e2e.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`--from-literal=suite="$SUITE" --from-literal=link_kem="$LINK_KEM"`, `"-suite", "$SUITE", "-link-kem", "$LINK_KEM", "-ca", "$foreign"`} {
+		if strings.Count(string(b), want) != 1 {
+			t.Errorf("e2e.sh: want %s once", want)
+		}
+	}
+	mk, err := os.ReadFile(filepath.Join("..", "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(mk), "\nLINK_KEM ?= suite\n") || !regexp.MustCompile(`(?m)^export .*\bLINK_KEM\b`).Match(mk) {
+		t.Error("the Makefile does not hand LINK_KEM over with the default suite")
+	}
+}
+
 func explicitSuite(t *testing.T, m manifest) {
 	t.Helper()
 	if got := flagValue(argsOf(t, m), "-suite"); got != "$(JIMICHI_SUITE)" {
@@ -130,6 +151,12 @@ func explicitSuite(t *testing.T, m manifest) {
 	}
 	if !regexp.MustCompile(`name: JIMICHI_SUITE\s+valueFrom:\s+configMapKeyRef: \{name: jimichi-config, key: suite\}`).MatchString(m.text) {
 		t.Errorf("%s: no jimichi-config/suite environment source", m.name)
+	}
+	if got := flagValue(argsOf(t, m), "-link-kem"); got != "$(JIMICHI_LINK_KEM)" {
+		t.Errorf("%s: -link-kem %q, want ConfigMap environment reference", m.name, got)
+	}
+	if !regexp.MustCompile(`name: JIMICHI_LINK_KEM\s+valueFrom:\s+configMapKeyRef: \{name: jimichi-config, key: link_kem\}`).MatchString(m.text) {
+		t.Errorf("%s: no jimichi-config/link_kem environment source", m.name)
 	}
 }
 

@@ -1,13 +1,43 @@
 # sourced by deployment entry points after lib.sh
 CLUSTER="${CLUSTER:-jimichi}"
 SUITE="${SUITE:-c25519}"
-export CLUSTER NAMESPACE SUITE
+# the KEM of every link of the stand: suite, the default of nodes and clients,
+# mlkem1024 or none
+LINK_KEM="${LINK_KEM:-suite}"
+export CLUSTER NAMESPACE SUITE LINK_KEM
 
 require_suite() {
   case "$SUITE" in
     c25519|gost) ;;
     *) echo "unsupported SUITE=$SUITE; choose c25519 or gost" >&2; return 1 ;;
   esac
+  case "$LINK_KEM" in
+    suite|none) ;;
+    mlkem1024) [ "$SUITE" = c25519 ] || { echo "LINK_KEM=mlkem1024 needs SUITE=c25519; $SUITE has no KEM" >&2; return 1; } ;;
+    *) echo "unsupported LINK_KEM=$LINK_KEM; choose suite, mlkem1024 or none" >&2; return 1 ;;
+  esac
+}
+
+# the link_kem a relay prints when it starts
+started_link_kem() {
+  if [ "$SUITE" = c25519 ] && [ "$LINK_KEM" != none ]; then echo mlkem1024; else echo none; fi
+}
+
+# the flag stands once among the arguments of the pod and takes its value from
+# the environment
+one_config_flag() {
+  local pod="$1" flag="$2" value="$3" flags=0
+  shift 3
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "$flag" ]; then
+      [ "${2:-}" = "$value" ] || { echo "Pod/$pod has a conflicting ${flag#-} flag" >&2; return 1; }
+      flags=$((flags + 1))
+    fi
+    [[ "$1" != "$flag"=* ]] || { echo "Pod/$pod has a conflicting ${flag#-} flag" >&2; return 1; }
+    shift
+  done
+  [ "$flags" -ne 0 ] || { echo "Pod/$pod lacks the explicit ConfigMap ${flag#-} argument" >&2; return 1; }
+  [ "$flags" -eq 1 ] || { echo "Pod/$pod has a conflicting ${flag#-} flag: it stands $flags times, want it exactly once" >&2; return 1; }
 }
 
 healthy_nodes() {
@@ -213,32 +243,29 @@ deployment_barrier() {
 }
 
 assert_suite_pods() {
-  local class="$1" count="$2" config pods pod row logs state name args source extra i flags link_kem=none
+  local class="$1" count="$2" config pods pod row logs state name args source kem_source extra link_kem
   local arguments=()
-  # the manifests leave -link-kem to the suite
-  [ "$SUITE" != c25519 ] || link_kem=mlkem1024
+  link_kem=$(started_link_kem)
   config=$(kubectl -n "$NAMESPACE" get configmap jimichi-config -o jsonpath='{.data.suite}') || return 1
   [ "$config" = "$SUITE" ] || { echo "suite ConfigMap=$config, want $SUITE" >&2; return 1; }
+  config=$(kubectl -n "$NAMESPACE" get configmap jimichi-config -o jsonpath='{.data.link_kem}') || return 1
+  [ "$config" = "$LINK_KEM" ] || { echo "link_kem ConfigMap=$config, want $LINK_KEM" >&2; return 1; }
   pods=$(kubectl -n "$NAMESPACE" get pods -l "app=$class" -o go-template='{{range .items}}{{.metadata.name}}{{"\n"}}{{end}}') || return 1
   [ "$(printf '%s\n' "$pods" | awk 'NF { n++ } END { print n+0 }')" -eq "$count" ] || {
     echo "want exactly $count current $class Pods: $pods" >&2; return 1;
   }
   for pod in $pods; do
-    row=$(kubectl -n "$NAMESPACE" get pod "$pod" -o go-template='{{if .metadata.deletionTimestamp}}deleting{{end}}{{len .spec.containers}}{{range .spec.containers}}{{"|"}}{{.name}}{{"|"}}{{range .args}}{{.}}{{";"}}{{end}}{{"|"}}{{range .env}}{{if eq .name "JIMICHI_SUITE"}}{{.valueFrom.configMapKeyRef.name}}{{"/"}}{{.valueFrom.configMapKeyRef.key}}{{end}}{{end}}{{end}}') || return 1
-    IFS='|' read -r state name args source extra <<<"$row"
+    row=$(kubectl -n "$NAMESPACE" get pod "$pod" -o go-template='{{if .metadata.deletionTimestamp}}deleting{{end}}{{len .spec.containers}}{{range .spec.containers}}{{"|"}}{{.name}}{{"|"}}{{range .args}}{{.}}{{";"}}{{end}}{{"|"}}{{range .env}}{{if eq .name "JIMICHI_SUITE"}}{{.valueFrom.configMapKeyRef.name}}{{"/"}}{{.valueFrom.configMapKeyRef.key}}{{end}}{{end}}{{"|"}}{{range .env}}{{if eq .name "JIMICHI_LINK_KEM"}}{{.valueFrom.configMapKeyRef.name}}{{"/"}}{{.valueFrom.configMapKeyRef.key}}{{end}}{{end}}{{end}}') || return 1
+    IFS='|' read -r state name args source kem_source extra <<<"$row"
     IFS=';' read -r -a arguments <<<"$args"
-    flags=0
-    for ((i=0; i<${#arguments[@]}; i++)); do
-      if [ "${arguments[$i]}" = -suite ]; then
-        [ "${arguments[$((i+1))]:-}" = '$(JIMICHI_SUITE)' ] || { echo "Pod/$pod has a conflicting suite flag" >&2; return 1; }
-        flags=$((flags + 1))
-      fi
-      [[ "${arguments[$i]}" != -suite=* ]] || { echo "Pod/$pod has a conflicting suite flag" >&2; return 1; }
-    done
-    [ "$state" = 1 ] && [ "$name" = "$class" ] && [ "$flags" -eq 1 ] &&
-      [ "$source" = jimichi-config/suite ] && [ -z "$extra" ] || {
-        echo "Pod/$pod lacks the explicit ConfigMap suite argument: $row" >&2; return 1;
-      }
+    one_config_flag "$pod" -suite '$(JIMICHI_SUITE)' "${arguments[@]}" || return 1
+    one_config_flag "$pod" -link-kem '$(JIMICHI_LINK_KEM)' "${arguments[@]}" || return 1
+    [ "$state" = 1 ] && [ "$name" = "$class" ] && [ "$source" = jimichi-config/suite ] && [ -z "$extra" ] || {
+      echo "Pod/$pod lacks the explicit ConfigMap suite argument: $row" >&2; return 1;
+    }
+    [ "$kem_source" = jimichi-config/link_kem ] || {
+      echo "Pod/$pod lacks the explicit ConfigMap link-kem argument: $row" >&2; return 1;
+    }
     if [ "$class" = relay ]; then
       logs=$(kubectl -n "$NAMESPACE" logs "pod/$pod" -c relay) || return 1
       printf '%s\n' "$logs" | grep -E "relay listening on .* suite=$SUITE, link_kem=$link_kem," >/dev/null || {
@@ -246,7 +273,7 @@ assert_suite_pods() {
       }
     fi
   done
-  echo "suite $SUITE: $count $class Pods use explicit ConfigMap arguments"
+  echo "suite $SUITE, link_kem $LINK_KEM: $count $class Pods use explicit ConfigMap arguments"
 }
 
 assert_suite_anchor() {
