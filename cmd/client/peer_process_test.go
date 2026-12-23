@@ -621,6 +621,8 @@ func TestPeerFlagRefusalIsCodeTwoBeforeTheNetwork(t *testing.T) {
 		{"a mailbox off the list", []string{"-mailbox", "127.0.0.1:1"}},
 		{"a long message", []string{"-message", strings.Repeat("m", maxText+1)}},
 		{"a bad keymem", []string{"-keymem", "everything"}},
+		{"an unknown link KEM", []string{"-link-kem", "mlkem768"}},
+		{"ML-KEM on GOST", []string{"-suite", "gost", "-link-kem", "mlkem1024"}},
 	} {
 		extra := c.extra
 		t.Run(c.name, func(t *testing.T) {
@@ -665,6 +667,39 @@ func TestPeerWithoutAChainExitsOne(t *testing.T) {
 	if logsAnAddress(out, bed.addrs) {
 		t.Fatalf("the refusal names a node:\n%s", out)
 	}
+}
+
+// a client set to the classical link against hybrid nodes says so, builds no
+// circuit and tries nothing else; the start line of one set as the nodes are
+// names the KEM
+func TestPeerWithAnotherLinkKEMBuildsNoCircuit(t *testing.T) {
+	bed := newPeerBed(t, jcrypto.SuiteC25519)
+	accepted := func() (n uint64) {
+		for _, r := range bed.relays {
+			n += r.Stats().Snapshot().Accepted
+		}
+		return n
+	}
+	probed := accepted()
+	pr := bed.start(t, "classical", nil, "-harden=false", "-keymem", "none", "-link-kem", "none")
+	code := pr.exit(t, 60*time.Second)
+	out := pr.out.String()
+	if code != 1 || !strings.Contains(out, "refusing to build the circuit: "+link.ErrHandshake.Error()+"\n") {
+		t.Fatalf("exit code %d:\n%s", code, out)
+	}
+	if !strings.Contains(out, "WARNING: -link-kem none, ") || logsAnAddress(out, bed.addrs) {
+		t.Fatalf("no warning, or a line names a node:\n%s", out)
+	}
+	if n := accepted() - probed; n != 0 {
+		t.Fatalf("the nodes took %d cells of a client they refuse", n)
+	}
+
+	pr = bed.start(t, "hybrid", nil, "-harden=false", "-keymem", "none")
+	pr.admin(t)
+	if out := pr.out.String(); !regexp.MustCompile(`(?m) circuit of 3 hops among 3 listed nodes to the mailbox, request period \S+, link_kem=mlkem1024$`).MatchString(out) || strings.Contains(out, "-link-kem") {
+		t.Fatalf("the start of a hybrid client:\n%s", out)
+	}
+	pr.stop(t)
 }
 
 // a circuit that cannot be built again within the rebuild bound ends the

@@ -120,12 +120,12 @@ func TestSealLagKnownAnswer(t *testing.T) {
 	}
 }
 
-// need = 2K x 96 KiB + Hops x 2K x 6 pages; at K = 2, 3 hops and 4 KiB pages
-// 393216 + 294912 = 688128 bytes
+// need = 2K x 104 KiB + Hops x 2K x 6 pages; at K = 2, 3 hops and 4 KiB pages
+// 425984 + 294912 = 720896 bytes
 func TestConversationMemlock(t *testing.T) {
 	need := memlockNeed(2, 3)
-	if page := os.Getpagesize(); page == 4096 && need != 688128 {
-		t.Errorf("need %d, want 688128", need)
+	if page := os.Getpagesize(); page == 4096 && need != 720896 {
+		t.Errorf("need %d, want 720896", need)
 	}
 	if err := conversationMemlock(2, 3, need-1, nil); err == nil || !strings.Contains(err.Error(), "2 conversations need") {
 		t.Errorf("a budget below the need: %v", err)

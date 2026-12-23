@@ -35,8 +35,8 @@ const (
 	maxConversationTime     = 4 * time.Minute
 
 	// copy of minPeerMemlock in cmd/client/peer.go, the pages one -peer
-	// client locks at its peak
-	peerMemlock = 96 << 10
+	// client locks at its peak: an upper bound here, where the link has no KEM
+	peerMemlock = 104 << 10
 	// keys of one circuit on one relay: the link it came in on and the one it
 	// leaves by, two cipher keys each, its cell key and a handshake in flight
 	relayCircuitPages = 6

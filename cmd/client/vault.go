@@ -20,6 +20,7 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/e2e"
+	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/noise"
 	"github.com/jimichi-org/jimichi/vault"
@@ -96,7 +97,7 @@ func runVaultPeer(set *peerSetup, f peerFlags, logger *log.Logger, stop <-chan o
 		return 1
 	}
 	va := newVaultAdmin(set.p, f, logger, exists)
-	va.listed = len(set.addrs)
+	va.listed, va.kem = len(set.addrs), set.kem
 	ln, err := net.Listen("tcp", f.admin)
 	if err != nil {
 		logger.Printf("admin: %v", err)
@@ -212,6 +213,7 @@ type vaultAdmin struct {
 	logger *log.Logger
 	now    func() time.Time
 	listed int
+	kem    link.KEM
 	// replaced in tests to refuse the pin
 	pairs func(*conversation.Conversation) pairing
 
@@ -664,7 +666,7 @@ func (va *vaultAdmin) start(req *handover, build, dial func() (conversation.Circ
 			va.notStarted(req, "circuit")
 			return nil, 1
 		}
-		va.logger.Printf("circuit of %d hops among %d listed nodes to the mailbox, request period %v", va.f.hops, va.listed, va.f.rate)
+		va.logger.Printf("circuit of %d hops among %d listed nodes to the mailbox, request period %v, link_kem=%s", va.f.hops, va.listed, va.f.rate, va.kem)
 		return va.attach(req, b.c, dial)
 	}
 }

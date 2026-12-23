@@ -46,6 +46,14 @@ func (p *recordingProvider) GenerateSigning() (*secmem.Buffer, []byte, error) {
 	return priv, pub, err
 }
 
+func (p *recordingProvider) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	priv, pub, err := p.CryptoProvider.GenerateKEM()
+	if err == nil {
+		p.record(priv)
+	}
+	return priv, pub, err
+}
+
 func TestFailedStartReleasesTheKeys(t *testing.T) {
 	inner, err := suite.New(jcrypto.SuiteC25519)
 	if err != nil {
@@ -80,8 +88,8 @@ func TestFailedStartReleasesTheKeys(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "listen") {
 				t.Fatalf("serveNode = %v, want a listen error", err)
 			}
-			if len(p.keys) != 3 {
-				t.Fatalf("%d keys made, want the static key, the identity key and the one of the key pair check", len(p.keys))
+			if len(p.keys) != 4 {
+				t.Fatalf("%d keys made, want the KEM key of the start check, the static key, the identity key and the one of the key pair check", len(p.keys))
 			}
 			for i, k := range p.keys {
 				if k.Bytes() != nil {

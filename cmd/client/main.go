@@ -50,6 +50,7 @@ func main() {
 	rate := flag.Duration("rate", 200*time.Millisecond, "cell period in fixed mode, the request period with -peer")
 	jitter := flag.Duration("jitter", 0, "random delay added before each cell")
 	suiteName := flag.String("suite", suite.Default.String(), "primitive suite: gost or c25519, must match the nodes")
+	linkKEM := flag.String("link-kem", link.KEMDefault.String(), "KEM of the link handshake: suite, mlkem1024 or none; suite is mlkem1024 on c25519 and none on gost, which has no KEM; it must be the same at every node and client, a side set otherwise is refused and nothing falls back; none leaves a recorded link of c25519 to X25519 alone")
 	harden := flag.Bool("harden", true, "disable core dumps and ptrace access for the process")
 	keymem := flag.String("keymem", "all", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero, secret")
 	auth := flag.Bool("auth", true, "verify the descriptor of every listed node against -ca before building the circuit; false takes the keys unverified")
@@ -78,7 +79,7 @@ func main() {
 		signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 		os.Exit(runPeer(peerFlags{
 			nodes: *nodes, mailbox: *mailboxAddr, admin: *admin, infoPort: *infoPort,
-			suite: *suiteName, keymem: *keymem, ca: *ca, mode: *mode, message: *message,
+			suite: *suiteName, linkKEM: *linkKEM, keymem: *keymem, ca: *ca, mode: *mode, message: *message,
 			hops: *hops, count: *count, missing: *missing, drainEvery: *drainEvery,
 			fixed: *fixed, auth: *auth, consistency: *consistency, harden: *harden, coverPuts: *coverPuts, respond: *respond,
 			rate: *rate, jitter: *jitter, cover: *cover, interval: *interval,
@@ -123,6 +124,14 @@ func main() {
 	if err != nil {
 		logger.Fatal(err)
 	}
+	kem, err := parseLinkKEM(provider, *linkKEM)
+	if err != nil {
+		logger.Fatal(err)
+	}
+	if err := link.CheckKEM(provider, kem); err != nil {
+		logger.Fatalf("link KEM: %v", err)
+	}
+	warnClassical(provider, kem, logger)
 	addrs := splitList(*nodes)
 	if err := checkNodes(provider, addrs, *hops, *infoPort); err != nil {
 		logger.Fatal(err)
@@ -157,6 +166,7 @@ func main() {
 		Chain:     chain,
 		CoverRate: *cover,
 		Jitter:    *jitter,
+		LinkKEM:   kem,
 	}
 	if *mode == "fixed" {
 		cfg.Mode = client.ConstantRate
@@ -175,10 +185,27 @@ func main() {
 	}
 	defer c.Close()
 
-	logger.Printf("circuit of %d hops among %d listed nodes, payload limit %d bytes, mode %s", len(chain), len(addrs), c.MaxPayload(), *mode)
+	logger.Printf("circuit of %d hops among %d listed nodes, payload limit %d bytes, mode %s, link_kem=%s", len(chain), len(addrs), c.MaxPayload(), *mode, kem)
 
 	if code, line := exchange(c, logger, []byte(*message), *count, *interval, sel.cause); code != 0 {
 		exit(code, line)
+	}
+}
+
+func parseLinkKEM(p jcrypto.CryptoProvider, name string) (link.KEM, error) {
+	k, err := link.ParseKEM(name)
+	if err != nil {
+		return 0, fmt.Errorf("-link-kem %w", err)
+	}
+	if k, err = k.Resolve(p); err != nil {
+		return 0, fmt.Errorf("-link-kem %s on suite %s: %w", name, p.Suite(), err)
+	}
+	return k, nil
+}
+
+func warnClassical(p jcrypto.CryptoProvider, k link.KEM, logger *log.Logger) {
+	if k == link.KEMNone && p.Suite() == jcrypto.SuiteC25519 {
+		logger.Print("WARNING: -link-kem none, a link recorded today opens once X25519 falls")
 	}
 }
 

@@ -25,6 +25,7 @@ import (
 	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/internal/fetch"
 	"github.com/jimichi-org/jimichi/internal/verify"
+	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/pki"
 )
@@ -37,9 +38,10 @@ const (
 	// the identity and F 2, a handshake up to 5, the ratchet up to 3. With
 	// -vault a draft not yet written adds its key and buffer, and a write while
 	// the session runs the key and the buffer of its read back: 23 at most, 24
-	// on GOST, since the first write comes before the pairing. An unlock or an
-	// init holds at most 17 before any circuit
-	minPeerMemlock = 96 << 10
+	// on GOST, since the first write comes before the pairing. The hybrid link
+	// handshake of a rebuild at that point adds 3 on c25519: 26, a sum of peaks.
+	// An unlock or an init holds at most 17 before any circuit
+	minPeerMemlock = 104 << 10
 
 	// how often one process may draw new middle hops after the first chain;
 	// past this it dials its last chain again however often that fails
@@ -77,7 +79,8 @@ var (
 
 type peerFlags struct {
 	nodes, mailbox, admin, infoPort string
-	suite, keymem, ca, mode         string
+	suite, linkKEM, keymem          string
+	ca, mode                        string
 	message, vault                  string
 	hops, count, missing            int
 	drainEvery                      int
@@ -91,6 +94,7 @@ type peerFlags struct {
 // what every start of -peer settles before the identity
 type peerSetup struct {
 	p     jcrypto.CryptoProvider
+	kem   link.KEM
 	addrs []string
 	exit  int
 	trust pki.Policy
@@ -132,7 +136,7 @@ func runPeer(f peerFlags, logger *log.Logger, stop <-chan os.Signal) int {
 		logger.Printf("refusing to build the circuit: %s", peerCause(err))
 		return 1
 	}
-	logger.Printf("circuit of %d hops among %d listed nodes to the mailbox, request period %v", f.hops, len(set.addrs), f.rate)
+	logger.Printf("circuit of %d hops among %d listed nodes to the mailbox, request period %v, link_kem=%s", f.hops, len(set.addrs), f.rate, set.kem)
 
 	conv, err := startConversation(p, f, logger, id, capability, first, r.rebuild)
 	if err != nil {
@@ -214,6 +218,16 @@ func prelude(f peerFlags, logger *log.Logger) (*peerSetup, int) {
 		logger.Print(err)
 		return nil, 1
 	}
+	kem, err := parseLinkKEM(p, f.linkKEM)
+	if err != nil {
+		logger.Print(err)
+		return nil, exitFlags
+	}
+	if err := link.CheckKEM(p, kem); err != nil {
+		logger.Printf("link KEM: %v", err)
+		return nil, 1
+	}
+	warnClassical(p, kem, logger)
 	addrs, exit, err := checkPeer(p, f)
 	if err != nil {
 		logger.Print(err)
@@ -227,7 +241,7 @@ func prelude(f peerFlags, logger *log.Logger) (*peerSetup, int) {
 	if !f.auth {
 		logger.Print("WARNING: -auth=false, node keys are taken unverified from whoever answers the descriptor request")
 	}
-	return &peerSetup{p: p, addrs: addrs, exit: exit, trust: trust}, 0
+	return &peerSetup{p: p, kem: kem, addrs: addrs, exit: exit, trust: trust}, 0
 }
 
 func peerRoute(set *peerSetup, f peerFlags, logger *log.Logger) *route {
@@ -240,7 +254,7 @@ func peerRoute(set *peerSetup, f peerFlags, logger *log.Logger) *route {
 			rnd: rand.Reader, now: time.Now,
 		},
 		dial: func(chain []client.Node) (conversation.Circuit, error) {
-			c, err := client.Dial(client.Config{Provider: set.p, Chain: chain, Jitter: f.jitter})
+			c, err := client.Dial(client.Config{Provider: set.p, Chain: chain, Jitter: f.jitter, LinkKEM: set.kem})
 			if err != nil {
 				return nil, err
 			}

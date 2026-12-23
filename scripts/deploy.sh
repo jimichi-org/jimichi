@@ -213,8 +213,10 @@ deployment_barrier() {
 }
 
 assert_suite_pods() {
-  local class="$1" count="$2" config pods pod row logs state name args source extra i flags
+  local class="$1" count="$2" config pods pod row logs state name args source extra i flags link_kem=none
   local arguments=()
+  # the manifests leave -link-kem to the suite
+  [ "$SUITE" != c25519 ] || link_kem=mlkem1024
   config=$(kubectl -n "$NAMESPACE" get configmap jimichi-config -o jsonpath='{.data.suite}') || return 1
   [ "$config" = "$SUITE" ] || { echo "suite ConfigMap=$config, want $SUITE" >&2; return 1; }
   pods=$(kubectl -n "$NAMESPACE" get pods -l "app=$class" -o go-template='{{range .items}}{{.metadata.name}}{{"\n"}}{{end}}') || return 1
@@ -239,8 +241,8 @@ assert_suite_pods() {
       }
     if [ "$class" = relay ]; then
       logs=$(kubectl -n "$NAMESPACE" logs "pod/$pod" -c relay) || return 1
-      printf '%s\n' "$logs" | grep -E "relay listening on .* suite=$SUITE," >/dev/null || {
-        echo "Pod/$pod startup log does not identify suite=$SUITE" >&2; return 1;
+      printf '%s\n' "$logs" | grep -E "relay listening on .* suite=$SUITE, link_kem=$link_kem," >/dev/null || {
+        echo "Pod/$pod startup log does not identify suite=$SUITE with link_kem=$link_kem" >&2; return 1;
       }
     fi
   done
