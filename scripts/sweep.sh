@@ -194,6 +194,13 @@ if [ "$settle" -gt 0 ]; then
 	sleep "$settle"
 fi
 
+# a bind mount on Linux keeps the owner of the host directory, and the user of
+# the image cannot write there; Docker Desktop maps it by itself
+user_args=()
+if [ "$(uname -s)" = Linux ]; then
+	user_args=(--user "$(id -u):$(id -g)")
+fi
+
 load_args=()
 lo=""
 hi=""
@@ -213,7 +220,7 @@ fi
 
 lab_code=0
 if [ -n "${NET_PROFILES:-}" ]; then
-	MSYS_NO_PATHCONV=1 docker run --rm --ulimit memlock=-1 --cap-drop ALL --network container:jimichi-netns -v "$(pwd)/$out_dir:/out" jimichi/lab:dev -out /out -rev "$rev" -net "$NET_PROFILES" ${load_args[@]+"${load_args[@]}"} "$@" || lab_code=$?
+	MSYS_NO_PATHCONV=1 docker run --rm --ulimit memlock=-1 --cap-drop ALL --network container:jimichi-netns ${user_args[@]+"${user_args[@]}"} -v "$(pwd)/$out_dir:/out" jimichi/lab:dev -out /out -rev "$rev" -net "$NET_PROFILES" ${load_args[@]+"${load_args[@]}"} "$@" || lab_code=$?
 	down_code=0
 	down=yes
 	bash "$netem" lab-down "$stamp" || down_code=$?
@@ -224,7 +231,7 @@ else
 	# the conversation set locks the keys of every client and relay of a run, more
 	# than the default memlock limit of a container; an echo run that passed never
 	# reached that limit, so lifting it moves none
-	MSYS_NO_PATHCONV=1 docker run --rm --ulimit memlock=-1 -v "$(pwd)/$out_dir:/out" jimichi/lab:dev -out /out -rev "$rev" ${load_args[@]+"${load_args[@]}"} "$@" || lab_code=$?
+	MSYS_NO_PATHCONV=1 docker run --rm --ulimit memlock=-1 ${user_args[@]+"${user_args[@]}"} -v "$(pwd)/$out_dir:/out" jimichi/lab:dev -out /out -rev "$rev" ${load_args[@]+"${load_args[@]}"} "$@" || lab_code=$?
 fi
 
 # the offset again after the sets: a record whose clock drifted away from the

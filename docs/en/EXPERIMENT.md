@@ -127,7 +127,7 @@ planned.
 
 The cooperative assay ([#24](https://github.com/jimichi-org/jimichi/issues/24)) compares exact
 representations of three client circuit cell keys in voluntarily exported Go Object payloads.
-Its registered series is complete ([results and provenance](../../README.md#cooperative-key-memory-results)). External acquisition, disk/swap searches,
+Its registered series is complete ([results and provenance](RESULTS.md#cooperative-key-memory-results)). External acquisition, disk/swap searches,
 other secrets and recorded-traffic decryption remain unmeasured
 ([#192](https://github.com/jimichi-org/jimichi/issues/192), block 4).
 
@@ -482,7 +482,7 @@ The values of K1-K4 and the distribution of H_peak from K1 are written here befo
   marked runs with its 95% interval and the corridor verdict; for silent the median of D without the
   marked runs with its 95% interval, no corridor; a `load outcome rho` line at the end.
 
-The README rule. The code computes the first three rows; the last is applied at review from
+The README rule, which covers [RESULTS](RESULTS.md) as well. The code computes the first three rows; the last is applied at review from
 load_unchecked_runs, virtualized and clock_after of the summary and from the `.clock` file, whose
 verdict comes only after lab exits:
 
@@ -949,7 +949,7 @@ Zero observed primary outcomes imply neither zero population probability, equiva
 a safe relay-period threshold nor resistance to arbitrary active attacks. No contrast p-values
 or inferential intervals are published here; the registered method above remains unchanged.
 
-The [README](../../README.md#timing-mark-results) records the historical source commit, optimized
+[RESULTS](RESULTS.md#timing-mark-results) records the historical source commit, optimized
 Go 1.27.3 Linux/amd64 binary digest and load diagnostics. All 1920 before/after load samples are
 available; no load threshold or post-hoc exclusion was used. They describe shared-host conditions,
 not isolated load effects on timing or latency. Detector replay uses retained completed-frame
@@ -1486,7 +1486,7 @@ message.
 The implemented cooperative stage is `lab -set keymem` ([#24](https://github.com/jimichi-org/jimichi/issues/24)).
 The registered Go 1.27.3 series evaluated all 360 planned observations, 30 fresh processes per
 suite/policy/checkpoint, with no exclusions. Counts, binary provenance and host-load diagnostics
-are in the [README](../../README.md#cooperative-key-memory-results). It observes exposure during
+are in [RESULTS](RESULTS.md#cooperative-key-memory-results). It observes exposure during
 an instrumented production workload; it does not validate the full A5 model.
 
 The stretch target ([#158](https://github.com/jimichi-org/jimichi/issues/158)): the series is recorded at
@@ -2884,14 +2884,14 @@ comparison will be made: the conditions differ, and that will be stated.
 2. The observer compares the baseline and the registered measures. In the passive series,
    cover on top kept the AUC median at 1.000. With relay clocks the medians were 0.434-0.566
    across both windows. These are descriptive results from five runs per configuration.
-   [README](../../README.md). A live view is planned with the dashboard
+   [RESULTS](RESULTS.md#results). A live view is planned with the dashboard
    ([#21](https://github.com/jimichi-org/jimichi/issues/21)).
 
 3. The bandwidth multiplier against AUC curve. The published figure has no intervals; confidence
    intervals across runs are planned with the full series
    ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
 4. The cooperative client cell-key assay (`lab -set keymem`, block 4), with `none` and `all`
-   at three independent checkpoints. The registered series is complete ([results](../../README.md#cooperative-key-memory-results)); exact non-observation
+   at three independent checkpoints. The registered series is complete ([results](RESULTS.md#cooperative-key-memory-results)); exact non-observation
    in evaluated Object payloads does not establish erasure. Broader memory/disk/history scenarios
    remain unmeasured ([#192](https://github.com/jimichi-org/jimichi/issues/192)); known library
    copies remain listed in [CRYPTO](CRYPTO.md), "Known gaps". The stretch target, what the password
