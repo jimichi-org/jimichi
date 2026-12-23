@@ -12,28 +12,36 @@ import (
 	"github.com/jimichi-org/jimichi/link"
 )
 
-type countingKEM struct {
+type countingLinks struct {
 	jcrypto.CryptoProvider
-	generate, encapsulate, decapsulate atomic.Int64
+	generate, encapsulate, decapsulate, dh atomic.Int64
 }
 
-func (c *countingKEM) GenerateKEM() (*secmem.Buffer, []byte, error) {
+func (c *countingLinks) NoiseDH(priv *secmem.Buffer, peerPub []byte) (*secmem.Buffer, error) {
+	c.dh.Add(1)
+	return c.CryptoProvider.NoiseDH(priv, peerPub)
+}
+
+func (c *countingLinks) GenerateKEM() (*secmem.Buffer, []byte, error) {
 	c.generate.Add(1)
 	return c.CryptoProvider.GenerateKEM()
 }
 
-func (c *countingKEM) Encapsulate(pub []byte) (*secmem.Buffer, []byte, error) {
+func (c *countingLinks) Encapsulate(pub []byte) (*secmem.Buffer, []byte, error) {
 	c.encapsulate.Add(1)
 	return c.CryptoProvider.Encapsulate(pub)
 }
 
-func (c *countingKEM) Decapsulate(priv *secmem.Buffer, ct []byte) (*secmem.Buffer, error) {
+func (c *countingLinks) Decapsulate(priv *secmem.Buffer, ct []byte) (*secmem.Buffer, error) {
 	c.decapsulate.Add(1)
 	return c.CryptoProvider.Decapsulate(priv, ct)
 }
 
 // h links a circuit, each with one ML-KEM exchange: h of every operation a
-// circuit, none over the classical link. A client that closes right after its
+// circuit, none over the classical link. Only the handshakes of the links call
+// NoiseDH, each side once a token: NK has es and ee, 4 calls, and KK es, ss, ee
+// and se, 8, so a circuit of nk and h-1 kk makes 4 + 8(h-1). NK between the
+// relays would make 4h and NN 4 + 2(h-1). A client that closes right after its
 // echo breaks no circuit at a relay, and with the limits per source off no
 // relay refuses one of hundreds from one address
 func TestMeasureSetup(t *testing.T) {
@@ -59,7 +67,7 @@ func TestMeasureSetup(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p := &countingKEM{CryptoProvider: bare}
+		p := &countingLinks{CryptoProvider: bare}
 		var windows []bool
 		run, err := MeasureSetup(SetupConfig{Hops: c.hops, Suite: c.suite, LinkKEM: c.kem, Duration: long, Gap: time.Millisecond, provider: p,
 			OnWindow: func(open bool) { windows = append(windows, open) }})
@@ -77,6 +85,9 @@ func TestMeasureSetup(t *testing.T) {
 		want := n * int64(c.per)
 		if g, e, d := p.generate.Load(), p.encapsulate.Load(), p.decapsulate.Load(); g != want || e != want || d != want {
 			t.Errorf("%+v: %d generated, %d encapsulated, %d decapsulated, want %d of each", c, g, e, d, want)
+		}
+		if got, want := p.dh.Load(), n*int64(4+8*(c.hops-1)); got != want {
+			t.Errorf("%+v: %d agreements of the links, want %d of %s", c, got, want, c.modes)
 		}
 		last := time.Duration(-1)
 		for i, v := range run.Circuits {
