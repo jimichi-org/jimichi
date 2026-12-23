@@ -9,7 +9,16 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/jimichi-org/jimichi/link"
 )
+
+// the rows of the recorded series and of a new run compare only over one link
+func TestTheAssayStaysOnTheClassicalLink(t *testing.T) {
+	if linkKEM != link.KEMNone {
+		t.Fatalf("the assay runs over %v", linkKEM)
+	}
+}
 
 func TestReportAggregateOnlyExclusiveFiles(t *testing.T) {
 	r := newReport(validTestConfig())

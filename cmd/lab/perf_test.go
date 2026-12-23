@@ -877,8 +877,8 @@ func parseStamp(t *testing.T, v any) time.Time {
 func TestPerfStallKnownAnswer(t *testing.T) {
 	msec := func(v float64) time.Duration { return time.Duration(v * float64(time.Millisecond)) }
 	p := perfPlan{maxStall: msec(100), maxStallLatency: msec(25)}
-	if p.stallLimit("chain") != msec(100) || p.stallLimit("node") != msec(100) || p.stallLimit("latency") != msec(25) {
-		t.Fatalf("limits %v, %v, %v, want 100, 100 and 25 ms", p.stallLimit("chain"), p.stallLimit("node"), p.stallLimit("latency"))
+	if p.stallLimit("chain") != msec(100) || p.stallLimit("node") != msec(100) || p.stallLimit("latency") != msec(25) || p.stallLimit("setup") != msec(25) {
+		t.Fatalf("limits %v, %v, %v, %v, want 100, 100, 25 and 25 ms", p.stallLimit("chain"), p.stallLimit("node"), p.stallLimit("latency"), p.stallLimit("setup"))
 	}
 	beat := func(lost, late float64, ticks int64) perf.Beat {
 		return perf.Beat{LostNs: int64(msec(lost)), MaxLateNs: int64(msec(late)), Ticks: ticks}
