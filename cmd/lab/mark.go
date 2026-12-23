@@ -17,6 +17,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/metrics"
+	"github.com/jimichi-org/jimichi/link"
 )
 
 const markSchema = "mark-v1"
@@ -227,7 +228,7 @@ func markCommand(f markFlags, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "mark: output failure")
 		return 1
 	}
-	manifest := markManifest{Schema: markSchema, Version: 1, Revision: f.revision, Suite: f.suite, LinkKEM: lab.LinkKEM.String(), Environment: map[string]any{"goos": runtime.GOOS, "goarch": runtime.GOARCH, "go_version": runtime.Version(), "num_cpu": runtime.NumCPU(), "gomaxprocs": runtime.GOMAXPROCS(0)}, BaseSeed: f.seed, Repeats: f.repeats, Purpose: "recorded-preset", Slots: markMatrix(f.seed, f.repeats)}
+	manifest := markManifest{Schema: markSchema, Version: 1, Revision: f.revision, Suite: f.suite, LinkKEM: link.KEMNone.String(), Environment: map[string]any{"goos": runtime.GOOS, "goarch": runtime.GOARCH, "go_version": runtime.Version(), "num_cpu": runtime.NumCPU(), "gomaxprocs": runtime.GOMAXPROCS(0)}, BaseSeed: f.seed, Repeats: f.repeats, Purpose: "recorded-preset", Slots: markMatrix(f.seed, f.repeats)}
 	if f.repeats != 40 {
 		manifest.Purpose = "smoke-descriptive"
 	}

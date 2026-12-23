@@ -11,6 +11,7 @@ import (
 	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/metrics"
 	"github.com/jimichi-org/jimichi/lab/perf"
+	"github.com/jimichi-org/jimichi/link"
 )
 
 // medians and intervals rest on clean runs only; the order interval of the
@@ -32,16 +33,20 @@ func ciOf(v []float64, level float64) perfCI {
 }
 
 type perfSummary struct {
-	Environment perfEnv          `json:"environment"`
-	Plan        perfPlanOut      `json:"plan"`
-	Complete    bool             `json:"complete"`
-	Lines       []perfLine       `json:"lines"`
-	Saturation  []perfSaturation `json:"saturation"`
-	Suites      []perfSuiteCmp   `json:"suites"`
-	Cost        []perfCost       `json:"cost"`
-	Increments  []perfIncrement  `json:"increments"`
-	Scaling     []perfScaling    `json:"scaling"`
-	KeyMem      []perfKeyMem     `json:"keymem"`
+	Environment perfEnv     `json:"environment"`
+	Plan        perfPlanOut `json:"plan"`
+	Complete    bool        `json:"complete"`
+	// rows no cell of the plan holds, so no line counts them
+	Unplanned  int              `json:"unplanned_rows,omitempty"`
+	Lines      []perfLine       `json:"lines"`
+	Saturation []perfSaturation `json:"saturation"`
+	Suites     []perfSuiteCmp   `json:"suites"`
+	Cost       []perfCost       `json:"cost"`
+	Increments []perfIncrement  `json:"increments"`
+	Scaling    []perfScaling    `json:"scaling"`
+	KeyMem     []perfKeyMem     `json:"keymem"`
+	// only when the plan runs both links
+	KEM []perfKEM `json:"kem,omitempty"`
 	// whether the noise measure moves with the outcome, and which points
 	// would change if noisy runs stayed in
 	NoiseOutcome     []perfNoiseOutcome     `json:"noise_outcome"`
@@ -213,6 +218,28 @@ type perfKeyMem struct {
 	RepeatsForPower *int    `json:"repeats_for_power"`
 }
 
+// one link KEM against another at the same step; the interval of a claim is at
+// 1 - 0.05/m, that of an estimate at 0.95 and without a verdict
+type perfKEM struct {
+	Part            string   `json:"part"`
+	Metric          string   `json:"metric"`
+	Level           string   `json:"level"`
+	Suite           string   `json:"suite"`
+	LinkKEM         string   `json:"link_kem"`
+	Against         string   `json:"against"`
+	KeyMem          string   `json:"keymem"`
+	Pairs           int      `json:"pairs"`
+	DroppedPairs    int      `json:"dropped_pairs"`
+	Ratio           perfCI   `json:"ratio"`
+	Difference      perfCI   `json:"difference"`
+	CILevel         float64  `json:"ci_level"`
+	Claim           bool     `json:"claim"`
+	Margin          *float64 `json:"margin"`
+	Verdict         string   `json:"verdict"`
+	Reason          string   `json:"reason"`
+	RepeatsForPower *int     `json:"repeats_for_power"`
+}
+
 func val(p *float64) float64 {
 	if p == nil {
 		return math.NaN()
@@ -258,6 +285,16 @@ func perfMetric(r perfRow, name string) float64 {
 			return val(n.ParentUtil)
 		}
 	}
+	if u := r.perfSetup; u != nil {
+		switch name {
+		case "setup_ready_p50_us":
+			return val(u.SetupReadyP50)
+		case "setup_ready_p95_us":
+			return val(u.SetupReadyP95)
+		case "setup_dial_p50_us":
+			return val(u.SetupDialP50)
+		}
+	}
 	if g := r.perfGoodput; g != nil {
 		switch name {
 		case "goodput_mean_bps":
@@ -270,6 +307,7 @@ func perfMetric(r perfRow, name string) float64 {
 }
 
 var perfLineMetrics = map[string][]string{
+	"setup":   {"setup_ready_p50_us", "setup_ready_p95_us", "setup_dial_p50_us"},
 	"latency": {"latency_p50_us", "latency_p95_us", "latency_p99_us"},
 	"chain":   {"throughput_msgs_per_s", "goodput_mean_bps", "goodput_min_bps", "process_utilisation"},
 	"node":    {"node_cells_per_s", "node_core_ns_per_cell", "node_busy_utilisation", "node_utilisation", "parent_utilisation", "goodput_mean_bps", "goodput_min_bps"},
@@ -277,11 +315,11 @@ var perfLineMetrics = map[string][]string{
 }
 
 func (c perfCell) holds(r perfRow) bool {
-	if r.Part != c.part || r.Suite != c.suite.String() || kemOf(r.LinkKEM) != lab.LinkKEM.String() || r.KeyMemLevel != c.keymem {
+	if r.Part != c.part || r.Suite != c.suite.String() || kemOf(r.LinkKEM) != c.kem.String() || r.KeyMemLevel != c.keymem {
 		return false
 	}
 	switch c.part {
-	case "latency":
+	case "setup", "latency":
 		return r.Hops != nil && *r.Hops == c.hops
 	case "chain":
 		return r.Flows != nil && *r.Flows == c.flows
@@ -365,7 +403,7 @@ func optMedian(v []float64) *float64 {
 	return opt(median(v))
 }
 
-var perfOutcomeMetric = map[string]string{"latency": "latency_p50_us", "chain": "throughput_msgs_per_s", "node": "node_cells_per_s", "middle": "node_cells_per_s"}
+var perfOutcomeMetric = map[string]string{"setup": "setup_ready_p50_us", "latency": "latency_p50_us", "chain": "throughput_msgs_per_s", "node": "node_cells_per_s", "middle": "node_cells_per_s"}
 
 // a run the noise rule judged: checked, not stalled, and clean but for noisy
 func (r perfRow) judged() bool {
@@ -374,6 +412,12 @@ func (r perfRow) judged() bool {
 
 func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 	s := summariseCells(rows, p)
+	cells := p.cells()
+	for _, r := range rows {
+		if !slices.ContainsFunc(cells, func(c perfCell) bool { return c.holds(r) }) {
+			s.Unplanned++
+		}
+	}
 	s.NoiseOutcome, s.NoiseSensitivity = []perfNoiseOutcome{}, []perfNoiseSensitivity{}
 	for _, part := range p.parts {
 		metric := perfOutcomeMetric[part]
@@ -408,26 +452,38 @@ func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 	}
 	// an equivalence verdict turns on the interval bounds, which noisy runs
 	// may move while the median stays within tol
-	interval := func(section, key string, a, b perfCI) {
+	bounds := func(section, key, of string, a, b perfCI) {
 		for _, f := range []struct {
 			name string
 			a, b *float64
 		}{{"median", a.Median, b.Median}, {"low", a.Low, b.Low}, {"high", a.High, b.High}} {
 			if moved(f.a, f.b) {
-				s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: section, Key: key, Field: f.name, Point: f.a, PointWithNoisy: f.b})
+				s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: section, Key: key, Field: of + f.name, Point: f.a, PointWithNoisy: f.b})
 			}
 		}
 	}
+	interval := func(section, key string, a, b perfCI) { bounds(section, key, "", a, b) }
 	label := func(section, key, field, a, b string) {
 		if a != b {
 			s.NoiseSensitivity = append(s.NoiseSensitivity, perfNoiseSensitivity{Section: section, Key: key, Field: field, Label: a, LabelWithNoisy: b})
 		}
 	}
 	for i, k := range s.KeyMem {
-		key, x := k.Part+" "+k.Suite+" "+k.Level, w.KeyMem[i]
+		key, x := k.Part+" "+k.Suite+kemTag(k.LinkKEM)+" "+k.Level, w.KeyMem[i]
 		interval("keymem", key, k.Ratio, x.Ratio)
 		label("keymem", key, "verdict", k.Verdict, x.Verdict)
 		label("keymem", key, "reason", k.Reason, x.Reason)
+	}
+	for i, k := range s.KEM {
+		key, x := k.Part+" "+k.Suite+kemTag(k.LinkKEM)+" "+k.KeyMem+" "+k.Level+" "+k.Metric, w.KEM[i]
+		interval("kem", key, k.Ratio, x.Ratio)
+		// the KEM adds time to a setup by construction, so a share of that time is
+		// defined; the difference of the other parts may be near zero
+		if k.Part == "setup" {
+			bounds("kem", key, "difference_", k.Difference, x.Difference)
+		}
+		label("kem", key, "verdict", k.Verdict, x.Verdict)
+		label("kem", key, "reason", k.Reason, x.Reason)
 	}
 	for i, x := range s.Suites {
 		key := x.Part + " " + x.KeyMem + " " + x.Level + " " + x.Metric
@@ -435,17 +491,17 @@ func summarisePerf(rows []perfRow, p perfPlan) perfSummary {
 		label("suites", key, "reason", x.Reason, w.Suites[i].Reason)
 	}
 	for i, x := range s.Cost {
-		key := x.Suite + " " + x.KeyMem + " cores=" + strconv.Itoa(x.Cores)
+		key := x.Suite + kemTag(x.LinkKEM) + " " + x.KeyMem + " cores=" + strconv.Itoa(x.Cores)
 		interval("cost", key, x.Cost, w.Cost[i].Cost)
 		label("cost", key, "reason", x.Reason, w.Cost[i].Reason)
 	}
 	for i, x := range s.Scaling {
-		key := x.Suite + " " + x.KeyMem + " cores=" + strconv.Itoa(x.Cores)
+		key := x.Suite + kemTag(x.LinkKEM) + " " + x.KeyMem + " cores=" + strconv.Itoa(x.Cores)
 		interval("scaling", key, x.Efficiency, w.Scaling[i].Efficiency)
 		label("scaling", key, "reason", x.Reason, w.Scaling[i].Reason)
 	}
 	for i, x := range s.Saturation {
-		key := x.Part + " " + x.Suite + " " + x.KeyMem
+		key := x.Part + " " + x.Suite + kemTag(x.LinkKEM) + " " + x.KeyMem
 		if x.Cores != nil {
 			key += " n=" + strconv.Itoa(*x.Cores)
 		}
@@ -468,9 +524,9 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 	}
 	cells := p.cells()
 	for _, c := range cells {
-		line := perfLine{Part: c.part, NetProfile: p.net.profile.Name, Suite: c.suite.String(), LinkKEM: lab.LinkKEM.String(), KeyMem: c.keymem, Metrics: map[string]perfCI{}}
+		line := perfLine{Part: c.part, NetProfile: p.net.profile.Name, Suite: c.suite.String(), LinkKEM: c.kem.String(), KeyMem: c.keymem, Metrics: map[string]perfCI{}}
 		switch c.part {
-		case "latency":
+		case "setup", "latency":
 			line.Hops = intp(c.hops)
 		case "chain":
 			line.Hops, line.Flows = intp(c.hops), intp(c.flows)
@@ -525,8 +581,8 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 	}
 
 	type satKey struct {
-		suite, keymem string
-		cores         int
+		suite, kem, keymem string
+		cores              int
 	}
 	// by part: a middle and a node of the same cores saturate apart
 	sat := map[string]map[satKey]bool{"chain": {}, "node": {}, "middle": {}}
@@ -534,7 +590,7 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 	ladderOf := func(part string, k satKey) []perfCell {
 		var out []perfCell
 		for _, c := range cells {
-			if c.part == part && c.suite.String() == k.suite && c.keymem == k.keymem && (!nodeLike(part) || c.cores == k.cores) {
+			if c.part == part && c.suite.String() == k.suite && c.kem.String() == k.kem && c.keymem == k.keymem && (!nodeLike(part) || c.cores == k.cores) {
 				out = append(out, c)
 			}
 		}
@@ -559,24 +615,25 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 		return opt(median(last) - median(first))
 	}
 	for _, part := range p.parts {
-		if part == "latency" {
+		// neither has a ladder
+		if part == "latency" || part == "setup" {
 			continue
 		}
-		for _, su := range perfSuites {
+		for _, su := range p.links() {
 			for _, level := range p.levels {
 				ns := []int{0}
 				if nodeLike(part) {
 					ns = p.cores
 				}
 				for _, n := range ns {
-					k := satKey{su.String(), level, n}
+					k := satKey{su.suite.String(), su.kem.String(), level, n}
 					ladder := ladderOf(part, k)
 					metric := "throughput_msgs_per_s"
 					if nodeLike(part) {
 						metric = "node_cells_per_s"
 					}
 					medians := make([]float64, len(ladder))
-					out := perfSaturation{Part: part, Suite: k.suite, LinkKEM: lab.LinkKEM.String(), KeyMem: level, LadderMedians: make([]*float64, len(ladder)), LadderClean: make([]int, len(ladder))}
+					out := perfSaturation{Part: part, Suite: k.suite, LinkKEM: k.kem, KeyMem: level, LadderMedians: make([]*float64, len(ladder)), LadderClean: make([]int, len(ladder))}
 					for i, c := range ladder {
 						v := cleanValues(c.rows(rows), metric)
 						medians[i] = median(v)
@@ -632,13 +689,13 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 		}
 	}
 
-	lastStep := func(part, suite, keymem string, n int) perfCell {
-		l := ladderOf(part, satKey{suite, keymem, n})
+	lastStep := func(part string, k satKey) perfCell {
+		l := ladderOf(part, k)
 		return l[len(l)-1]
 	}
-	latencyCell := func(suite, keymem string, h int) perfCell {
+	hopCell := func(part, suite, kem, keymem string, h int) perfCell {
 		for _, c := range cells {
-			if c.part == "latency" && c.suite.String() == suite && c.keymem == keymem && c.hops == h {
+			if c.part == part && c.suite.String() == suite && c.kem.String() == kem && c.keymem == keymem && c.hops == h {
 				return c
 			}
 		}
@@ -650,28 +707,33 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 		return ciOf(r, perfLevel), len(r), missing + dropped
 	}
 	c25519, gost := perfSuites[0].String(), perfSuites[1].String()
+	// the suites compare over the classical link, the one both have
+	none := link.KEMNone.String()
 	for _, part := range p.parts {
 		for _, level := range p.levels {
 			switch part {
-			case "latency":
+			case "setup", "latency":
+				metric := perfOutcomeMetric[part]
 				for h := 1; h <= 3; h++ {
-					ci, pairs, dropped := ratio(latencyCell(gost, level, h).clean(rows), latencyCell(c25519, level, h).clean(rows), "latency_p50_us", nil)
-					s.Suites = append(s.Suites, perfSuiteCmp{Part: part, Metric: "latency_p50_us", Level: "hops=" + strconv.Itoa(h), KeyMem: level, Pairs: pairs, DroppedPairs: dropped, Ratio: ci})
+					ci, pairs, dropped := ratio(hopCell(part, gost, none, level, h).clean(rows), hopCell(part, c25519, none, level, h).clean(rows), metric, nil)
+					s.Suites = append(s.Suites, perfSuiteCmp{Part: part, Metric: metric, Level: "hops=" + strconv.Itoa(h), KeyMem: level, Pairs: pairs, DroppedPairs: dropped, Ratio: ci})
 				}
 			case "chain":
-				g, c := lastStep(part, gost, level, 0), lastStep(part, c25519, level, 0)
+				gk, ck := satKey{gost, none, level, 0}, satKey{c25519, none, level, 0}
+				g, c := lastStep(part, gk), lastStep(part, ck)
 				ci, pairs, dropped := ratio(g.clean(rows), c.clean(rows), "throughput_msgs_per_s", nil)
 				e := perfSuiteCmp{Part: part, Metric: "throughput_msgs_per_s", Level: "flows=" + strconv.Itoa(g.flows), KeyMem: level, Pairs: pairs, DroppedPairs: dropped, Ratio: ci}
-				if !chainSat[satKey{gost, level, 0}] || !chainSat[satKey{c25519, level, 0}] {
+				if !chainSat[gk] || !chainSat[ck] {
 					e.Ratio, e.Reason = perfCI{}, "unsaturated"
 				}
 				s.Suites = append(s.Suites, e)
 			case "node", "middle":
 				for _, n := range p.cores {
-					g, c := lastStep(part, gost, level, n), lastStep(part, c25519, level, n)
+					gk, ck := satKey{gost, none, level, n}, satKey{c25519, none, level, n}
+					g, c := lastStep(part, gk), lastStep(part, ck)
 					ci, pairs, dropped := ratio(g.clean(rows), c.clean(rows), "node_cells_per_s", nil)
 					e := perfSuiteCmp{Part: part, Metric: "node_cells_per_s", Level: "cores=" + strconv.Itoa(n), KeyMem: level, Pairs: pairs, DroppedPairs: dropped, Ratio: ci}
-					saturated := sat[part][satKey{gost, level, n}] && sat[part][satKey{c25519, level, n}]
+					saturated := sat[part][gk] && sat[part][ck]
 					if !saturated {
 						e.Ratio, e.Reason = perfCI{}, "unsaturated"
 					}
@@ -687,39 +749,41 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 		}
 	}
 
-	for _, su := range perfSuites {
+	for _, l := range p.links() {
+		su, kem := l.suite.String(), l.kem.String()
 		for _, level := range p.levels {
+			at := func(n int) satKey { return satKey{su, kem, level, n} }
 			if slices.Contains(p.parts, "node") {
 				for _, n := range p.cores {
 					var v []float64
-					for _, r := range lastStep("node", su.String(), level, n).clean(rows) {
+					for _, r := range lastStep("node", at(n)).clean(rows) {
 						if r.Bound == "node_cpu" {
 							if x := val(r.CorePerCell); !math.IsNaN(x) {
 								v = append(v, x)
 							}
 						}
 					}
-					out := perfCost{Suite: su.String(), LinkKEM: lab.LinkKEM.String(), KeyMem: level, Cores: n, Runs: len(v), Cost: ciOf(v, perfLevel)}
-					if !nodeSat[satKey{su.String(), level, n}] {
+					out := perfCost{Suite: su, LinkKEM: kem, KeyMem: level, Cores: n, Runs: len(v), Cost: ciOf(v, perfLevel)}
+					if !nodeSat[at(n)] {
 						out.Cost, out.Reason = perfCI{}, "unsaturated"
 					}
 					s.Cost = append(s.Cost, out)
 				}
 				if slices.Contains(p.cores, 1) {
-					one := lastStep("node", su.String(), level, 1)
+					one := lastStep("node", at(1))
 					for _, n := range p.cores {
 						if n == 1 {
 							continue
 						}
-						x, y, missing := pairUp(lastStep("node", su.String(), level, n).clean(rows), one.clean(rows), "node_cells_per_s", nodeCPUBound)
+						x, y, missing := pairUp(lastStep("node", at(n)).clean(rows), one.clean(rows), "node_cells_per_s", nodeCPUBound)
 						var e []float64
 						for i := range x {
 							if v := metrics.Scaling(y[i], x[i], n); !math.IsNaN(v) {
 								e = append(e, v)
 							}
 						}
-						out := perfScaling{Suite: su.String(), LinkKEM: lab.LinkKEM.String(), KeyMem: level, Cores: n, Pairs: len(e), DroppedPairs: missing + len(x) - len(e), Efficiency: ciOf(e, perfLevel)}
-						if !nodeSat[satKey{su.String(), level, n}] || !nodeSat[satKey{su.String(), level, 1}] {
+						out := perfScaling{Suite: su, LinkKEM: kem, KeyMem: level, Cores: n, Pairs: len(e), DroppedPairs: missing + len(x) - len(e), Efficiency: ciOf(e, perfLevel)}
+						if !nodeSat[at(n)] || !nodeSat[at(1)] {
 							out.Efficiency, out.Reason = perfCI{}, "unsaturated"
 						}
 						s.Scaling = append(s.Scaling, out)
@@ -730,9 +794,9 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 				for h := 2; h <= 3; h++ {
 					for _, q := range []string{"p50", "p95", "p99"} {
 						metric := "latency_" + q + "_us"
-						x, y, missing := pairUp(latencyCell(su.String(), level, h).clean(rows), latencyCell(su.String(), level, h-1).clean(rows), metric, nil)
+						x, y, missing := pairUp(hopCell("latency", su, kem, level, h).clean(rows), hopCell("latency", su, kem, level, h-1).clean(rows), metric, nil)
 						d, dropped := metrics.Differences(x, y)
-						s.Increments = append(s.Increments, perfIncrement{Suite: su.String(), LinkKEM: lab.LinkKEM.String(), KeyMem: level, FromHops: h - 1, ToHops: h, Quantile: q,
+						s.Increments = append(s.Increments, perfIncrement{Suite: su, LinkKEM: kem, KeyMem: level, FromHops: h - 1, ToHops: h, Quantile: q,
 							Pairs: len(d), DroppedPairs: missing + dropped, Delta: ciOf(d, perfLevel)})
 					}
 				}
@@ -745,7 +809,7 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 		claim := func(part, metric, lvl, suite string, all, nolock perfCell, saturated bool) {
 			x, y, missing := pairUp(all.clean(rows), nolock.clean(rows), metric, nil)
 			lambda, dropped := metrics.Ratios(x, y)
-			out := perfKeyMem{Part: part, Metric: metric, Level: lvl, Suite: suite, LinkKEM: lab.LinkKEM.String(), Pairs: len(lambda), DroppedPairs: missing + dropped,
+			out := perfKeyMem{Part: part, Metric: metric, Level: lvl, Suite: suite, LinkKEM: none, Pairs: len(lambda), DroppedPairs: missing + dropped,
 				Ratio: ciOf(lambda, level), CILevel: level, Margin: p.margin}
 			switch {
 			case !saturated:
@@ -757,12 +821,7 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 					out.Reason = "undefined_interval"
 				}
 			}
-			if len(lambda) >= 5 {
-				seed := uint64(lab.Derive(p.seed, lab.StreamPerfPower, uint64(len(s.KeyMem))))
-				if n, ok := metrics.RepeatsForPower(lambda, level, p.margin, 0.8, 10000, 1000, seed); ok {
-					out.RepeatsForPower = intp(max(30, n))
-				}
-			}
+			out.RepeatsForPower = p.repeatsForPower(lambda, level, len(s.KeyMem))
 			s.KeyMem = append(s.KeyMem, out)
 		}
 		for _, part := range p.parts {
@@ -770,22 +829,90 @@ func summariseCells(rows []perfRow, p perfPlan) perfSummary {
 				name := su.String()
 				switch part {
 				case "latency":
-					claim(part, "latency_p50_us", "hops=3", name, latencyCell(name, "all", 3), latencyCell(name, "nolock", 3), true)
+					claim(part, "latency_p50_us", "hops=3", name, hopCell("latency", name, none, "all", 3), hopCell("latency", name, none, "nolock", 3), true)
 				case "chain":
-					a, b := lastStep(part, name, "all", 0), lastStep(part, name, "nolock", 0)
+					ak, bk := satKey{name, none, "all", 0}, satKey{name, none, "nolock", 0}
+					a, b := lastStep(part, ak), lastStep(part, bk)
 					claim(part, "throughput_msgs_per_s", "flows="+strconv.Itoa(a.flows), name, a, b,
-						chainSat[satKey{name, "all", 0}] && chainSat[satKey{name, "nolock", 0}])
+						chainSat[ak] && chainSat[bk])
 				case "node", "middle":
 					for _, n := range p.cores {
-						a, b := lastStep(part, name, "all", n), lastStep(part, name, "nolock", n)
+						ak, bk := satKey{name, none, "all", n}, satKey{name, none, "nolock", n}
+						a, b := lastStep(part, ak), lastStep(part, bk)
 						claim(part, "node_cells_per_s", "cores="+strconv.Itoa(n), name, a, b,
-							sat[part][satKey{name, "all", n}] && sat[part][satKey{name, "nolock", n}])
+							sat[part][ak] && sat[part][bk])
+					}
+				}
+			}
+		}
+	}
+	// the KEM claims take the seeds after those of mlock
+	claimed := len(s.KeyMem)
+	against := func(kem, part, metric, lvl, level string, x, y perfCell, saturated, claim bool) {
+		a, b, missing := pairUp(x.clean(rows), y.clean(rows), metric, nil)
+		lambda, dropped := metrics.Ratios(a, b)
+		delta, _ := metrics.Differences(a, b)
+		out := perfKEM{Part: part, Metric: metric, Level: lvl, Suite: c25519, LinkKEM: kem, Against: none, KeyMem: level,
+			Pairs: len(lambda), DroppedPairs: missing + dropped, CILevel: perfLevel, Claim: claim}
+		if claim {
+			out.CILevel, out.Margin = 1-0.05/float64(p.claims), opt(p.margin)
+			out.RepeatsForPower = p.repeatsForPower(lambda, out.CILevel, claimed)
+			claimed++
+		}
+		out.Ratio, out.Difference = ciOf(lambda, out.CILevel), ciOf(delta, out.CILevel)
+		switch {
+		case !saturated:
+			out.Reason = "unsaturated"
+		case claim:
+			if out.Verdict = metrics.Equivalence(metrics.QuantileInterval(lambda, 0.5, out.CILevel), 1, p.margin); out.Verdict == "" {
+				out.Reason = "undefined_interval"
+			}
+		}
+		s.KEM = append(s.KEM, out)
+	}
+	for _, l := range p.links() {
+		kem := l.kem.String()
+		if kem == none {
+			continue
+		}
+		for _, part := range p.parts {
+			for _, level := range p.levels {
+				switch part {
+				case "setup":
+					for h := 1; h <= 3; h++ {
+						for _, metric := range perfLineMetrics[part] {
+							against(kem, part, metric, "hops="+strconv.Itoa(h), level, hopCell(part, c25519, kem, level, h), hopCell(part, c25519, none, level, h), true, false)
+						}
+					}
+				case "latency":
+					against(kem, part, "latency_p50_us", "hops=3", level, hopCell(part, c25519, kem, level, 3), hopCell(part, c25519, none, level, 3), true, true)
+				case "chain":
+					x, y := satKey{c25519, kem, level, 0}, satKey{c25519, none, level, 0}
+					last := lastStep(part, x)
+					against(kem, part, perfOutcomeMetric[part], last.stepLabel(), level, last, lastStep(part, y), chainSat[x] && chainSat[y], false)
+				case "node", "middle":
+					for _, n := range p.cores {
+						x, y := satKey{c25519, kem, level, n}, satKey{c25519, none, level, n}
+						against(kem, part, perfOutcomeMetric[part], "cores="+strconv.Itoa(n), level, lastStep(part, x), lastStep(part, y), sat[part][x] && sat[part][y], part == "node")
 					}
 				}
 			}
 		}
 	}
 	return s
+}
+
+// the repeats a series of the pilot's spread needs for power 0.8, null under
+// five pairs; the seed follows the place of the claim, those of mlock first
+func (p perfPlan) repeatsForPower(lambda []float64, level float64, claim int) *int {
+	if len(lambda) < 5 {
+		return nil
+	}
+	seed := uint64(lab.Derive(p.seed, lab.StreamPerfPower, uint64(claim)))
+	if n, ok := metrics.RepeatsForPower(lambda, level, p.margin, 0.8, 10000, 1000, seed); ok {
+		return intp(max(30, n))
+	}
+	return nil
 }
 
 func msOf(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
@@ -805,11 +932,14 @@ func printPerf(w io.Writer, s perfSummary) {
 		shared, unpinned = shared+l.StallSharedRuns, unpinned+l.StallUnpinnedRuns
 	}
 	fmt.Fprintf(w, "runs %d clean %d noisy %d stalled %d unchecked %d stall shared %d stall unpinned %d\n", runs, clean, noisy, stalled, unchecked, shared, unpinned)
+	if s.Unplanned > 0 {
+		fmt.Fprintf(w, "unplanned rows %d: no cell of the plan holds them, and a series is accepted only at 0\n", s.Unplanned)
+	}
 	fmt.Fprintf(w, "%-8s %-7s %-7s %-12s %4s %5s  %s\n", "part", "suite", "keymem", "step", "runs", "clean", "median of the first metric [0.95]")
 	for _, l := range s.Lines {
 		c := perfCell{part: l.Part}
 		switch l.Part {
-		case "latency":
+		case "setup", "latency":
 			c.hops = *l.Hops
 		case "chain":
 			c.flows = *l.Flows
@@ -819,8 +949,8 @@ func printPerf(w io.Writer, s perfSummary) {
 		step := c.stepLabel()
 		m := perfLineMetrics[l.Part][0]
 		ci := l.Metrics[m]
-		fmt.Fprintf(w, "%-8s %-7s %-7s %-12s %4d %5d  %s %s [%s, %s]\n", l.Part, l.Suite, l.KeyMem, step, l.Runs, l.CleanRuns, m,
-			show(ci.Median, "%.1f"), show(ci.Low, "%.1f"), show(ci.High, "%.1f"))
+		fmt.Fprintf(w, "%-8s %-7s %-7s %-12s %4d %5d  %s %s [%s, %s]%s\n", l.Part, l.Suite, l.KeyMem, step, l.Runs, l.CleanRuns, m,
+			show(ci.Median, "%.1f"), show(ci.Low, "%.1f"), show(ci.High, "%.1f"), kemTag(l.LinkKEM))
 	}
 	for _, sat := range s.Saturation {
 		at := ""
@@ -829,9 +959,18 @@ func printPerf(w io.Writer, s perfSummary) {
 		} else if sat.Hops != nil {
 			at = fmt.Sprintf(" hops=%d", *sat.Hops)
 		}
-		fmt.Fprintf(w, "saturation %s %s %s%s: plateau %v %s, sat %s, reason %q\n", sat.Part, sat.Suite, sat.KeyMem, at, sat.Plateau, sat.PlateauReason, show(sat.Sat, "%.1f"), sat.Reason)
+		fmt.Fprintf(w, "saturation %s %s%s %s%s: plateau %v %s, sat %s, reason %q\n", sat.Part, sat.Suite, kemTag(sat.LinkKEM), sat.KeyMem, at, sat.Plateau, sat.PlateauReason, show(sat.Sat, "%.1f"), sat.Reason)
 	}
 	for _, k := range s.KeyMem {
 		fmt.Fprintf(w, "keymem %s %s %s: %d pairs, verdict %q %s\n", k.Part, k.Suite, k.Level, k.Pairs, k.Verdict, k.Reason)
+	}
+	for _, k := range s.KEM {
+		kind := "estimate"
+		if k.Claim {
+			kind = fmt.Sprintf("verdict %q", k.Verdict)
+		}
+		fmt.Fprintf(w, "kem %s %s%s %s %s: %d pairs, ratio %s [%s, %s], difference %s [%s, %s], %s %s\n", k.Part, k.Suite, kemTag(k.LinkKEM), k.Level, k.Metric, k.Pairs,
+			show(k.Ratio.Median, "%.3f"), show(k.Ratio.Low, "%.3f"), show(k.Ratio.High, "%.3f"),
+			show(k.Difference.Median, "%.1f"), show(k.Difference.Low, "%.1f"), show(k.Difference.High, "%.1f"), kind, k.Reason)
 	}
 }

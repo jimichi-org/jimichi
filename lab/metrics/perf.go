@@ -47,6 +47,22 @@ func CountsWithin(times []time.Duration, flows []int, n int, from, to time.Durat
 	return counts
 }
 
+// the values whose times lie in [from, to); values[i] belongs to times[i], and
+// nil comes back when the two do not pair up. A duration judged by when it began
+// is not cut off by the end of the window
+func ValuesWithin(times, values []time.Duration, from, to time.Duration) []time.Duration {
+	if len(times) != len(values) {
+		return nil
+	}
+	out := []time.Duration{}
+	for i, t := range times {
+		if t >= from && t < to {
+			out = append(out, values[i])
+		}
+	}
+	return out
+}
+
 // payload bytes per second per flow, as the mean over flows and the slowest
 // flow; an echo carries the same bytes back and is not counted twice
 func Goodput(counts []int, payload int, window time.Duration) (mean, min float64) {

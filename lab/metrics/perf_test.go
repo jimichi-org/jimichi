@@ -50,6 +50,22 @@ func TestCountsWithinKnownAnswer(t *testing.T) {
 	}
 }
 
+// starts at 0, 1.9, 2, 5, 9.99 and 10 s in [2, 10): 2, 5 and 9.99, three
+// circuits, the last one although it ends after the window
+func TestValuesWithinKnownAnswer(t *testing.T) {
+	starts := []time.Duration{0, 1900 * time.Millisecond, 2 * time.Second, 5 * time.Second, 9990 * time.Millisecond, 10 * time.Second}
+	took := []time.Duration{1, 2, 3, 4, 50 * time.Millisecond, 6}
+	if got := metrics.ValuesWithin(starts, took, 2*time.Second, 10*time.Second); !slices.Equal(got, []time.Duration{3, 4, 50 * time.Millisecond}) {
+		t.Errorf("%v, want the values of the starts at 2, 5 and 9.99 s", got)
+	}
+	if got := metrics.ValuesWithin(starts, took[1:], 0, time.Second); got != nil {
+		t.Errorf("%v from lists of two lengths, want nil", got)
+	}
+	if got := metrics.ValuesWithin(starts, took, 3*time.Second, 3*time.Second); got == nil || len(got) != 0 {
+		t.Errorf("%v from an empty window, want none", got)
+	}
+}
+
 // counts {100, 150, 200} of 444 bytes over 2 s: 22200, 33300 and 44400 B/s per
 // flow; mean 450*444/(2*3) = 33300, min 22200
 func TestGoodputKnownAnswer(t *testing.T) {

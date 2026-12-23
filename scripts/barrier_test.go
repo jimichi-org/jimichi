@@ -90,6 +90,7 @@ esac
 
 const suiteKubectl = `#!/usr/bin/env bash
 case "$*" in
+  *"get configmap jimichi-config"*link_kem*) echo "${CONFIG_KEM-$LINK_KEM}" ;;
   *"get configmap jimichi-config"*) echo "${CONFIG_SUITE:-$SUITE}" ;;
   *"get configmap jimichi-ca"*) echo "${ANCHOR_SUITE:-$SUITE}:public-anchor" ;;
   *"get pods -l app="*)
@@ -99,8 +100,8 @@ case "$*" in
   *"get pod "*)
     class=relay
     case "$*" in *"get pod client-"*) class=client ;; esac
-    printf '%s|%s|-suite;%s;%s|%s\n' "${CONTAINERS:-1}" "$class" '$(JIMICHI_SUITE)' "${EXTRA_ARGS:-}" "${ENV_SOURCE:-jimichi-config/suite}" ;;
-  *"logs pod/relay-"*) echo "2026/11/08 12:00:00 relay listening on :9000, info on :9100, suite=${LOG_SUITE:-$SUITE}, link_kem=${LOG_KEM:-$([ "$SUITE" = c25519 ] && echo mlkem1024 || echo none)}, keymem=offheap" ;;
+    printf '%s|%s|-suite;%s;%s%s|%s|%s\n' "${CONTAINERS:-1}" "$class" '$(JIMICHI_SUITE)' "${KEM_ARGS--link-kem;\$(JIMICHI_LINK_KEM);}" "${EXTRA_ARGS:-}" "${ENV_SOURCE:-jimichi-config/suite}" "${KEM_SOURCE-jimichi-config/link_kem}" ;;
+  *"logs pod/relay-"*) echo "2026/11/08 12:00:00 relay listening on :9000, info on :9100, suite=${LOG_SUITE:-$SUITE}, link_kem=${LOG_KEM:-$([ "$SUITE $LINK_KEM" != "c25519 none" ] && [ "$SUITE" = c25519 ] && echo mlkem1024 || echo none)}, keymem=offheap" ;;
   *) echo "unexpected kubectl: $*" >&2; exit 2 ;;
 esac
 `
@@ -121,6 +122,17 @@ func TestSuiteEvidenceChecksEveryPodAndFreshAnchor(t *testing.T) {
 		{"extra container", "explicit ConfigMap suite", []string{"CONTAINERS=2"}},
 		{"wrong source", "explicit ConfigMap suite", []string{"ENV_SOURCE=other/suite"}},
 		{"duplicate suite", "conflicting suite flag", []string{"EXTRA_ARGS=-suite;gost;"}},
+		{"c25519 without the KEM", "", []string{"LINK_KEM=none"}},
+		{"c25519 with the KEM by name", "", []string{"LINK_KEM=mlkem1024"}},
+		{"gost without a KEM", "", []string{"SUITE=gost", "LINK_KEM=none"}},
+		{"a hybrid start without the KEM", "with link_kem=none", []string{"LINK_KEM=none", "LOG_KEM=mlkem1024"}},
+		{"wrong link_kem config", "link_kem ConfigMap=none, want suite", []string{"CONFIG_KEM=none"}},
+		{"no link_kem config", "link_kem ConfigMap=, want suite", []string{"CONFIG_KEM="}},
+		{"no link-kem flag", "lacks the explicit ConfigMap link-kem", []string{"KEM_ARGS="}},
+		{"a fixed link-kem flag", "conflicting link-kem flag", []string{"KEM_ARGS=-link-kem;none;"}},
+		{"a link-kem flag with a value", "conflicting link-kem flag", []string{"EXTRA_ARGS=-link-kem=none;"}},
+		{"duplicate link-kem", "exactly once", []string{"EXTRA_ARGS=-link-kem;$(JIMICHI_LINK_KEM);"}},
+		{"wrong link_kem source", "lacks the explicit ConfigMap link-kem", []string{"KEM_SOURCE=other/link_kem"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			bin := t.TempDir()
@@ -128,7 +140,7 @@ func TestSuiteEvidenceChecksEveryPodAndFreshAnchor(t *testing.T) {
 				t.Fatal(err)
 			}
 			cmd := fixture(t, bash(t), "-c", `. "$1"; . "$2"; assert_suite_pods relay 5 && assert_suite_pods client 2 && assert_suite_anchor`, "bash", script(t, "lib.sh"), script(t, "deploy.sh"))
-			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "SUITE=c25519", "JIMICHI_CONTEXT=")
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "SUITE=c25519", "LINK_KEM=suite", "JIMICHI_CONTEXT=")
 			cmd.Env = append(cmd.Env, c.env...)
 			output, err := cmd.CombinedOutput()
 			if c.why == "" {
@@ -178,7 +190,7 @@ func runBarrier(t *testing.T, before, clients, empty string, env ...string) (int
 	}
 	log := filepath.Join(stand, "calls")
 	cmd := fixture(t, shell, "-c", `. "$1"; . "$2"; deployment_barrier`, "bash", script(t, "lib.sh"), script(t, "deploy.sh"))
-	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "STAND="+filepath.ToSlash(stand), "KUBECTL_CALLS="+filepath.ToSlash(log), "SUITE=c25519", "NAMESPACE=jimichi", "CLUSTER=jimichi", "JIMICHI_CONTEXT=")
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "STAND="+filepath.ToSlash(stand), "KUBECTL_CALLS="+filepath.ToSlash(log), "SUITE=c25519", "LINK_KEM=suite", "NAMESPACE=jimichi", "CLUSTER=jimichi", "JIMICHI_CONTEXT=")
 	cmd.Env = append(cmd.Env, env...)
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
@@ -240,6 +252,8 @@ func TestDeploymentBarrierPreflightRefusesWithoutMutation(t *testing.T) {
 		env                  []string
 	}{
 		{"unknown suite", before, "unsupported SUITE", []string{"SUITE=rsa"}},
+		{"unknown link KEM", before, "unsupported LINK_KEM", []string{"LINK_KEM=mlkem768"}},
+		{"a KEM on gost", before, "LINK_KEM=mlkem1024 needs SUITE=c25519", []string{"SUITE=gost", "LINK_KEM=mlkem1024"}},
 		{"wrong namespace", before, "requires NAMESPACE=jimichi", []string{"NAMESPACE=other"}},
 		{"wrong context", before, "want kind-jimichi", []string{"CONTEXT=production"}},
 		{"remote API", before, "must use loopback", []string{"SERVER=https://example.com:443"}},

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jimichi-org/jimichi/client"
+	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/keymem"
@@ -210,7 +211,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	binList := fs.String("bins", "100ms", "comma-separated observation windows, each scored on the same runs")
 	repeats := fs.Int("repeats", 1, "runs per configuration")
 	out := fs.String("out", "artifacts", "directory for the json report")
-	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, and one level of exponential delay at the relays, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, with -cover-plan clock, relays on their own clocks, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of relay and wire, conversation: block 1, two entry links of one conversation through a mailbox, silent: the flow distinguisher, forward gaps of silent flows against talking ones at add-1x and fixed-2x")
+	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, and one level of exponential delay at the relays, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, with -cover-plan clock, relays on their own clocks, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, circuit setup, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of -bench-packages, conversation: block 1, two entry links of one conversation through a mailbox, silent: the flow distinguisher, forward gaps of silent flows against talking ones at add-1x and fixed-2x")
 	peerRate := fs.Duration("peer-rate", 200*time.Millisecond, "conversation set: request period of side A; side B fetches at this or twice it")
 	markReplay := fs.String("mark-replay", "", "mark set: replay a mark-v1 observation JSONL without truth")
 	rev := fs.String("rev", "unknown", "code revision recorded in every row")
@@ -233,7 +234,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	peer := fs.Bool("peer", false, "compromise structural only: validate its peer subset")
 	containers := fs.Int("containers", 300, "vault set: one-volume and as many two-volume containers")
 	resamples := fs.Int("resamples", 10000, "vault set: bootstrap resamples of every interval")
-	perfParts := fs.String("perf-parts", "latency,chain,node", "perf set: parts to run out of latency, chain, node, middle; node and middle need linux")
+	perfParts := fs.String("perf-parts", "latency,chain,node", "perf set: parts to run out of setup, latency, chain, node, middle; node and middle need linux")
 	perfKeymem := fs.String("perf-keymem", "all,nolock", "perf set: key memory levels, linux only")
 	keymemTarget := fs.String("target", "cell", "keymem set: cell, the keys of a circuit, or stretch, the password stretch of the vault in two representations; stretch needs a build with GOEXPERIMENT=runtimesecret")
 	perfCores := fs.String("perf-cores", "1,2,4", "perf set: node CPUs of the node and middle parts")
@@ -246,8 +247,10 @@ func command(args []string, stdout, stderr io.Writer) int {
 	perfMaxForeign := fs.Float64("perf-max-foreign", 0.25, "perf set: foreign cores on the run's CPUs that make it noisy")
 	perfMaxStall := fs.Duration("perf-max-stall", 100*time.Millisecond, "perf set: lost heartbeat time or late probe timers that make a chain or node run stalled")
 	perfMaxStallLatency := fs.Duration("perf-max-stall-latency", 25*time.Millisecond, "perf set: the same limit for a latency run")
+	perfSetupGap := fs.Duration("perf-setup-gap", 10*time.Millisecond, "perf set: pause of the setup part between the close of a circuit and the next one, 0..1s")
 	perfQuiet := fs.Duration("perf-quiet", time.Second, "perf set: each of the two quiet windows around a run, where foreign work is measured")
 	benchIn := fs.String("bench-in", "", "bench set: directory of call-<k>.txt files, one go test call each")
+	benchPkgs := fs.String("bench-packages", defaultBenchPackages, "bench set: packages every call must hold, out of relay, wire, link, crypto/suite")
 	benchGrace := fs.Duration("bench-grace", 22*time.Minute, "bench set: time a node holds two onion keys per rotation")
 	benchRotate := fs.Duration("bench-rotate", time.Hour, "bench set: onion key rotation period")
 	hostLoad := fs.String("host-load", "", "main, rates, paced, cover, conversation and silent sets: the hostload-v1 record of scripts/hostload.ps1, read after the last run")
@@ -260,6 +263,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	loadWindow := fs.String("load-guest-window", "both", "both: the guest measure is the larger of the windows before and after a run, pre: the window before it")
 	loadSubtract := fs.String("load-host-subtract", "vm", "vm: the host measure leaves out the VM process, vm+aux: its worker and compute service as well")
 	netList := fs.String("net", "lan", "network profiles, a comma list of lan, wan30 and wan100 run in turn within each repeat; main, rates and paced take several, cover and perf one; profiles other than lan act only inside scripts/netem.sh lab-up")
+	kemFlag := fs.String("link-kem", "none", "main, rates, paced, cover, conversation, silent and perf sets: the KEM of every link, none, the classical link of the recorded series, or mlkem1024, c25519 only; perf also takes none,mlkem1024, both in each repeat")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			_, _ = io.Copy(stderr, &parseOutput)
@@ -311,6 +315,15 @@ func command(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "-net requires -set main, rates, paced, cover or perf")
 		return 2
 	}
+	if explicit["link-kem"] && !slices.Contains(kemSets, *set) {
+		fmt.Fprintln(stderr, "-link-kem requires -set main, rates, paced, cover, conversation, silent or perf")
+		return 2
+	}
+	kems, err := linkKEMs(*set, *kemFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
 	lf := loadFlags{hostPath: *hostLoad, clock: *hostClock, maxGuest: *loadMaxGuest, maxHost: *loadMaxHost, gap: *loadGap,
 		quiet: *loadQuiet, warm: *loadWarm, window: *loadWindow, subtract: *loadSubtract}
 	lo, hi, clock, err := lf.check(*set, explicit)
@@ -360,8 +373,8 @@ func command(args []string, stdout, stderr io.Writer) int {
 		f := perfFlags{explicit: explicit, positional: fs.NArg(), parts: *perfParts, keymem: *perfKeymem, cores: *perfCores,
 			circuits: *perfCircuits, ladder: *perfFlows, inflight: *perfInflight, warmup: *perfWarmup, duration: *duration,
 			flows: *flows, send: *send, plateau: *perfPlateau, margin: *perfMargin, maxForeign: *perfMaxForeign,
-			maxStall: *perfMaxStall, maxStallLatency: *perfMaxStallLatency, quiet: *perfQuiet,
-			claims: *claims, repeats: *repeats, seed: *seed, rev: *rev, out: *out, net: nc}
+			maxStall: *perfMaxStall, maxStallLatency: *perfMaxStallLatency, quiet: *perfQuiet, setupGap: *perfSetupGap,
+			claims: *claims, repeats: *repeats, seed: *seed, rev: *rev, out: *out, net: nc, kems: kems}
 		// the perf set has defaults of its own for the flags it shares
 		if !explicit["duration"] {
 			f.duration = 10 * time.Second
@@ -372,10 +385,14 @@ func command(args []string, stdout, stderr io.Writer) int {
 		if !explicit["send"] {
 			f.send = 20 * time.Millisecond
 		}
+		if code, err := probeKEM(jcrypto.SuiteC25519, kems); err != nil {
+			fmt.Fprintf(stderr, "perf: %v\n", err)
+			return code
+		}
 		return perfCommand(f, stdout, stderr)
 	}
 	if *set == "bench" {
-		return benchCommand(benchFlags{explicit: explicit, positional: fs.NArg(), in: *benchIn, grace: *benchGrace, rotate: *benchRotate, rev: *rev, out: *out}, stdout, stderr)
+		return benchCommand(benchFlags{explicit: explicit, positional: fs.NArg(), in: *benchIn, packages: *benchPkgs, grace: *benchGrace, rotate: *benchRotate, rev: *rev, out: *out}, stdout, stderr)
 	}
 	if *markReplay != "" {
 		fmt.Fprintln(stderr, "-mark-replay requires -set mark")
@@ -428,17 +445,21 @@ func command(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
+	if code, err := probeKEM(chosen, kems); err != nil {
+		fmt.Fprintln(stderr, err)
+		return code
+	}
 	if *set == "cover" {
 		return cover(coverFlags{
 			flows: *flows, hops: *hops, duration: *duration, send: *send,
 			train: *train, repeats: *repeats, corridor: *corridorS, claims: *claims,
-			seed: *seed, suite: chosen, rev: *rev, out: *out, net: nc, load: ld, plan: plan,
+			seed: *seed, suite: chosen, kem: kems[0], rev: *rev, out: *out, net: nc, load: ld, plan: plan,
 		}, stdout, stderr)
 	}
 	if *set == "silent" {
 		return silent(silentFlags{
 			flows: *flows, hops: *hops, silent: *silentFlows, duration: *duration, send: *send,
-			repeats: *repeats, seed: *seed, suite: chosen, rev: *rev, out: *out, load: ld,
+			repeats: *repeats, seed: *seed, suite: chosen, kem: kems[0], rev: *rev, out: *out, load: ld,
 		}, stdout, stderr)
 	}
 	// outside it PrecisionAtBaseRate is NaN, and the field would be null
@@ -452,7 +473,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return runConversation(conversationFlags{
 			explicit: explicit, flows: *flows, hops: *hops, repeats: *repeats, claims: *claims,
 			duration: *duration, send: *send, peerRate: *peerRate, bins: *binList,
-			corridor: *corridorS, base: *base, seed: *seed, suite: chosen, rev: *rev, out: *out, load: ld,
+			corridor: *corridorS, base: *base, seed: *seed, suite: chosen, kem: kems[0], rev: *rev, out: *out, load: ld,
 		}, stdout, stderr)
 	}
 	bins, err := parseBins(*binList)
@@ -488,7 +509,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 				cfg.Duration = *duration
 				cfg.SendEvery = *send
 				cfg.Seed = lab.Derive(*seed, uint64(r))
-				cfg.Suite = chosen
+				cfg.Suite, cfg.LinkKEM = chosen, kems[0]
 
 				before := loadavg()
 				lr := ld.before(v.label)
@@ -888,7 +909,7 @@ func opt(v float64) *float64 {
 func printSummary(w io.Writer, sum []summary, explicit bool) {
 	var load *loadSetup
 	if len(sum) > 0 {
-		fmt.Fprintf(w, "\nsuite %s", sum[0].Suite)
+		fmt.Fprintf(w, "\nsuite %s%s", sum[0].Suite, kemTag(sum[0].LinkKEM))
 		load = sum[0].Load
 		if load != nil {
 			fmt.Fprintf(w, "\n%s", loadLine(load))
@@ -898,7 +919,7 @@ func printSummary(w io.Writer, sum []summary, explicit bool) {
 		"traffic", "bin", "runs", "brk", "lim", "clean", "auc median [min,max]", "top1", "mult", "relay-x", "p50 ms", "deg", "flg", "unc", "auc unflagged [min,max]")
 	for _, s := range sum {
 		if s.CleanRuns == 0 {
-			fmt.Fprintf(w, "%-11s %6s %4d %4d %4d %5d  no clean run, nothing to summarise%s\n", s.Traffic, s.Bin, s.Runs, s.BrokenRuns, s.LimitedRuns, s.CleanRuns, netSummaryNote(explicit, s))
+			fmt.Fprintf(w, "%-11s %6s %4d %4d %4d %5d  no clean run, nothing to summarise%s\n", s.Traffic, s.Bin, s.Runs, s.BrokenRuns, s.LimitedRuns, s.CleanRuns, kemTag(s.LinkKEM)+netSummaryNote(explicit, s))
 			continue
 		}
 		p50 := "-"
@@ -912,7 +933,7 @@ func printSummary(w io.Writer, sum []summary, explicit bool) {
 		if s.AUCNodeOffset != nil {
 			note += fmt.Sprintf("  node-offset auc %.3f", *s.AUCNodeOffset)
 		}
-		note += netSummaryNote(explicit, s) + loadNoteSuffix(s.LoadNote)
+		note += kemTag(s.LinkKEM) + netSummaryNote(explicit, s) + loadNoteSuffix(s.LoadNote)
 		fmt.Fprintf(w, "%-11s %6s %4d %4d %4d %5d %6.3f [%.3f, %.3f] %6.3f %8.2f %8.2f %10s %4d %4d %4d %s%s\n",
 			s.Traffic, s.Bin, s.Runs, s.BrokenRuns, s.LimitedRuns, s.CleanRuns, *s.AUC, *s.AUCMin, *s.AUCMax, *s.TopOne, *s.Multiplier, *s.RelayMult, p50, *s.DegenerateRuns,
 			s.LoadFlaggedRuns, s.LoadUncheckedRuns, unflaggedAUC(s.Unflagged), note)
@@ -1017,7 +1038,7 @@ func analyse(run *lab.Run, traffic string, bin time.Duration) (result, detail) {
 		Bin:         bin.String(),
 		Seed:        cfg.Seed,
 		Suite:       cfg.Suite.String(),
-		LinkKEM:     lab.LinkKEM.String(),
+		LinkKEM:     cfg.KEM().String(),
 		Mode:        modeName(cfg.Mode),
 		Rate:        cfg.Rate.String(),
 		CoverEvery:  cfg.CoverEvery.String(),
@@ -1162,7 +1183,7 @@ func shiftedAUC(run *lab.Run, entry [][]float64, bin time.Duration, offset time.
 // configuration and nothing measured
 func setupFailedResult(cfg lab.Config, traffic string, bin time.Duration) result {
 	return result{
-		Topology: echoTopology, Traffic: traffic, Bin: bin.String(), Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: lab.LinkKEM.String(),
+		Topology: echoTopology, Traffic: traffic, Bin: bin.String(), Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: cfg.KEM().String(),
 		Mode: modeName(cfg.Mode), Rate: cfg.Rate.String(), CoverEvery: cfg.CoverEvery.String(), RelayPeriod: cfg.RelayPeriod.String(),
 		RelayDelay: cfg.RelayDelay.String(), Jitter: cfg.Jitter.String(), Send: cfg.SendEvery.String(), Payload: cfg.Payload, Duration: cfg.Duration.String(),
 		Flows: cfg.Flows, Hops: cfg.Hops, FlowClosed: []bool{}, FlowClosedAfter: []string{},

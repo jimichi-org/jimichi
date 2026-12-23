@@ -102,6 +102,7 @@ type perfRow struct {
 	*perfChain
 	*perfNode
 	*perfGoodput
+	*perfSetup
 	netStatic
 	netRun
 }
@@ -158,6 +159,20 @@ type perfGoodput struct {
 	Min  *float64 `json:"goodput_min_bps"`
 }
 
+// every key starts with setup_: the groups of a row share one level, and
+// encoding/json drops both holders of a repeated name without an error
+type perfSetup struct {
+	// that began inside the measured window; failures are those of the whole run
+	SetupCircuits     int      `json:"setup_circuits"`
+	SetupFailed       int      `json:"setup_failed"`
+	SetupFailedExtend uint64   `json:"setup_failed_extend"`
+	SetupLinkModes    string   `json:"setup_link_modes"`
+	SetupGap          string   `json:"setup_gap"`
+	SetupDialP50      *float64 `json:"setup_dial_p50_us"`
+	SetupReadyP50     *float64 `json:"setup_ready_p50_us"`
+	SetupReadyP95     *float64 `json:"setup_ready_p95_us"`
+}
+
 func intp(v int) *int { return &v }
 
 // a run whose circuit closed, or where a relay limit acted, lost something the
@@ -165,7 +180,7 @@ func intp(v int) *int { return &v }
 // host load was never read may have; a warmup run is only a warmup; a node run
 // off its CPUs measured another machine
 func (r perfRow) broken() bool {
-	return r.NetSetupFailed || r.RelayBrokenCircuits > 0 || r.BrokenFlows > 0 || slices.Contains(r.FlowClosed, true)
+	return r.NetSetupFailed || r.perfSetup != nil && r.SetupFailed > 0 || r.RelayBrokenCircuits > 0 || r.BrokenFlows > 0 || slices.Contains(r.FlowClosed, true)
 }
 
 func (r perfRow) limited() bool {
@@ -429,6 +444,10 @@ type probeResult struct {
 	err                        error
 }
 
+// what became due while this goroutine did not run is pending at once, and
+// select picks any of it. A warmup that is over by the clock goes before the
+// close of the window and the close before the end of the run, so a host that
+// stopped marks its run as stalled and does not end the series
 func startProbe(warmup, until time.Duration, hb *perf.Heartbeat, take func() (windowSnap, error)) *probe {
 	p := &probe{opened: make(chan time.Time, 1), closed: make(chan struct{}, 1), quit: make(chan struct{}), done: make(chan probeResult, 1)}
 	go func() {
@@ -437,8 +456,12 @@ func startProbe(warmup, until time.Duration, hb *perf.Heartbeat, take func() (wi
 		select {
 		case res.open = <-p.opened:
 		case <-p.quit:
-			res.err = stageError{"window", errors.New("the window never opened")}
-			return
+			select {
+			case res.open = <-p.opened:
+			default:
+				res.err = stageError{"window", errors.New("the window never opened")}
+				return
+			}
 		}
 		if hb != nil {
 			b, err := hb.Mark()
@@ -448,18 +471,21 @@ func startProbe(warmup, until time.Duration, hb *perf.Heartbeat, take func() (wi
 			}
 			res.h0 = b
 		}
+		fired, closed := false, false
 		if warmup > 0 {
 			t := time.NewTimer(time.Until(res.open.Add(warmup)))
+			defer t.Stop()
+			var early error
 			select {
 			case <-t.C:
-				res.firedWarmup = time.Since(res.open)
 			case <-p.closed:
-				t.Stop()
-				res.err = stageError{"window", errors.New("the window closed within the warmup")}
-				return
+				closed, early = true, errors.New("the window closed within the warmup")
 			case <-p.quit:
-				t.Stop()
-				res.err = stageError{"window", errors.New("the run ended within the warmup")}
+				early = errors.New("the run ended within the warmup")
+			}
+			res.firedWarmup = time.Since(res.open)
+			if early != nil && res.firedWarmup < warmup {
+				res.err = stageError{"window", early}
 				return
 			}
 		}
@@ -469,7 +495,6 @@ func startProbe(warmup, until time.Duration, hb *perf.Heartbeat, take func() (wi
 		}
 		deadline := time.NewTimer(time.Until(res.open.Add(until)))
 		defer deadline.Stop()
-		fired, closed := false, false
 		quit := p.quit
 		for !fired || !closed {
 			select {
@@ -481,8 +506,13 @@ func startProbe(warmup, until time.Duration, hb *perf.Heartbeat, take func() (wi
 				// the run may end between the close of its window and the
 				// deadline timer, which is then due within moments
 				if !closed {
-					res.err = stageError{"window", errors.New("the run ended before its window closed")}
-					return
+					select {
+					case <-p.closed:
+						closed = true
+					default:
+						res.err = stageError{"window", errors.New("the run ended before its window closed")}
+						return
+					}
 				}
 				quit = nil
 			}
@@ -527,7 +557,7 @@ func seconds(d time.Duration) *float64 { return opt(d.Seconds()) }
 
 func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat) (perfRow, error) {
 	seed := lab.Derive(p.seed, uint64(r))
-	row := perfRow{Part: c.part, Repeat: r, BaseSeed: p.seed, Seed: seed, Suite: c.suite.String(), LinkKEM: lab.LinkKEM.String(), KeyMemLevel: c.keymem,
+	row := perfRow{Part: c.part, Repeat: r, BaseSeed: p.seed, Seed: seed, Suite: c.suite.String(), LinkKEM: c.kem.String(), KeyMemLevel: c.keymem,
 		Rev: p.rev, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(), NumCPU: runtime.NumCPU(),
 		GOMAXPROCS: runtime.GOMAXPROCS(0), CPUModel: env.CPUModel, Kernel: env.Kernel, Governors: env.Governors,
 		Virtualized: env.Virtualized, NoiseScope: env.NoiseScope, MemlockBudget: env.MemlockBudget, SeriesEligible: env.SeriesEligible}
@@ -540,7 +570,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		}
 		keymem, row.KeyMemPolicy = &pol, secmem.Effective(pol).String()
 	}
-	cfg := lab.Config{Hops: c.hops, Suite: c.suite, Seed: seed, Duration: p.duration, Net: p.net.profile.Network}
+	cfg := lab.Config{Hops: c.hops, Suite: c.suite, LinkKEM: c.kem, Seed: seed, Duration: p.duration, Net: p.net.profile.Network}
 	row.netStatic = staticOf(p.net.profile, c.hops)
 	// the probes stay outside the quiet windows, which measure foreign work
 	netBefore := p.net.probe()
@@ -560,11 +590,17 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		defer restore(p.allowed)
 		row.GOMAXPROCS = runtime.GOMAXPROCS(0)
 	}
+	// the step is in the row before the run, so a run that failed under its
+	// profile is counted in the line of its own cell
 	switch c.part {
+	case "setup":
+		row.Hops = intp(c.hops)
 	case "latency":
+		row.Hops, row.Flows = intp(c.hops), intp(p.flows)
 		cfg.Flows, cfg.SendEvery, cfg.KeyMem = p.flows, p.send, keymem
 		warmup = 0
 	case "chain":
+		row.Hops, row.Flows, row.Inflight = intp(c.hops), intp(c.flows), intp(p.inflight)
 		cfg.Flows, cfg.Window, cfg.FullPayload, cfg.KeyMem = c.flows, p.inflight, true, keymem
 	case "node", "middle":
 		nodeCPUs = p.topo.Node[:c.cores]
@@ -575,12 +611,15 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		}
 		defer restore(p.allowed)
 		row.GOMAXPROCS = runtime.GOMAXPROCS(0)
-		ch, err := perf.Spawn(context.Background(), perf.ChildConfig{Suite: c.suite, KeyMem: c.keymem, CPUs: nodeCPUs})
+		ch, err := perf.Spawn(context.Background(), perf.ChildConfig{Suite: c.suite, KeyMem: c.keymem, LinkKEM: c.kem.String(), CPUs: nodeCPUs})
 		if err != nil {
 			return row, stageError{"spawn", err}
 		}
 		child = ch
 		defer child.Kill()
+		if err := sameLink(child.Ready(), c); err != nil {
+			return row, stageError{"spawn", err}
+		}
 		node := child.Node()
 		if c.part == "middle" {
 			cfg.Middle = &node
@@ -603,7 +642,15 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 
 	row.LoadBefore = loadavg()
 	tcp0 := tcpNow()
-	run, err := execute(cfg)
+	var (
+		run    *lab.Run
+		setups *lab.SetupRun
+	)
+	if c.part == "setup" {
+		run, setups, err = runSetups(lab.SetupConfig{Hops: c.hops, Suite: c.suite, LinkKEM: c.kem, Duration: p.duration, Gap: p.setupGap, KeyMem: keymem, OnWindow: pr.onWindow})
+	} else {
+		run, err = execute(cfg)
+	}
 	row.TCPOutSegs, row.TCPRetransSegs = tcpDiff(tcp0, tcpNow())
 	res := pr.wait()
 	row.LoadAfter = loadavg()
@@ -618,7 +665,12 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	if res.err != nil {
 		return row, res.err
 	}
-	if len(run.Latency) == 0 {
+	// the row names the link of its cell, and a run over another one would
+	// compare that link with itself
+	if setups == nil && run.Config.KEM() != c.kem {
+		return row, stageError{"check", fmt.Errorf("the run went over %v, the cell over %v", run.Config.KEM(), c.kem)}
+	}
+	if setups == nil && len(run.Latency) == 0 {
 		return row, stageError{"check", errors.New("no echo came back")}
 	}
 	if err := stall(&row, p, c, hb, res); err != nil {
@@ -682,8 +734,9 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	from, to := run.Origin+warmup, run.Origin+p.duration
 	window := to - from
 	switch c.part {
+	case "setup":
+		row.perfSetup = setupTimes(setups, p.setupGap, warmup, p.duration)
 	case "latency":
-		row.Hops, row.Flows = intp(c.hops), intp(p.flows)
 		l := &perfLatency{SendMeanGap: p.send.String(), Duration: p.duration.String(), LatencySamples: len(run.Latency)}
 		for q, dst := range map[float64]**float64{0.5: &l.P50, 0.95: &l.P95, 0.99: &l.P99} {
 			if v, ok := metrics.TailPercentile(run.Latency, q); ok {
@@ -692,7 +745,6 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		}
 		row.perfLatency = l
 	case "chain":
-		row.Hops, row.Flows, row.Inflight = intp(3), intp(c.flows), intp(p.inflight)
 		counts := metrics.CountsWithin(run.Completed, run.EchoFlow, c.flows, from, to)
 		echoes := 0
 		for _, n := range counts {
@@ -768,6 +820,46 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	return row, nil
 }
 
+// a stand-in for tests
+var measureSetup = lab.MeasureSetup
+
+// the setups with what a row takes from any run: a circuit is a message, and
+// one that failed is a message without an echo
+func runSetups(cfg lab.SetupConfig) (*lab.Run, *lab.SetupRun, error) {
+	s, err := measureSetup(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &lab.Run{Sent: len(s.Circuits) + s.Failed, Unanswered: s.Failed, RelayDropped: s.Dropped, RelayBroken: s.Broken,
+		RelayTimedOut: s.TimedOut, RelayExpired: s.Expired, RelayRefused: s.Refused, LocalRelays: s.Relays, KeysLocked: s.KeysLocked, Payload: s.Payload}, s, nil
+}
+
+// the circuits that began in [from, to) after the window opened
+func setupTimes(s *lab.SetupRun, gap, from, to time.Duration) *perfSetup {
+	var at, dial, ready []time.Duration
+	for _, c := range s.Circuits {
+		at, dial, ready = append(at, c.At), append(dial, c.Dial), append(ready, c.Ready)
+	}
+	dial, ready = metrics.ValuesWithin(at, dial, from, to), metrics.ValuesWithin(at, ready, from, to)
+	us := func(v []time.Duration, q float64) *float64 {
+		d, ok := metrics.TailPercentile(v, q)
+		if !ok {
+			return nil
+		}
+		return opt(float64(d) / float64(time.Microsecond))
+	}
+	return &perfSetup{SetupCircuits: len(ready), SetupFailed: s.Failed, SetupFailedExtend: s.FailedExtend, SetupLinkModes: s.LinkModes, SetupGap: gap.String(),
+		SetupDialP50: us(dial, 0.5), SetupReadyP50: us(ready, 0.5), SetupReadyP95: us(ready, 0.95)}
+}
+
+// a node over another link than its cell would only fail its setups
+func sameLink(r perf.Ready, c perfCell) error {
+	if r.LinkKEM != c.kem.String() {
+		return fmt.Errorf("the child runs its links over %q, the cell over %q", r.LinkKEM, c.kem)
+	}
+	return nil
+}
+
 // the stop of the host over [H0, H_last]: H_last is the last snapshot, and in
 // the latency part a beat after Execute, since the echoes of the drain enter
 // p99
@@ -792,8 +884,9 @@ func stall(row *perfRow, p perfPlan, c perfCell, hb *perf.Heartbeat, res probeRe
 	return nil
 }
 
+// a stop of the host lands in one setup as it does in one round trip
 func (p perfPlan) stallLimit(part string) time.Duration {
-	if part == "latency" {
+	if part == "latency" || part == "setup" {
 		return p.maxStallLatency
 	}
 	return p.maxStall

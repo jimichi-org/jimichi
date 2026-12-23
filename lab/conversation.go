@@ -254,7 +254,7 @@ func executeConversation(cfg Config) (*Run, error) {
 	}
 	start := time.Now()
 	since := func() time.Duration { return time.Since(start) }
-	tap, err := newTapper(provider)
+	tap, err := newTapper(provider, cfg.KEM())
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +285,7 @@ func executeConversation(cfg Config) (*Run, error) {
 		if i == cfg.Hops-1 {
 			deliver = store.Deliver
 		}
-		n, err := startRelay(provider, cfg.RelayPeriod, deliver, false, nil)
+		n, err := startRelayWith("127.0.0.1", provider, nodeTiming{period: cfg.RelayPeriod, kem: cfg.KEM()}, deliver, false, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -378,7 +378,7 @@ func executeConversation(cfg Config) (*Run, error) {
 				Provider: provider,
 				Chain:    chain,
 				Jitter:   cfg.Jitter,
-				LinkKEM:  LinkKEM,
+				LinkKEM:  cfg.KEM(),
 				Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 					var d net.Dialer
 					conn, err := d.DialContext(ctx, network, addr)

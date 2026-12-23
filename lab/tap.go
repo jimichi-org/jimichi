@@ -83,13 +83,15 @@ func (c *counter) count(n int) {
 }
 
 // taps one link from the dialling side: out counts what it writes, in what it
-// reads, each after its half of the link handshake
-func newTapper(p jcrypto.CryptoProvider) (func(conn net.Conn, out, in *Trace) net.Conn, error) {
+// reads, each after its half of the link handshake. A hybrid handshake is four
+// frames long, so a tap with the wrong KEM keeps its frames aligned and counts
+// three more in each direction without an error
+func newTapper(p jcrypto.CryptoProvider, kem link.KEM) (func(conn net.Conn, out, in *Trace) net.Conn, error) {
 	frame, err := link.FrameSize(p)
 	if err != nil {
 		return nil, err
 	}
-	handshake, err := link.HandshakeSize(p, LinkKEM)
+	handshake, err := link.HandshakeSize(p, linkKEM(kem))
 	if err != nil {
 		return nil, err
 	}
@@ -105,12 +107,12 @@ func newTapper(p jcrypto.CryptoProvider) (func(conn net.Conn, out, in *Trace) ne
 // taps one link from the accepting side: what it reads is the forward
 // direction after the initiator's handshake, what it writes the backward one
 // after its answer
-func newAcceptTapper(p jcrypto.CryptoProvider) (func(conn net.Conn, fwd, back *Trace) net.Conn, error) {
+func newAcceptTapper(p jcrypto.CryptoProvider, kem link.KEM) (func(conn net.Conn, fwd, back *Trace) net.Conn, error) {
 	frame, err := link.FrameSize(p)
 	if err != nil {
 		return nil, err
 	}
-	handshake, err := link.HandshakeSize(p, LinkKEM)
+	handshake, err := link.HandshakeSize(p, linkKEM(kem))
 	if err != nil {
 		return nil, err
 	}

@@ -705,6 +705,29 @@ func jsonNumber(v any) string {
 	return string(b)
 }
 
+// a latency run whose setup the profile failed stays in the line of its hops: 1
+// run, broken by its setup, none clean
+func TestPerfFailedSetupStaysInItsLine(t *testing.T) {
+	s := &standIn{failRun: 1}
+	s.install(t)
+	plan := testPlan([]string{"latency"}, []string{"heap"}, nil, nil, nil, 1)
+	plan.quiet, plan.duration, plan.net = time.Millisecond, time.Second, netCtx{profile: netProfile(t, "wan30"), explicit: true}
+	cell := plan.cells()[1]
+	row, err := runPerfCell(plan, perfEnv{}, cell, 0, nil)
+	if err != nil || !row.NetSetupFailed {
+		t.Fatalf("row %s, err %v", encode(t, row), err)
+	}
+	for i, l := range summarisePerf([]perfRow{row}, plan).Lines {
+		want := 0
+		if i == 1 {
+			want = 1
+		}
+		if l.Runs != want || l.BrokenRuns != want || l.NetSetupFailedRuns != want || l.CleanRuns != 0 {
+			t.Errorf("line %d: %s, want %d failed runs", i, encode(t, l), want)
+		}
+	}
+}
+
 // the third run, order 1 of repeat 0 after the warmup and order 0, fails in
 // its last snapshot: the abort names that run, the report keeps the two rows
 // before it and the summary carries the failure
@@ -826,6 +849,44 @@ func TestPerfProbeWaitsForItsTimers(t *testing.T) {
 	}
 }
 
+// the timers, the close and the end of the run become due together, and a
+// normal run stays one whichever of them the probe sees first
+func TestPerfProbeTakesARunThatEndsAtItsDeadline(t *testing.T) {
+	const until = time.Millisecond
+	take := func() (windowSnap, error) { return windowSnap{at: time.Now()}, nil }
+	for _, warmup := range []time.Duration{0, until / 2, until} {
+		for i := range 300 {
+			p := startProbe(warmup, until, nil, take)
+			p.onWindow(true)
+			time.Sleep(until)
+			p.onWindow(false)
+			if res := p.wait(); res.err != nil || res.firedWarmup < warmup || res.firedDeadline < until {
+				t.Fatalf("warmup %v, run %d: err %v, warmup at %v, deadline at %v", warmup, i, res.err, res.firedWarmup, res.firedDeadline)
+			}
+		}
+	}
+}
+
+// a probe that slept from the first reading on finds everything pending
+func TestPerfProbeThatWokeLateTakesItsRun(t *testing.T) {
+	for i := range 100 {
+		entered, release := make(chan struct{}, 2), make(chan struct{})
+		p := startProbe(0, time.Microsecond, nil, func() (windowSnap, error) {
+			entered <- struct{}{}
+			<-release
+			return windowSnap{at: time.Now()}, nil
+		})
+		p.onWindow(true)
+		<-entered
+		p.onWindow(false)
+		close(p.quit)
+		close(release)
+		if res := <-p.done; res.err != nil {
+			t.Fatalf("run %d: %v", i, res.err)
+		}
+	}
+}
+
 func readReport(t *testing.T, dir, prefix string, v any) {
 	t.Helper()
 	files, _ := filepath.Glob(filepath.Join(dir, prefix+"*.json"))
@@ -854,8 +915,8 @@ func parseStamp(t *testing.T, v any) time.Time {
 func TestPerfStallKnownAnswer(t *testing.T) {
 	msec := func(v float64) time.Duration { return time.Duration(v * float64(time.Millisecond)) }
 	p := perfPlan{maxStall: msec(100), maxStallLatency: msec(25)}
-	if p.stallLimit("chain") != msec(100) || p.stallLimit("node") != msec(100) || p.stallLimit("latency") != msec(25) {
-		t.Fatalf("limits %v, %v, %v, want 100, 100 and 25 ms", p.stallLimit("chain"), p.stallLimit("node"), p.stallLimit("latency"))
+	if p.stallLimit("chain") != msec(100) || p.stallLimit("node") != msec(100) || p.stallLimit("latency") != msec(25) || p.stallLimit("setup") != msec(25) {
+		t.Fatalf("limits %v, %v, %v, %v, want 100, 100, 25 and 25 ms", p.stallLimit("chain"), p.stallLimit("node"), p.stallLimit("latency"), p.stallLimit("setup"))
 	}
 	beat := func(lost, late float64, ticks int64) perf.Beat {
 		return perf.Beat{LostNs: int64(msec(lost)), MaxLateNs: int64(msec(late)), Ticks: ticks}

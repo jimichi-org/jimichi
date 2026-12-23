@@ -90,7 +90,7 @@ esac
 # that holds one, from this run or an earlier one, must restart first
 if ! anchor=$("$jimichi" enroll "${args[@]}"); then
   echo "enrollment failed; stop the complete stand before issuing a new CA:" >&2
-  echo "  SUITE=$SUITE CLUSTER=$CLUSTER NAMESPACE=$NAMESPACE bash scripts/e2e.sh" >&2
+  echo "  SUITE=$SUITE LINK_KEM=$LINK_KEM CLUSTER=$CLUSTER NAMESPACE=$NAMESPACE bash scripts/e2e.sh" >&2
   exit 1
 fi
 [[ "$anchor" = "$SUITE:"* ]] || { echo "enrollment returned an anchor for another suite" >&2; exit 1; }

@@ -19,6 +19,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/perf"
+	"github.com/jimichi-org/jimichi/link"
 )
 
 // the class threshold of block 6: a side whose CPUs are busy at least this
@@ -37,14 +38,19 @@ type perfFlags struct {
 	flows                                  int
 	plateau, margin, maxForeign            float64
 	maxStall, maxStallLatency, quiet       time.Duration
+	setupGap                               time.Duration
 	claims, repeats                        int
 	seed                                   int64
 	rev, out                               string
 	net                                    netCtx
+	kems                                   []link.KEM
 }
 
 type perfPlan struct {
-	parts    []string
+	parts []string
+	// the KEMs of the links on c25519, the control first; empty is the classical
+	// link alone
+	kems     []link.KEM
 	levels   []string
 	cores    []int
 	circuits []int
@@ -61,7 +67,9 @@ type perfPlan struct {
 	// stalled; the latency part has its own limit
 	maxStall, maxStallLatency time.Duration
 	// the length of each quiet window, before and after a run
-	quiet    time.Duration
+	quiet time.Duration
+	// between two circuits of the setup part
+	setupGap time.Duration
 	m        int
 	claims   int
 	repeats  int
@@ -69,7 +77,7 @@ type perfPlan struct {
 	rev, out string
 	topo     perf.Topo
 	allowed  []int
-	// the load CPUs of the chain and latency parts: the allowed mask without
+	// the load CPUs of the parts that run in this process: the allowed mask without
 	// the heartbeat's core; empty where nothing is left, and then they share
 	spare []int
 	flags map[string]string
@@ -80,6 +88,7 @@ type perfPlan struct {
 type perfCell struct {
 	part     string
 	suite    jcrypto.Suite
+	kem      link.KEM
 	keymem   string
 	hops     int
 	flows    int
@@ -127,6 +136,25 @@ func perfClaims(parts []string, cores []int) int {
 	return 2 * m
 }
 
+// the claims a pair of links adds, on c25519 alone: that the KEM leaves the
+// latency at three hops and the capacity of the node as they are. A setup is an
+// estimate, since the added work is there by construction, and nothing is
+// claimed for chain and middle
+func kemClaims(parts []string, cores []int, kems []link.KEM) int {
+	m := 0
+	if len(kems) > 1 {
+		for _, p := range parts {
+			switch p {
+			case "latency":
+				m++
+			case "node":
+				m += len(cores)
+			}
+		}
+	}
+	return m
+}
+
 // the parts that run a relay in a child on pinned CPUs: the node as the exit
 // of one hop, the middle inside a chain of three
 func nodeLike(part string) bool { return part == "node" || part == "middle" }
@@ -149,7 +177,7 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		return fail("perf runs both suites at hops 1, 2, 3; positional arguments do not apply")
 	}
 	linux := runtime.GOOS == "linux"
-	p := perfPlan{inflight: f.inflight, warmup: f.warmup, plateau: f.plateau, margin: f.margin, foreign: f.maxForeign,
+	p := perfPlan{kems: f.kems, inflight: f.inflight, warmup: f.warmup, plateau: f.plateau, margin: f.margin, foreign: f.maxForeign,
 		repeats: f.repeats, seed: f.seed, rev: f.rev, out: f.out, flags: map[string]string{}}
 
 	parts := "latency,chain,node"
@@ -163,8 +191,8 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 	}
 	for _, part := range strings.Split(parts, ",") {
 		part = strings.TrimSpace(part)
-		if !slices.Contains([]string{"latency", "chain", "node", "middle"}, part) || slices.Contains(p.parts, part) {
-			return fail("-perf-parts %q: latency, chain, node and middle, each at most once", parts)
+		if !slices.Contains([]string{"setup", "latency", "chain", "node", "middle"}, part) || slices.Contains(p.parts, part) {
+			return fail("-perf-parts %q: setup, latency, chain, node and middle, each at most once", parts)
 		}
 		if nodeLike(part) && !linux {
 			return fail("node and middle parts need linux (core affinity)")
@@ -193,6 +221,11 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		}
 	default:
 		p.levels = []string{"all", "nolock"}
+	}
+
+	// two pairs at once would double the cells for a comparison nobody claims
+	if len(p.kems) > 1 && len(p.levels) > 1 {
+		return fail("-link-kem none,mlkem1024 runs at one key memory level: give -perf-keymem all or nolock")
 	}
 
 	var err error
@@ -227,6 +260,10 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		return fail("-perf-max-stall-latency %v: above 0 and below the window", f.maxStallLatency)
 	case f.quiet <= 0 || f.quiet > f.duration:
 		return fail("-perf-quiet %v: above 0 and at most -duration", f.quiet)
+	case f.explicit["perf-setup-gap"] && !slices.Contains(p.parts, "setup"):
+		return fail("-perf-setup-gap applies to the setup part")
+	case f.setupGap < 0 || f.setupGap > time.Second:
+		return fail("-perf-setup-gap %v outside 0..1s", f.setupGap)
 	case f.flows < 1 || f.flows > 64:
 		return fail("-flows %d outside 1..64", f.flows)
 	case f.send <= 0:
@@ -237,8 +274,9 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		return fail("-rev %q: the 40 hex digits of the revision", f.rev)
 	}
 	p.duration, p.send, p.flows = f.duration, f.send, f.flows
-	p.maxStall, p.maxStallLatency, p.quiet = f.maxStall, f.maxStallLatency, f.quiet
-	p.m = perfClaims(p.parts, p.cores)
+	p.maxStall, p.maxStallLatency, p.quiet, p.setupGap = f.maxStall, f.maxStallLatency, f.quiet, f.setupGap
+	// a call without a claim, the setup part alone, still has a level
+	p.m = max(1, perfClaims(p.parts, p.cores)+kemClaims(p.parts, p.cores, p.kems))
 	p.claims = p.m
 	if f.explicit["claims"] {
 		if f.claims < p.m {
@@ -264,7 +302,7 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		p.topo = topo
 	}
 	p.allowed = perf.Allowed()
-	if slices.Contains(p.parts, "chain") || slices.Contains(p.parts, "latency") {
+	if slices.ContainsFunc(p.parts, func(part string) bool { return !nodeLike(part) }) {
 		p.spare = perf.Spare()
 	}
 	p.flags = map[string]string{
@@ -273,6 +311,12 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 		"flows": strconv.Itoa(f.flows), "send": f.send.String(), "repeats": strconv.Itoa(f.repeats), "seed": strconv.FormatInt(f.seed, 10),
 		"claims": strconv.Itoa(p.claims), "max_stall": f.maxStall.String(), "max_stall_latency": f.maxStallLatency.String(),
 		"quiet": f.quiet.String(),
+	}
+	if slices.Contains(p.parts, "setup") {
+		p.flags["setup_gap"] = f.setupGap.String()
+	}
+	if len(p.kems) > 1 {
+		p.flags["link_kem"] = kemList(p.kems)
 	}
 	return p, 0
 }
@@ -307,20 +351,40 @@ func probeLocking(stderr io.Writer) int {
 	return 0
 }
 
+// a suite over one link
+type perfLink struct {
+	suite jcrypto.Suite
+	kem   link.KEM
+}
+
+// GOST has no KEM, so it runs over the classical link alone
+func (p perfPlan) links() []perfLink {
+	var out []perfLink
+	for _, s := range perfSuites {
+		out = append(out, perfLink{s, link.KEMNone})
+		for _, k := range p.kems {
+			if s == jcrypto.SuiteC25519 && k != link.KEMNone {
+				out = append(out, perfLink{s, k})
+			}
+		}
+	}
+	return out
+}
+
 // the cells of one repeat in the order of the plan
 func (p perfPlan) cells() []perfCell {
 	var out []perfCell
 	for _, part := range p.parts {
-		for _, s := range perfSuites {
+		for _, l := range p.links() {
 			for _, level := range p.levels {
 				switch part {
-				case "latency":
+				case "setup", "latency":
 					for h := 1; h <= 3; h++ {
-						out = append(out, perfCell{part: part, suite: s, keymem: level, hops: h, step: h - 1})
+						out = append(out, perfCell{part: part, suite: l.suite, kem: l.kem, keymem: level, hops: h, step: h - 1})
 					}
 				case "chain":
 					for i, f := range p.ladder {
-						out = append(out, perfCell{part: part, suite: s, keymem: level, hops: 3, flows: f, step: i})
+						out = append(out, perfCell{part: part, suite: l.suite, kem: l.kem, keymem: level, hops: 3, flows: f, step: i})
 					}
 				case "node", "middle":
 					hops := 1
@@ -329,7 +393,7 @@ func (p perfPlan) cells() []perfCell {
 					}
 					for _, n := range p.cores {
 						for i, k := range p.circuits {
-							out = append(out, perfCell{part: part, suite: s, keymem: level, hops: hops, cores: n, circuits: k, step: i})
+							out = append(out, perfCell{part: part, suite: l.suite, kem: l.kem, keymem: level, hops: hops, cores: n, circuits: k, step: i})
 						}
 					}
 				}
@@ -350,7 +414,7 @@ func (p perfPlan) warmupOf(part string) time.Duration {
 // the step of a cell as printPerf and an abort name it
 func (c perfCell) stepLabel() string {
 	switch c.part {
-	case "latency":
+	case "setup", "latency":
 		return fmt.Sprintf("hops=%d", c.hops)
 	case "chain":
 		return fmt.Sprintf("flows=%d", c.flows)
@@ -481,13 +545,13 @@ func runPerf(plan perfPlan, env perfEnv, hb *perf.Heartbeat, stdout, stderr io.W
 func abortRun(stderr io.Writer, c perfCell, r, index int, warmup bool, started time.Time, err error, lost *float64) *perfFailure {
 	var se stageError
 	errors.As(err, &se)
-	f := &perfFailure{Stage: se.Stage, Repeat: r, OrderIndex: index, Warmup: warmup, Part: c.part, Suite: c.suite.String(), LinkKEM: lab.LinkKEM.String(), KeyMem: c.keymem,
+	f := &perfFailure{Stage: se.Stage, Repeat: r, OrderIndex: index, Warmup: warmup, Part: c.part, Suite: c.suite.String(), LinkKEM: c.kem.String(), KeyMem: c.keymem,
 		Step: c.stepLabel(), StartedAt: stamp(started), FailedAt: stamp(time.Now()), StallLostMs: lost, Error: se.Err.Error()}
 	order := strconv.Itoa(index)
 	if warmup {
 		order += " (warmup)"
 	}
-	fmt.Fprintf(stderr, "perf: abort repeat %d order %s %s %s %s %s at %s: %v\n", r, order, c.part, c.suite, c.keymem, f.Step, f.StartedAt, err)
+	fmt.Fprintf(stderr, "perf: abort repeat %d order %s %s %s%s %s %s at %s: %v\n", r, order, c.part, c.suite, kemTag(f.LinkKEM), c.keymem, f.Step, f.StartedAt, err)
 	return f
 }
 

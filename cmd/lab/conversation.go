@@ -17,6 +17,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/metrics"
+	"github.com/jimichi-org/jimichi/link"
 )
 
 const (
@@ -36,7 +37,8 @@ const (
 	maxConversationTime     = 4 * time.Minute
 
 	// copy of minPeerMemlock in cmd/client/peer.go, the pages one -peer
-	// client locks at its peak: an upper bound here, where the link has no KEM
+	// client locks at its peak, over a hybrid link; over a classical one an
+	// upper bound
 	peerMemlock = 104 << 10
 	// keys of one circuit on one relay: the link it came in on and the one it
 	// leaves by, two cipher keys each, its cell key and a handshake in flight
@@ -51,6 +53,7 @@ type conversationFlags struct {
 	corridor, base               float64
 	seed                         int64
 	suite                        jcrypto.Suite
+	kem                          link.KEM
 	rev, out                     string
 	load                         *loadCtx
 }
@@ -211,7 +214,7 @@ func planConversation(f conversationFlags, stderr io.Writer) (conversationPlan, 
 	p := conversationPlan{f: f, bins: bins, levels: levels}
 	for _, l := range levels {
 		cfg := lab.Config{
-			Hops: f.hops, Flows: f.flows, Duration: f.duration, SendEvery: f.send, Suite: f.suite,
+			Hops: f.hops, Flows: f.flows, Duration: f.duration, SendEvery: f.send, Suite: f.suite, LinkKEM: f.kem,
 			Conversation: &lab.ConversationConfig{ARate: r, BRate: l.fetchFactor * r, CoverPuts: l.coverPuts, Leak: l.leak},
 		}
 		if err := lab.Validate(cfg); err != nil {
@@ -532,7 +535,7 @@ func analyseConversation(run *lab.Run, level conversationLevel, bin time.Duratio
 	row := conversationRow{
 		Topology: conversationTopology, Traffic: level.traffic, Role: level.role(), Bin: bin.String(),
 		SpanBins: span, Span: (time.Duration(span) * bin).String(), PeriodBinsA: pa, PeriodBinsB: pb,
-		Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: lab.LinkKEM.String(), Hops: cfg.Hops, K: k, Clients: 2 * k,
+		Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: cfg.KEM().String(), Hops: cfg.Hops, K: k, Clients: 2 * k,
 		Duration: window.String(), Send: cfg.SendEvery.String(), RateA: cv.ARate.String(), RateB: cv.BRate.String(),
 		CoverPuts: cv.CoverPuts, Leak: cv.Leak, RelayPeriod: cfg.RelayPeriod.String(), Jitter: cfg.Jitter.String(),
 		Payload: cfg.Payload, GOOS: runtime.GOOS, NumCPU: runtime.NumCPU(), GOMAXPROCS: runtime.GOMAXPROCS(0), Memlock: budget,
@@ -963,7 +966,7 @@ func summariseConversationRows(rows []conversationRow, s float64, claims int, ba
 			}
 		}
 		tests = append(tests, metrics.Wilcoxon(x, y))
-		names = append(names, coverTest{Family: "leak", Name: control.Traffic + " against " + l.Traffic + " at " + l.Bin,
+		names = append(names, coverTest{Family: "leak", Name: control.Traffic + " against " + l.Traffic + kemTag(l.LinkKEM) + " at " + l.Bin,
 			Pairs: len(x), DroppedPairs: len(repeats) - len(x)})
 	}
 	sum.Tests = append(sum.Tests, family(names, tests)...)
@@ -998,7 +1001,7 @@ func conversationVerdict(l conversationLine) string {
 }
 
 func printConversationSummary(w io.Writer, sum conversationSummary) {
-	fmt.Fprintf(w, "\nsuite %s, %d conversations over %d hops, corridor s %v, claims %d\n", sum.Suite, sum.Conversations, sum.Hops, sum.CorridorS, sum.Claims)
+	fmt.Fprintf(w, "\nsuite %s%s, %d conversations over %d hops, corridor s %v, claims %d\n", sum.Suite, kemTag(sum.LinkKEM), sum.Conversations, sum.Hops, sum.CorridorS, sum.Claims)
 	printLoadHeader(w, sum.Load)
 	fmt.Fprintf(w, "%-22s %6s %4s %4s %4s %4s %4s %5s %26s %26s %s\n",
 		"traffic", "bin", "runs", "brk", "lim", "unr", "deg", "clean", "auc median [95% ci]", "corridor", "verdict")
@@ -1009,7 +1012,7 @@ func printConversationSummary(w io.Writer, sum conversationSummary) {
 		}
 		fmt.Fprintf(w, "%-22s %6s %4d %4d %4d %4d %4d %5d %8s [%6s, %6s] [%6s, %6s] %s%s\n",
 			l.Traffic, l.Bin, l.Runs, l.BrokenRuns, l.LimitedRuns, l.UnreadyRuns, l.DegenerateRuns, l.CleanRuns,
-			dash(l.AUC.Median), dash(l.AUC.Low), dash(l.AUC.High), dash(l.CorridorLow), dash(l.CorridorHigh), conversationVerdict(l),
+			dash(l.AUC.Median), dash(l.AUC.Low), dash(l.AUC.High), dash(l.CorridorLow), dash(l.CorridorHigh), conversationVerdict(l)+kemTag(l.LinkKEM),
 			loadTail(l.LoadFlaggedRuns, l.LoadUncheckedRuns, u.AUC, conversationVerdict(u), l.LoadNote))
 	}
 	for _, t := range sum.Tests {

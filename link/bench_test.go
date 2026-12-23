@@ -53,7 +53,7 @@ type benchPair struct {
 	header    []byte
 }
 
-func newBenchPair(b *testing.B, p jcrypto.CryptoProvider, mode byte, kem KEM) *benchPair {
+func newBenchPair(b testing.TB, p jcrypto.CryptoProvider, mode byte, kem KEM) *benchPair {
 	b.Helper()
 	f, err := formatOf(p, kem)
 	if err != nil {
@@ -82,6 +82,9 @@ func newBenchPair(b *testing.B, p jcrypto.CryptoProvider, mode byte, kem KEM) *b
 }
 
 func (v *benchPair) dial() DialConfig {
+	if v.mode == modeAnonymous {
+		return DialConfig{Anonymous: true, KEM: v.kem}
+	}
 	cfg := DialConfig{Peer: Peer{LinkPub: v.responder.StaticPub, Identity: v.responder.Identity}, KEM: v.kem}
 	if v.mode == modePeer {
 		cfg.Local = &v.local
@@ -90,12 +93,15 @@ func (v *benchPair) dial() DialConfig {
 }
 
 func (v *benchPair) accept() AcceptConfig {
+	if v.mode == modeAnonymous {
+		return AcceptConfig{AllowAnonymous: true, KEM: v.kem}
+	}
 	return AcceptConfig{Local: v.responder, KEM: v.kem, Peers: func(string) (Peer, bool) {
 		return Peer{LinkPub: v.local.StaticPub, Identity: v.local.Identity}, true
 	}}
 }
 
-func (v *benchPair) hello(b *testing.B) []byte {
+func (v *benchPair) hello(b testing.TB) []byte {
 	b.Helper()
 	hs, err := newHandshake(v.p, v.f, v.mode, true, v.local, Peer{LinkPub: v.responder.StaticPub, Identity: v.responder.Identity}, v.header)
 	if err != nil {
@@ -126,16 +132,49 @@ func (v *benchPair) answer(hello []byte) ([]byte, error) {
 // a recorded one would need
 type answeringSocket struct {
 	scriptedSocket
-	b *testing.B
+	b *testing.B // nil in a test, which has no timer
 	v *benchPair
 }
 
 func (s *answeringSocket) Write(hello []byte) (int, error) {
-	s.b.StopTimer()
-	defer s.b.StartTimer()
+	if s.b != nil {
+		s.b.StopTimer()
+		defer s.b.StartTimer()
+	}
 	answer, err := s.v.answer(hello)
 	s.input = answer
 	return len(hello), err
+}
+
+// CI runs no benchmark, so the leaves are held to an open link here: each
+// pattern over each KEM, from either side
+func TestBenchmarkedHandshakesOpenTheLink(t *testing.T) {
+	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
+		p, err := suite.New(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kem := range []KEM{KEMNone, KEMMLKEM1024} {
+			if s == jcrypto.SuiteGOST && kem != KEMNone {
+				continue
+			}
+			for _, mode := range []byte{modeAnonymous, modeClient, modePeer} {
+				v := newBenchPair(t, p, mode, kem)
+				out, err := DialWithConfig(&answeringSocket{v: v}, p, v.dial())
+				if err != nil {
+					t.Errorf("%v mode %d over %v, initiator: %v", s, mode, kem, err)
+					continue
+				}
+				_ = out.Close()
+				in, err := AcceptWithConfig(&scriptedSocket{input: v.hello(t)}, p, v.accept())
+				if err != nil {
+					t.Errorf("%v mode %d over %v, responder: %v", s, mode, kem, err)
+					continue
+				}
+				_ = in.Close()
+			}
+		}
+	}
 }
 
 func eachHandshake(b *testing.B, modes map[string]byte, run func(b *testing.B, v *benchPair)) {
@@ -150,7 +189,7 @@ func eachHandshake(b *testing.B, modes map[string]byte, run func(b *testing.B, v
 			kems = append(kems, KEMMLKEM1024)
 		}
 		b.Run(s.String(), func(b *testing.B) {
-			for _, name := range []string{"nk", "kk"} {
+			for _, name := range []string{"nn", "nk", "kk"} {
 				mode, ok := modes[name]
 				if !ok {
 					continue
@@ -173,12 +212,12 @@ func atEveryKeyMem(b *testing.B, prefix string, run func(b *testing.B)) {
 	}
 }
 
-// one side of an authenticated link handshake over a socket in memory, from the
+// one side of a link handshake, anonymous or authenticated, over a socket in memory, from the
 // call to an open link and its close. The initiator of a hybrid one expands its
 // KEM seed twice, to make the key and to use it; B/op is the Go heap and sees no
 // page of secmem
 func BenchmarkHandshake(b *testing.B) {
-	eachHandshake(b, map[string]byte{"nk": modeClient, "kk": modePeer}, func(b *testing.B, v *benchPair) {
+	eachHandshake(b, map[string]byte{"nn": modeAnonymous, "nk": modeClient, "kk": modePeer}, func(b *testing.B, v *benchPair) {
 		atEveryKeyMem(b, "side=initiator/", func(b *testing.B) {
 			cfg := v.dial()
 			for b.Loop() {
@@ -204,7 +243,9 @@ func BenchmarkHandshake(b *testing.B) {
 	})
 }
 
-// what garbage under a good header costs a responder until the first tag fails
+// what garbage under a good header costs a responder until the first tag fails.
+// NN has no leaf: its first message carries no tag, so anyone can make a good
+// one, and its price is the whole responder of NN
 func BenchmarkHandshakeGarbage(b *testing.B) {
 	eachHandshake(b, map[string]byte{"nk": modeClient}, func(b *testing.B, v *benchPair) {
 		garbage := bytes.Clone(v.hello(b))

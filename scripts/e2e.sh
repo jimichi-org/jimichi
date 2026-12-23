@@ -25,7 +25,7 @@ deployment_barrier
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 docker image inspect --format '{{.RepoTags}} {{.Id}}' jimichi/relay:dev jimichi/client:dev
 kind load docker-image jimichi/relay:dev jimichi/client:dev --name "$CLUSTER" >/dev/null
-kubectl -n "$NAMESPACE" create configmap jimichi-config --from-literal=suite="$SUITE" \
+kubectl -n "$NAMESPACE" create configmap jimichi-config --from-literal=suite="$SUITE" --from-literal=link_kem="$LINK_KEM" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl apply -f deploy/base/relay.yaml -f deploy/base/network.yaml
 relay_list=$(relays)
@@ -173,7 +173,7 @@ overrides=$(cat <<JSON
       "name": "badca",
       "image": "jimichi/client:dev",
       "imagePullPolicy": "IfNotPresent",
-      "args": ["-nodes", "$nodes", "-suite", "$SUITE", "-ca", "$foreign", "-count", "1"],
+      "args": ["-nodes", "$nodes", "-suite", "$SUITE", "-link-kem", "$LINK_KEM", "-ca", "$foreign", "-count", "1"],
       "securityContext": {"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": {"drop": ["ALL"]}}
     }]
   }

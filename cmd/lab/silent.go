@@ -12,6 +12,7 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/metrics"
+	"github.com/jimichi-org/jimichi/link"
 )
 
 type silentFlags struct {
@@ -20,6 +21,7 @@ type silentFlags struct {
 	repeats             int
 	seed                int64
 	suite               jcrypto.Suite
+	kem                 link.KEM
 	rev, out            string
 	load                *loadCtx
 	// the clock the step check reads; nil is the time since the set started
@@ -209,7 +211,7 @@ func silent(cfg silentFlags, stdout, stderr io.Writer) int {
 
 func silentRun(cfg silentFlags, v variant, repeat, order int, step time.Duration, stderr io.Writer) (silentRow, int) {
 	c := v.cfg
-	c.Hops, c.Flows, c.Duration, c.SendEvery, c.Suite, c.Silent = cfg.hops, cfg.flows, cfg.duration, cfg.send, cfg.suite, cfg.silent
+	c.Hops, c.Flows, c.Duration, c.SendEvery, c.Suite, c.LinkKEM, c.Silent = cfg.hops, cfg.flows, cfg.duration, cfg.send, cfg.suite, cfg.kem, cfg.silent
 	c.Seed = lab.Derive(cfg.seed, uint64(repeat))
 	before := loadavg()
 	lr := cfg.load.before(v.label)
@@ -241,7 +243,7 @@ func silentRun(cfg silentFlags, v variant, repeat, order int, step time.Duration
 func silentBase(run *lab.Run, traffic string) silentRow {
 	cfg := run.Config
 	row := silentRow{
-		Traffic: traffic, Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: lab.LinkKEM.String(), Mode: modeName(cfg.Mode), Rate: cfg.Rate.String(),
+		Traffic: traffic, Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: cfg.KEM().String(), Mode: modeName(cfg.Mode), Rate: cfg.Rate.String(),
 		CoverEvery: cfg.CoverEvery.String(), RelayPeriod: cfg.RelayPeriod.String(), Send: cfg.SendEvery.String(),
 		Payload: cfg.Payload, Duration: cfg.Duration.String(), Flows: cfg.Flows, Hops: cfg.Hops, Silent: cfg.Silent,
 		SilentFlows: []int{}, NullFlows: lab.PickFlows(cfg.Seed, lab.StreamSilentNull, cfg.Flows, cfg.Silent),
@@ -464,7 +466,7 @@ func summariseSilentRows(rows []silentRow, flows, k int) silentSummary {
 		for _, c := range []struct {
 			name  string
 			pairs [2][]float64
-		}{{traffic + " ks_distance against ks_null", ksPairs}, {traffic + " tv against tv_null", tvPairs}} {
+		}{{traffic + kemTag(k.kem) + " ks_distance against ks_null", ksPairs}, {traffic + kemTag(k.kem) + " tv against tv_null", tvPairs}} {
 			tests = append(tests, metrics.Wilcoxon(c.pairs[0], c.pairs[1]))
 			names = append(names, coverTest{Family: "null", Name: c.name, Pairs: len(c.pairs[0]), DroppedPairs: l.CleanRuns - len(c.pairs[0])})
 		}
@@ -537,15 +539,15 @@ func dashCount(n *int) string {
 }
 
 func printSilentSummary(w io.Writer, sum silentSummary) {
-	fmt.Fprintf(w, "\nsuite %s, clock step %s, %d of %d flows silent, %d partitions, perm alpha %s\n",
-		sum.Suite, sum.ClockStep, sum.Silent, sum.Flows, sum.Partitions, dash(sum.PermAlpha))
+	fmt.Fprintf(w, "\nsuite %s%s, clock step %s, %d of %d flows silent, %d partitions, perm alpha %s\n",
+		sum.Suite, kemTag(sum.LinkKEM), sum.ClockStep, sum.Silent, sum.Flows, sum.Partitions, dash(sum.PermAlpha))
 	printLoadHeader(w, sum.Load)
 	fmt.Fprintf(w, "%-5s %-9s %4s %5s %4s %26s %26s %6s %6s %8s %8s\n",
 		"", "traffic", "runs", "clean", "deg", "ks median [95% ci]", "tv median [95% ci]", "ks0", "tv0", "ks hits", "tv hits")
 	for _, l := range sum.Levels {
-		note := ""
+		note := kemTag(l.LinkKEM)
 		if l.KSRuns == 1 {
-			note = "  ks and tv of one run: its values, not medians"
+			note += "  ks and tv of one run: its values, not medians"
 		}
 		u := silentLevel{}
 		if l.Unflagged != nil {

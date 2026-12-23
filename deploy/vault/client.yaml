@@ -33,6 +33,9 @@ spec:
             - name: JIMICHI_SUITE
               valueFrom:
                 configMapKeyRef: {name: jimichi-config, key: suite}
+            - name: JIMICHI_LINK_KEM
+              valueFrom:
+                configMapKeyRef: {name: jimichi-config, key: link_kem}
             - name: JIMICHI_CA
               valueFrom:
                 configMapKeyRef: {name: jimichi-ca, key: anchor}
@@ -40,6 +43,8 @@ spec:
           args:
             - "-suite"
             - "$(JIMICHI_SUITE)"
+            - "-link-kem"
+            - "$(JIMICHI_LINK_KEM)"
             - "-ca"
             - "$(JIMICHI_CA)"
             - "-nodes"
@@ -103,12 +108,17 @@ spec:
             - name: JIMICHI_SUITE
               valueFrom:
                 configMapKeyRef: {name: jimichi-config, key: suite}
+            - name: JIMICHI_LINK_KEM
+              valueFrom:
+                configMapKeyRef: {name: jimichi-config, key: link_kem}
             - name: JIMICHI_CA
               valueFrom:
                 configMapKeyRef: {name: jimichi-ca, key: anchor}
           args:
             - "-suite"
             - "$(JIMICHI_SUITE)"
+            - "-link-kem"
+            - "$(JIMICHI_LINK_KEM)"
             - "-ca"
             - "$(JIMICHI_CA)"
             - "-nodes"

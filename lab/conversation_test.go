@@ -16,6 +16,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/e2e"
+	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/noise"
 )
@@ -49,7 +50,7 @@ func probeRate(t *testing.T, s jcrypto.Suite) time.Duration {
 		defer stopNode(n)
 		chain = append([]client.Node{{Addr: n.addr, StaticPub: n.pub}}, chain...)
 	}
-	cl, err := client.Dial(client.Config{Provider: p, Chain: chain, LinkKEM: LinkKEM})
+	cl, err := client.Dial(client.Config{Provider: p, Chain: chain, LinkKEM: link.KEMNone})
 	if err != nil {
 		t.Fatal(err)
 	}

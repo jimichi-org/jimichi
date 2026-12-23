@@ -20,6 +20,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/cputime"
+	"github.com/jimichi-org/jimichi/link"
 )
 
 const childArg = "--perf-node-child-v1"
@@ -92,7 +93,13 @@ func runChild(stdin io.Reader, stdout io.Writer) int {
 	if err != nil {
 		return 2
 	}
-	node, err := lab.StartNode(p, 0)
+	kem := link.KEMNone
+	if cfg.LinkKEM != "" {
+		if kem, err = link.ParseKEM(cfg.LinkKEM); err != nil || kem == link.KEMDefault {
+			return 2
+		}
+	}
+	node, err := lab.StartNode(p, 0, kem)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "perf child: %v\n", err)
 		return 1
@@ -104,7 +111,7 @@ func runChild(stdin io.Reader, stdout io.Writer) int {
 		return Snapshot{Counters: node.Counters(), CPUNs: int64(cpu), MonoNs: int64(time.Since(start)), AffinityOK: ok, GOMAXPROCS: runtime.GOMAXPROCS(0)}
 	}
 	addr := node.Client()
-	ready := Ready{Addr: addr.Addr, Pub: addr.StaticPub, Locked: node.KeyLocked(), CPUs: cfg.CPUs, GOMAXPROCS: runtime.GOMAXPROCS(0), AffinityOK: affinity, Dumpable: dumpable}
+	ready := Ready{Addr: addr.Addr, Pub: addr.StaticPub, Locked: node.KeyLocked(), LinkKEM: node.LinkKEM().String(), CPUs: cfg.CPUs, GOMAXPROCS: runtime.GOMAXPROCS(0), AffinityOK: affinity, Dumpable: dumpable}
 	if b, err := secmem.MemlockBudget(); err == nil {
 		ready.MemlockBudget = &b
 	}

@@ -17,9 +17,27 @@ import (
 	"github.com/jimichi-org/jimichi/lab/perf"
 )
 
-// the packages whose benchmarks block 6 reads; a call is complete only with
-// an ok line for each
-var benchPackages = []string{"github.com/jimichi-org/jimichi/relay", "github.com/jimichi-org/jimichi/wire"}
+const (
+	benchModule          = "github.com/jimichi-org/jimichi/"
+	defaultBenchPackages = "relay,wire"
+)
+
+// the packages whose benchmarks block 6 reads
+var benchKnown = []string{"relay", "wire", "link", "crypto/suite"}
+
+// a call is complete only with an ok line for each of its packages; the import
+// paths come back in the order given
+func benchPackages(list string) ([]string, error) {
+	var out []string
+	for _, f := range strings.Split(list, ",") {
+		name := strings.TrimSpace(f)
+		if !slices.Contains(benchKnown, name) || slices.Contains(out, benchModule+name) {
+			return nil, fmt.Errorf("-bench-packages %q: out of %s, each at most once", list, strings.Join(benchKnown, ", "))
+		}
+		out = append(out, benchModule+name)
+	}
+	return out, nil
+}
 
 type benchLine struct {
 	pkg     string
@@ -114,6 +132,7 @@ type benchFlags struct {
 	explicit      map[string]bool
 	positional    int
 	in            string
+	packages      string
 	grace, rotate time.Duration
 	rev, out      string
 }
@@ -143,6 +162,16 @@ type benchRatio struct {
 	values []float64
 }
 
+// the hybrid handshake against the classical one of the same call, the leaves
+// differing in kem= alone
+type benchKEMRatio struct {
+	Num          string `json:"numerator"`
+	Den          string `json:"denominator"`
+	Pairs        int    `json:"pairs"`
+	Ratio        perfCI `json:"ratio"`
+	DifferenceNs perfCI `json:"difference_ns"`
+}
+
 type benchExpected struct {
 	Suite        string   `json:"suite"`
 	KeyMem       string   `json:"keymem"`
@@ -152,7 +181,9 @@ type benchExpected struct {
 }
 
 type benchReport struct {
-	Rev          string          `json:"rev"`
+	Rev string `json:"rev"`
+	// null for relay and wire, the packages of the first series
+	Packages     []string        `json:"packages,omitempty"`
 	GOOS         string          `json:"goos"`
 	GOARCH       string          `json:"goarch"`
 	CPU          string          `json:"cpu"`
@@ -166,6 +197,7 @@ type benchReport struct {
 	KeysRatio    []benchRatio    `json:"keys_ratio"`
 	MlockRatio   []benchRatio    `json:"mlock_ratio"`
 	Expected     []benchExpected `json:"expected_setup"`
+	KEMRatio     []benchKEMRatio `json:"kem_ratio,omitempty"`
 }
 
 var callFile = regexp.MustCompile(`^call-([1-9][0-9]*)\.txt$`)
@@ -179,7 +211,7 @@ func (e benchError) Error() string { return e.msg }
 
 // reads one file per go test call, keeps the complete calls and pairs their
 // leaves by call number
-func benchFromDir(dir string, grace, rotate time.Duration) (benchReport, error) {
+func benchFromDir(dir string, packages []string, grace, rotate time.Duration) (benchReport, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return benchReport{}, benchError{2, fmt.Sprintf("bench: -bench-in: %v", err)}
@@ -208,12 +240,15 @@ func benchFromDir(dir string, grace, rotate time.Duration) (benchReport, error) 
 	if len(calls) == 0 {
 		return benchReport{}, benchError{2, "bench: no call-<k>.txt file in -bench-in"}
 	}
-	return summariseBench(calls, grace, rotate)
+	return summariseBench(calls, packages, grace, rotate)
 }
 
-func summariseBench(calls map[int]benchCall, grace, rotate time.Duration) (benchReport, error) {
+func summariseBench(calls map[int]benchCall, packages []string, grace, rotate time.Duration) (benchReport, error) {
 	rep := benchReport{Grace: grace.String(), Rotate: rotate.String(), Rows: []benchRow{},
 		SuiteRatio: []benchRatio{}, KeysRatio: []benchRatio{}, MlockRatio: []benchRatio{}, Expected: []benchExpected{}}
+	if first, _ := benchPackages(defaultBenchPackages); !slices.Equal(packages, first) {
+		rep.Packages = packages
+	}
 	ks := make([]int, 0, len(calls))
 	for k := range calls {
 		ks = append(ks, k)
@@ -231,7 +266,7 @@ func summariseBench(calls map[int]benchCall, grace, rotate time.Duration) (bench
 	for _, k := range ks {
 		c := calls[k]
 		ok := !c.failed
-		for _, p := range benchPackages {
+		for _, p := range packages {
 			ok = ok && c.ok[p]
 		}
 		leaves := c.leaves()
@@ -300,11 +335,14 @@ func summariseBench(calls map[int]benchCall, grace, rotate time.Duration) (bench
 		byName[rep.Rows[i].Package+" "+rep.Rows[i].Name] = &rep.Rows[i]
 	}
 
-	pair := func(kind string, num, den *benchRow) benchRatio {
-		var x, y []float64
+	samples := func(num, den *benchRow) (x, y []float64) {
 		for _, k := range complete {
 			x, y = append(x, num.samplesByCall[k]), append(y, den.samplesByCall[k])
 		}
+		return x, y
+	}
+	pair := func(kind string, num, den *benchRow) benchRatio {
+		x, y := samples(num, den)
 		r, _ := metrics.Ratios(x, y)
 		return benchRatio{Kind: kind, Num: num.Name, Den: den.Name, Pairs: len(r), Ratio: ciOf(r, perfLevel), values: r}
 	}
@@ -325,6 +363,12 @@ func summariseBench(calls map[int]benchCall, grace, rotate time.Duration) (bench
 			if den := find(row.Package, replace(row.Name, "gost", "c25519")); den != nil {
 				rep.SuiteRatio = append(rep.SuiteRatio, pair("suite", row, den))
 			}
+		}
+		if den := find(row.Package, replace(row.Name, "kem=mlkem1024", "kem=none")); den != nil {
+			x, y := samples(row, den)
+			ratios, _ := metrics.Ratios(x, y)
+			differences, _ := metrics.Differences(x, y)
+			rep.KEMRatio = append(rep.KEMRatio, benchKEMRatio{Num: row.Name, Den: den.Name, Pairs: len(ratios), Ratio: ciOf(ratios, perfLevel), DifferenceNs: ciOf(differences, perfLevel)})
 		}
 		if strings.Contains(row.Name, "/keys=2/") {
 			base := strings.Replace(row.Name, "/keys=2/layer=current/", "/keys=1/", 1)
@@ -364,7 +408,7 @@ func summariseBench(calls map[int]benchCall, grace, rotate time.Duration) (bench
 }
 
 func benchCommand(f benchFlags, stdout, stderr io.Writer) int {
-	allowed := map[string]bool{"set": true, "bench-in": true, "bench-grace": true, "bench-rotate": true, "rev": true, "out": true}
+	allowed := map[string]bool{"set": true, "bench-in": true, "bench-packages": true, "bench-grace": true, "bench-rotate": true, "rev": true, "out": true}
 	for name := range f.explicit {
 		if !allowed[name] {
 			fmt.Fprintf(stderr, "bench: -%s does not apply to the set\n", name)
@@ -389,7 +433,12 @@ func benchCommand(f benchFlags, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "bench: -bench-in is not a directory")
 		return 2
 	}
-	rep, err := benchFromDir(f.in, f.grace, f.rotate)
+	packages, err := benchPackages(f.packages)
+	if err != nil {
+		fmt.Fprintf(stderr, "bench: %v\n", err)
+		return 2
+	}
+	rep, err := benchFromDir(f.in, packages, f.grace, f.rotate)
 	if err != nil {
 		code := 1
 		if be, ok := err.(benchError); ok {
@@ -407,6 +456,9 @@ func benchCommand(f benchFlags, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "bench: %d complete calls, %d dropped, %d leaves\n", rep.Calls, rep.DroppedCalls, len(rep.Rows))
 	for _, r := range rep.SuiteRatio {
 		fmt.Fprintf(stdout, "%-60s gost/c25519 %s\n", r.Num, show(r.Ratio.Median, "%.2f"))
+	}
+	for _, r := range rep.KEMRatio {
+		fmt.Fprintf(stdout, "%-60s mlkem1024/none %s, %s ns more\n", r.Num, show(r.Ratio.Median, "%.2f"), show(r.DifferenceNs.Median, "%.0f"))
 	}
 	if err := write(stdout, f.out, "bench-"+time.Now().UTC().Format("20060102-150405"), rep); err != nil {
 		fmt.Fprintf(stderr, "report: %v\n", err)

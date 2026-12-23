@@ -520,15 +520,34 @@ verdict comes only after lab exits:
 
 The lab harness builds its nodes and clients with the classical link (KEM none, a 528-byte handshake)
 on both suites, although a node and a client default to the hybrid one on c25519: rows stay comparable
-with the recorded series. The choice is explicit in the code, a source test lets no configuration in lab
-and cmd/lab leave it to the default, and the frame taps skip the handshake by the size of the same
-choice. The lab has no flag for another link yet: that comes with the cost series ([#271](https://github.com/jimichi-org/jimichi/issues/271)) of the hybrid
-handshake, which is planned. Rows and summaries of runs over a link that name a suite carry the field
-`link_kem`, always `none` now; an earlier report of such runs without the field reads as `none`. Rows
-with different link_kem never share a line or a median. The `lab/nodeview` report has no such field: its
-plan is frozen, and the setting follows from the revision and from the check of the handshake size (528)
-before a run. The reports of the bench, deny and vault sets and of the stretch target of keymem have
-none either: they measure no link.
+with the recorded series. The flag `-link-kem` picks another link; there is one choice for a run, and
+it holds for the nodes, the clients and the frame taps together. A source test lets no configuration in
+lab and cmd/lab leave the KEM to the default of the suite.
+
+| Case | What `-link-kem` does |
+|---|---|
+| main, rates, paced, cover, conversation, silent | one value: none (the default) or mlkem1024 |
+| perf | none or the pair none,mlkem1024: both links in every repeat, at one `-perf-keymem` level. The control comes first in the value of the flag, and the cells of a repeat run in random order. GOST runs over none alone |
+| suite, mlkem1024 alone for perf, a repeated value, mlkem1024 on GOST | refused before the first run, code 2: a row names a link and not the rule that picks it |
+| an ML-KEM library that does not agree with itself | code 1 before the first run |
+| the other sets | the flag is refused: they measure no link or their plan is frozen |
+
+- A hybrid handshake is 2112 bytes, exactly four frames of 528. A tap that skipped 528 would keep its
+  frames aligned and silently add (2112 - 528)/528 = 3 frames in each direction. So the KEM comes from
+  one place, and a test holds the number of frames over either KEM.
+- The child node of the perf set names the KEM of its links in its answer; a difference from the cell
+  ends the invocation.
+- Rows and summaries of runs over a link that name a suite carry the field `link_kem`; an earlier report
+  of such runs without the field reads as `none`. Rows with different link_kem never share a line, a
+  median or a pair. A repeat of the levels of the cover plan that came over another link than that of the
+  summary counts in dropped_pairs, and a perf row that is not in the plan in `unplanned_rows`; a series
+  is accepted only without that field.
+- With mlkem1024 the link is named in the print and in the names of the summary's tests
+  (`lda_auc kem=mlkem1024`); with none the print is as before.
+- The `lab/nodeview` report has no such field: its plan is frozen, and the setting follows from the
+  revision and from the check of the handshake size (528) before a run. The reports of the deny and vault
+  sets and of the stretch target of keymem have none either: they measure no link. In the bench report
+  only the benchmarks of link measure one, and the KEM is named in the leaf.
 
 | Published numbers | Comparable |
 |---|---|
@@ -1970,20 +1989,22 @@ both suites (crypto/suite), the three ML-KEM-1024 operations on c25519 only (cry
 BenchmarkKEM: each apart, encapsulation with the parsing of ek, decapsulation with the expansion of
 the seed; there is no recorded series), the setup at a node with one and with two onion keys (relay)
 and the layer operations of a cell by position (wire) on both suites, the KK handshake and one
-record of the hash ratchet on both suites (e2e), one side of an NK and of a KK link handshake (link,
-BenchmarkHandshake) and the price of garbage under a valid header (BenchmarkHandshakeGarbage). The set `cmd/lab -set perf` measures the latency of
+record of the hash ratchet on both suites (e2e), one side of an NN, an NK and a KK link handshake (link,
+BenchmarkHandshake) and the price of garbage under a valid header (BenchmarkHandshakeGarbage). The set `cmd/lab -set perf` measures, by the explicit setup part, the setup
+of a circuit, the latency of
 chains of one node and more, the throughput of a chain at saturation, a node on pinned CPUs and,
 by the explicit middle part, the middle of a three-node chain,
 both suites in one invocation, with memory locking and without; `cmd/lab -set bench` summarises
-go test -bench calls of the relay and wire packages. Numbers are published only from a recorded
+go test -bench calls of the relay and wire packages, and with `-bench-packages link,crypto/suite` of
+link and crypto/suite. Numbers are published only from a recorded
 series.
 
-The benchmark of the link handshake is `BenchmarkHandshake/<suite>/<nk|kk>/kem=<none|mlkem1024>/side=<initiator|responder>/keymem=<level>`,
+The benchmark of the link handshake is `BenchmarkHandshake/<suite>/<nn|nk|kk>/kem=<none|mlkem1024>/side=<initiator|responder>/keymem=<level>`,
 over a socket in memory, from the call to an open link and its close. One first message recorded in
 advance serves the responder; the answer to an initiator is made anew at every iteration with the timer
 stopped, because a finished handshake releases its keys, and its time includes both expansions of the
 seed. GOST has kem=none only, and the suites compare at none on both. B/op is the Go heap and sees no
-page of secmem. There is no recorded series, and `-set bench` does not summarise the link package yet.
+page of secmem. There is no recorded series; the plan is in the subsection "The price of the hybrid link".
 
 Constants: the cell body is 494 bytes, the AEAD overhead is 16 bytes on both suites, and the
 payload is MaxPayload(h) = 494 - 16h - 2 bytes at h hops (476, 460, 444). The GOST suite fits no
@@ -2241,14 +2262,98 @@ run.
   and node. A failed condition leads to a recorded revision before the series, not to tuned
   thresholds.
 
+#### The price of the hybrid link
+
+The method and the size are written before the pilot ([#271](https://github.com/jimichi-org/jimichi/issues/271)),
+and there is no series yet. The suite is c25519, the link with ML-KEM-1024 against the classical one; GOST
+stands beside descriptively, at none on both.
+
+| Question | Measured by | Conclusion |
+|---|---|---|
+| what the KEM adds to each side of an NN, NK and KK handshake | BenchmarkHandshake, 6 pairs of leaves at keymem=all | estimate |
+| what it adds to the setup of a circuit over 1, 2 and 3 nodes | the setup part, the main figure is ready p50 at h = 3 | estimate |
+| whether it changes the round trip after the setup | the latency part, p50 at h = 3 | equivalence |
+| whether it changes the capacity of a node after the setup | the node part, T at n = 1 at the last step | equivalence |
+| what garbage under a valid header costs the responder | BenchmarkHandshakeGarbage, NK. NN has no leaf: its first message carries no tag, anyone can make a good one, and its price is the whole NN responder | estimate |
+
+An estimate is the median of paired ratios and differences with a 0.95 interval, each without a
+correction for the number of comparisons and without a verdict: the added work is there by construction,
+and "not shown" would say nothing. Equivalence is the interval of the ratio at the level 1 - 0.05/m inside
+1 ± 0.05; it is expected, because the frames after the handshake do not depend on the KEM.
+
+The setup part (`-perf-parts setup`):
+
+| Property | Value |
+|---|---|
+| chain | 1, 2 or 3 nodes in the testbed process with an address, an identity key and a roster, anonymous links refused. The links are NK from the client and KK between nodes, as in a deployed network; Execute of the other parts puts NN between its nodes |
+| load | one circuit at a time: Dial, one message, the echo, Close, a pause of `-perf-setup-gap` (10 ms) |
+| dial | until client.Dial returns: the keys of the circuit, TCP, NK, the write of the setup cell |
+| ready | until the first echo, that is after every KK and the hop keys |
+| counted | circuits begun in [O + w, O + D): by their start, so the end of the window cuts none off |
+| figures of a run | p50 and p95 of ready, p50 of dial by the tail rule; p99 is not taken |
+| failure | an error of Dial or no echo in 5 s: setup_failed, and the run is broken |
+| per-source limits of a node | off, as in the whole harness: every circuit comes from one address, and the defaults (10 links and 0.2 setups a second) would refuse within the first seconds. The cost of keeping those limits is not in the measurement |
+| noise and stalls | quiet windows, as for chain and node; the window of the run does not judge, since the work inside it depends on the KEM. The stall limit is that of latency |
+
+The setup part has no ladder, so it has no saturation, no foreign_trend and no price of a cell. The link
+between noise and outcome is checked on ready p50, and the list noise_sensitivity covers the KEM
+comparisons as well: the median and the bounds of the ratio, the verdict and the reason. For the setup part
+it also covers the median and the bounds of the difference, with the same tolerance of 5% of the difference
+itself: the KEM adds time by construction, and the difference is far from zero. In the other parts it may be
+near zero, where such a tolerance is not defined, and only the ratio is checked.
+
+By the tail rule p95 needs 200 circuits in the window of 8 s, that is at most 40 ms a circuit with its pause.
+GOST at h = 3 most likely has fewer: p95 is then null and is not published.
+
+```
+go test -run '^$' -bench '^Benchmark(Handshake|HandshakeGarbage|KEM)$' -benchmem -cpu 1 -count 1 ./link ./crypto/suite
+lab -set bench -bench-packages link,crypto/suite -bench-in <directory> -rev <sha>
+lab -set perf -perf-parts setup,latency,node -perf-keymem all -perf-cores 1 -link-kem none,mlkem1024 -claims 12 -repeats 5 -seed 4 -rev <sha>
+lab -set perf -perf-parts setup,latency,node -perf-keymem all -perf-cores 1 -link-kem none,mlkem1024 -claims 12 -repeats 30 -seed 3 -rev <sha>
+```
+
+- 33 cells: three pairs of suite and KEM at 3 steps of setup, 3 of latency and 5 of node. The pilot is 166
+  runs and the series 991, about 14 s a run.
+- m = 12: the 10 mlock claims of the series 7435107 and two new ones; the intervals published at m = 10 are
+  not recomputed. If the middle joins the block before the series, m = 18.
+- The size of 30 repeats is set before the pilot and does not change by it, unlike the general rule of the
+  block. Resampling five pairs is unstable: for the c25519 latency the pilot of 7435107 asked for 330
+  repeats, and the series of 30 gave a verdict. The ground: the all / nolock ratios of that series, divided
+  by their median, give on c25519 at n = 30 and m = 12 a power of 0.99 for the latency at three hops and
+  of 1.0 for the node at n = 1. The assumption is that the KEM ratios spread no wider at the new revision.
+  repeats_for_power of the pilot is printed for reference.
+- "Not shown" is published as it is, with the size that would have been enough when repeats_for_power of
+  the series is above 30. More repeats are a new series with a new seed.
+- The pause is checked before the pilot by a short run of the setup part alone over both links with
+  `-perf-setup-gap` at 10 and 20 ms (the commands are below): it is good when the median of ready p50 at three hops
+  moves by at most 5% on either KEM, otherwise 20 and 40 ms are compared. The value picked does not change
+  afterwards.
+- Benchmarks: 30 calls, 45 leaves (36 handshakes, 6 of garbage, 3 KEM operations), the conditions of the
+  series 7435107. A pair is two leaves of one call that differ in `kem=` alone (kem_ratio).
+- Added to the acceptance of an invocation: no unplanned_rows; no failure, refusal or expired deadline of a
+  node in the setup part; no dropped benchmark call.
+- By construction the hybrid link adds 2 x 1584 bytes a link: 3168, 6336 and 9504 bytes for a circuit over
+  one, two and three nodes.
+- The breakdown is descriptive and has no verdict: the initiator adds about generate + decapsulate, the
+  responder about encapsulate, and the model of a setup is the sum of both sides over every link, since the
+  sides work in turn. A benchmark and the setup part run under different conditions, and the residual
+  against the model is published as it is.
+
+The check of the pause:
+
+```
+lab -set perf -perf-parts setup -perf-keymem all -link-kem none,mlkem1024 -perf-setup-gap 10ms -repeats 5 -seed 5 -rev <sha>
+lab -set perf -perf-parts setup -perf-keymem all -link-kem none,mlkem1024 -perf-setup-gap 20ms -repeats 5 -seed 5 -rev <sha>
+```
+
 Not measured in block 6:
 
 - the middle: the middle part runs only by an explicit `-perf-parts`, the series is planned;
 - throughput and the increment per hop when nodes send on their own clocks (the capacity C/Period
   by construction);
 - latency under a network profile is measured by the latency part alone (`-net`, section "Network profiles"); chain and node only under lan;
-- the rate of setups under load and parallel setups;
-- the link handshake with authentication: there is a benchmark and no recorded series;
+- the rate of setups under load, parallel setups and a setup under a network profile;
+- the price of the hybrid link: the method is written, there is no series yet;
 - the exit into a mailbox;
 - the testbed under a cgroup quota;
 - the contributions of offheap, dontdump and zero one by one;
@@ -2818,7 +2923,7 @@ Rules:
 | 2 | repeat block, all executed attempts retained | correct declaration with responsive survival per executed planned attempt; each positive relay period against zero within each client mode | matched Wilcoxon, fixed ten-comparison Holm family; degenerate p=1, unavailable null; only complete forty-block series inferential | exhaustive balanced-code global no-mark test within each run; contemporaneous decoys and separate sham arm; no resistance-threshold or equivalence claim |
 | 3 ([#117](https://github.com/jimichi-org/jimichi/issues/117)) | planned initial echo chain and -peer side process (its first chain), retaining refusals and unavailable outcomes, for shares and the mean R; clean run for AUC, the request feature and the mean R with circuits set up at once | shares of chains and the mean share of the route recovered against the model; residual linking AUC from the vantage point of the rogue nodes against the A1 AUC on the same runs; scenarios of the block against each other | shares: Wilson interval, mean R: normal interval; agreement by equivalence with a margin set before the series at level 1 - 0.05/m, for the mean R only where linking is exact by construction; deviation in SE of the model as a consistency check; AUC: Wilcoxon for a claimed difference, "not lower" only as non-inferiority by an interval of the paired differences with a margin set before the series; Holm over non-degenerate comparisons | the model proportion is known exactly, so the question is agreement, not rejection; both attacks watch the same links of one run |
 | 5, series recorded at 28e5ca4 ([#214](https://github.com/jimichi-org/jimichi/issues/214)) | container of the sample, M of each class | the AUC of every feature of variants A2 and A1 against 0.5 | BCa interval over containers, 10000 resamples, at level 1 - 0.05/3; a variant distinguishes when any interval excludes 0.5, in either direction; only when K1 and K2 pass | three features give one verdict; an AUC near 0.5 refutes only these features, and indistinguishability rests on the reasoning of CRYPTO ("Container") |
-| 6, series recorded at 7435107 | clean run of `-set perf`; a repeat is a block with its cells in random order; a pair is the two levels of one repeat (sharing the message gaps in the latency part, with no common random numbers in the throughput parts); for the benchmarks the k-th complete go test call | GOST against X25519; the increment per hop; the number of CPUs; with memory locking and without | suites, hops, CPUs: the median of paired ratios or differences with the order-statistic interval at 0.95, throughput only when both sides saturate; mlock: equivalence of the interval of the median ratio at level 1 - 0.05/m within the corridor 1 ± δ, δ set before the series, the size by resampling the pilot with the same interval; no Holm family, no comparison of the block is a rejection | a multiple difference is described by its size; no secmem buffer is on the path of a cell, so the claim about the cost of locking is an equivalence, and a non-significant p would show nothing |
+| 6, series recorded at 7435107 | clean run of `-set perf`; a repeat is a block with its cells in random order; a pair is the two levels of one repeat (sharing the message gaps in the latency part, with no common random numbers in the throughput parts); for the benchmarks the k-th complete go test call | GOST against X25519; the increment per hop; the number of CPUs; with memory locking and without; the link with the KEM against the classical one, series planned | suites, hops, CPUs, the handshake and the setup with the KEM: the median of paired ratios or differences with the order-statistic interval at 0.95, throughput only when both sides saturate; mlock and the cell path after a hybrid handshake (the latency at three hops, the capacity of a node at n = 1): equivalence of the interval of the median ratio at level 1 - 0.05/m within the corridor 1 ± δ, δ set before the series, the size by resampling the pilot with the same interval, for the KEM series 30 repeats set in advance; no Holm family, no comparison of the block is a rejection | a multiple difference is described by its size; no secmem buffer is on the path of a cell, so the claim about the cost of locking is an equivalence, and a non-significant p would show nothing |
 | 7, flow distinguisher, series planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | clean run | D and TV of silent against talking flows against D_0 and TV_0 of a random split of the same run | Wilcoxon over runs at each level, the family null with Holm over the non-degenerate comparisons; the exact permutation p of a run and the count of runs at p at most α_r descriptively; no equivalence | the true set and the null split are both random, so D - D_0 is symmetric about 0 without a leak |
 | 7, series planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | clean run of the series | AUC of the cell distinguisher on the run (unfolded), D and TV against the null level of the same run; the immediate mode with cover traffic against the constant rate by the per-run AUC and by the excess D - D_0 and TV - TV_0 over the null level, not by D and TV themselves: they depend on the group sizes, and the share of payload cells agrees between runs and modes only on average | a difference: D and TV against the null level by Wilcoxon over runs, the modes by the pairing rule above, Holm over the non-degenerate comparisons; equality with guessing: equivalence in which the lower bound of the s-quantile and the upper bound of the (1 - s)-quantile of the per-run AUC at level 1 - 0.05/m lie in the corridor [0.45, 0.55], at the claim level of the plan only (fixed-2x in the modes plan, both-2x in the clock plan), one claim per invocation; in the clock plan fixed-2x against both-2x by the per-run lda_auc and feature_auc_r_next, the family clock; the per-run AUCs of the series are independent since the direction comes from training runs outside it; s and the number of runs are set before the series from the pilot, m by the claim plan of the block | indistinguishability is claimed by equivalence of the AUC, not by a non-significant p, and bounds the share of runs that separate, not only the centre; D and TV serve only claims of a difference |
 
@@ -2862,6 +2967,9 @@ search or a learned correlator may be stronger, so it is no upper bound.
 | Internal | block 6: frequency and boost, one core under load runs faster than several | frequency and governor are not controlled, the governor is written; E_n is descriptive, and the frequency and the shared resources of the processor are in it |
 | External | block 6: under a hypervisor a CPU is a guest vCPU, and the host's work outside the guest is not visible | virtualized, topology_known and noise_scope in every row and in the summary; physical cores only when virtualized = false |
 | External | block 6: the chain and latency parts share the process and the CPUs of the testbed, the observer's taps are inside the measurement, and the increment from one to two nodes includes one more link with a tap | the chain figure is named the capacity of the testbed process, not a figure of a node; the increment from two to three nodes carries no extra tap |
+| Internal | block 6, the price of the hybrid link: within a go test call the leaf none always runs before mlkem1024, and a drift inside the call shifts the ratio; the timer of the initiator stops at every iteration, and the cache is colder after the other side's answer | both effects are the same in every call and do not fall with the number of calls; in the setup part the cells of a repeat run in random order |
+| External | block 6, the setup part: one process, loopback, circuits one at a time, the per-source limits off | the figures do not carry over to a network, a loaded node or parallel setups |
+| Construct | block 6, the cell path after a hybrid handshake is checked in the echo topology (NK, NN, NN), while NK, KK, KK is deployed | the frame size and the cipher of a link after the handshake do not depend on the KEM (link.FrameSize), and the taps count the same frames over either KEM (a lab test) |
 | Reproducibility | randomness across runs | fixed seeds, configuration and code version in every report; the randomness of netem is not seeded, so under a profile repeatability is only in distribution |
 | Survival bias | medians without broken and limited runs describe the runs where every circuit survived; when closures depend on the configuration, such as a node period close to the client's, its medians describe the luckier runs | runs, broken_runs, limited_runs and clean_runs, and in block 7 label_mismatch_runs as well, stand next to every median, and every row records which circuits closed and when (flow_closed, flow_closed_after); block 2 separately reports its completed marked series with all closed outcomes retained |
 

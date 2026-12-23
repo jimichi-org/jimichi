@@ -113,7 +113,7 @@ func TestMain(m *testing.M) {
 	}
 	// the Makefile exports these, and a script under test would take the suite or the
 	// profile of the cluster being deployed instead of its default
-	for _, name := range []string{"SUITE", "CLUSTER", "NAMESPACE", "NET_PROFILE"} {
+	for _, name := range []string{"SUITE", "LINK_KEM", "CLUSTER", "NAMESPACE", "NET_PROFILE"} {
 		os.Unsetenv(name)
 	}
 	stopOnInterrupt()
