@@ -2297,7 +2297,13 @@ The setup part (`-perf-parts setup`):
 
 The setup part has no ladder, so it has no saturation, no foreign_trend and no price of a cell. The link
 between noise and outcome is checked on ready p50, and the list noise_sensitivity covers the KEM
-comparisons as well: median, bounds, verdict and reason.
+comparisons as well: the median and the bounds of the ratio, the verdict and the reason. For the setup part
+it also covers the median and the bounds of the difference, with the same tolerance of 5% of the difference
+itself: the KEM adds time by construction, and the difference is far from zero. In the other parts it may be
+near zero, where such a tolerance is not defined, and only the ratio is checked.
+
+By the tail rule p95 needs 200 circuits in the window of 8 s, that is at most 40 ms a circuit with its pause.
+GOST at h = 3 most likely has fewer: p95 is then null and is not published.
 
 ```
 go test -run '^$' -bench '^Benchmark(Handshake|HandshakeGarbage|KEM)$' -benchmem -cpu 1 -count 1 ./link ./crypto/suite
@@ -2318,8 +2324,8 @@ lab -set perf -perf-parts setup,latency,node -perf-keymem all -perf-cores 1 -lin
   repeats_for_power of the pilot is printed for reference.
 - "Not shown" is published as it is, with the size that would have been enough when repeats_for_power of
   the series is above 30. More repeats are a new series with a new seed.
-- The pause is checked before the pilot by a short run of the setup part alone (`-perf-parts setup`, 5
-  repeats) with `-perf-setup-gap` at 10 and 20 ms: it is good when the median of ready p50 at three hops
+- The pause is checked before the pilot by a short run of the setup part alone over both links with
+  `-perf-setup-gap` at 10 and 20 ms (the commands are below): it is good when the median of ready p50 at three hops
   moves by at most 5% on either KEM, otherwise 20 and 40 ms are compared. The value picked does not change
   afterwards.
 - Benchmarks: 30 calls, 45 leaves (36 handshakes, 6 of garbage, 3 KEM operations), the conditions of the
@@ -2332,6 +2338,13 @@ lab -set perf -perf-parts setup,latency,node -perf-keymem all -perf-cores 1 -lin
   responder about encapsulate, and the model of a setup is the sum of both sides over every link, since the
   sides work in turn. A benchmark and the setup part run under different conditions, and the residual
   against the model is published as it is.
+
+The check of the pause:
+
+```
+lab -set perf -perf-parts setup -perf-keymem all -link-kem none,mlkem1024 -perf-setup-gap 10ms -repeats 5 -seed 5 -rev <sha>
+lab -set perf -perf-parts setup -perf-keymem all -link-kem none,mlkem1024 -perf-setup-gap 20ms -repeats 5 -seed 5 -rev <sha>
+```
 
 Not measured in block 6:
 
