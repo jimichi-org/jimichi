@@ -111,6 +111,11 @@ func TestMain(m *testing.M) {
 	if spec, ok := os.LookupEnv(fakeShellEnv); ok {
 		os.Exit(fakeShell(spec, os.Args[1:]))
 	}
+	// the Makefile exports these, and a script under test would take the suite or the
+	// profile of the cluster being deployed instead of its default
+	for _, name := range []string{"SUITE", "CLUSTER", "NAMESPACE", "NET_PROFILE"} {
+		os.Unsetenv(name)
+	}
 	stopOnInterrupt()
 	os.Exit(m.Run())
 }
