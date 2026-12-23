@@ -94,6 +94,7 @@ func TestKEMLayoutIsKnown(t *testing.T) {
 	if !flat(s) {
 		t.Error("the key holds memory outside its struct")
 	}
+	type DecapsulationKey1024 struct{ b [expandedKEMSize]byte }
 	for name, u := range map[string]reflect.Type{
 		"not a struct":       reflect.TypeFor[int](),
 		"a pointer to a key": reflect.TypeFor[*mlkem.DecapsulationKey1024](),
@@ -101,6 +102,7 @@ func TestKEMLayoutIsKnown(t *testing.T) {
 		"two fields":         reflect.TypeFor[struct{ a, b *[expandedKEMSize]byte }](),
 		"no pointer":         reflect.TypeFor[struct{ a [expandedKEMSize]byte }](),
 		"another type":       reflect.TypeFor[struct{ a *[expandedKEMSize]byte }](),
+		"another package":    reflect.TypeFor[struct{ a *DecapsulationKey1024 }](),
 		"the 768 key":        reflect.TypeFor[mlkem.DecapsulationKey768](),
 		"the public key":     reflect.TypeFor[mlkem.EncapsulationKey1024](),
 	} {
