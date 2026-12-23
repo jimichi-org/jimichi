@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -120,7 +121,7 @@ func TestBenchPairsCompleteCallsOnly(t *testing.T) {
 		syntheticCall(999, 1, false, false),
 		syntheticCall(999, 1, true, true),
 	)
-	rep, err := summariseBench(calls, 22*time.Minute, time.Hour)
+	rep, err := summariseBench(calls, nodePackages(t), 22*time.Minute, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +157,7 @@ func TestBenchIntervalAtTenCalls(t *testing.T) {
 	for i := 1; i <= 10; i++ {
 		texts = append(texts, syntheticCall(100, float64(300+i), true, false))
 	}
-	rep, err := summariseBench(parsedCalls(t, texts...), 22*time.Minute, time.Hour)
+	rep, err := summariseBench(parsedCalls(t, texts...), nodePackages(t), 22*time.Minute, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +183,7 @@ func TestBenchExpectedSetup(t *testing.T) {
 		"BenchmarkSetupAtNode/c25519/keys=2/layer=current/keymem=all \t 1 \t 200 ns/op\n" +
 		"BenchmarkSetupAtNode/c25519/keys=2/layer=previous/keymem=all \t 1 \t 200 ns/op\n" +
 		"ok  \tgithub.com/jimichi-org/jimichi/relay\t0.1s\nok  \tgithub.com/jimichi-org/jimichi/wire\t0.1s\n"
-	rep, err := summariseBench(parsedCalls(t, text), 22*time.Minute, time.Hour)
+	rep, err := summariseBench(parsedCalls(t, text), nodePackages(t), 22*time.Minute, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,4 +249,99 @@ func nearAll(a, b []float64) bool {
 		}
 	}
 	return true
+}
+
+func nodePackages(t *testing.T) []string {
+	t.Helper()
+	p, err := benchPackages(defaultBenchPackages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func handshakeCall(none, hybrid float64, okLink bool) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "goos: linux\npkg: github.com/jimichi-org/jimichi/link\n")
+	for _, level := range []string{"all", "nolock"} {
+		fmt.Fprintf(&b, "BenchmarkHandshake/c25519/nn/kem=none/side=initiator/keymem=%s \t 1 \t %v ns/op\n", level, none)
+		fmt.Fprintf(&b, "BenchmarkHandshake/c25519/nn/kem=mlkem1024/side=initiator/keymem=%s \t 1 \t %v ns/op\n", level, hybrid)
+		fmt.Fprintf(&b, "BenchmarkHandshake/gost/nn/kem=none/side=initiator/keymem=%s \t 1 \t %v ns/op\n", level, 5*none)
+	}
+	if okLink {
+		b.WriteString("ok  \tgithub.com/jimichi-org/jimichi/link\t0.1s\n")
+	}
+	b.WriteString("pkg: github.com/jimichi-org/jimichi/crypto/suite\nBenchmarkKEM/c25519/generate \t 1 \t 40 ns/op\nok  \tgithub.com/jimichi-org/jimichi/crypto/suite\t0.1s\n")
+	return b.String()
+}
+
+// none {100, 110} and mlkem1024 {300, 330} in calls 1 and 2: ratios {3, 3},
+// differences {200, 220}, median 210, no interval at two calls. GOST pairs with
+// c25519 over none alone, 500/100 = 550/110 = 5. Call 3 has no ok line for link
+func TestBenchPairsTheKEMs(t *testing.T) {
+	packages, err := benchPackages("link,crypto/suite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := summariseBench(parsedCalls(t, handshakeCall(100, 300, true), handshakeCall(110, 330, true), handshakeCall(1, 1, false)), packages, 22*time.Minute, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Calls != 2 || rep.DroppedCalls != 1 || !slices.Equal(rep.Packages, packages) || len(rep.Rows) != 7 {
+		t.Fatalf("%d calls, %d dropped, packages %v, %d rows", rep.Calls, rep.DroppedCalls, rep.Packages, len(rep.Rows))
+	}
+	if len(rep.KEMRatio) != 2 || len(rep.SuiteRatio) != 2 || len(rep.MlockRatio) != 3 {
+		t.Fatalf("%d KEM, %d suite and %d mlock ratios, want 2, 2 and 3", len(rep.KEMRatio), len(rep.SuiteRatio), len(rep.MlockRatio))
+	}
+	for _, r := range rep.KEMRatio {
+		if r.Den != strings.Replace(r.Num, "mlkem1024", "none", 1) || r.Pairs != 2 || *r.Ratio.Median != 3 || *r.DifferenceNs.Median != 210 || r.Ratio.Low != nil || r.DifferenceNs.High != nil {
+			t.Errorf("%s", encode(t, r))
+		}
+	}
+	for _, r := range rep.SuiteRatio {
+		if !strings.Contains(r.Den, "c25519/nn/kem=none/") || *r.Ratio.Median != 5 {
+			t.Errorf("%s", encode(t, r))
+		}
+	}
+}
+
+// none all 100 and the hybrid 130, 110, 150, 120, 160, 140 on six calls:
+// differences 30, 10, 50, 20, 60, 40, median (30 + 40)/2 = 35, and at n = 6
+// P(B <= 0) = 1/64 <= 0.025 < P(B <= 1) = 7/64, so the interval is [x(1), x(6)]
+// = [10, 60]; the ratios have median 1.35 in [1.1, 1.6]
+func TestBenchKEMIntervalKnownAnswer(t *testing.T) {
+	packages, err := benchPackages("link,crypto/suite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, v := range []float64{130, 110, 150, 120, 160, 140} {
+		texts = append(texts, handshakeCall(100, v, true))
+	}
+	rep, err := summariseBench(parsedCalls(t, texts...), packages, 22*time.Minute, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rep.KEMRatio {
+		if !near(*r.Ratio.Median, 1.35) || !near(*r.Ratio.Low, 1.1) || !near(*r.Ratio.High, 1.6) ||
+			!near(*r.DifferenceNs.Median, 35) || !near(*r.DifferenceNs.Low, 10) || !near(*r.DifferenceNs.High, 60) {
+			t.Errorf("%s", encode(t, r))
+		}
+	}
+	if len(rep.KEMRatio) != 2 {
+		t.Fatalf("%d ratios, want one a memory level", len(rep.KEMRatio))
+	}
+}
+
+func TestBenchPackagesFlag(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "call-1.txt"), []byte(handshakeCall(100, 300, true)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for list, want := range map[string]int{"link,crypto/suite": 0, "link,mailbox": 2, "link,link": 2, "": 2, "relay,wire": 1} {
+		var out, errOut bytes.Buffer
+		if code := command([]string{"-set", "bench", "-bench-in", dir, "-bench-packages", list, "-rev", testRev, "-out", t.TempDir()}, &out, &errOut); code != want {
+			t.Errorf("%q: exit %d, want %d; stderr %q", list, code, want, errOut.String())
+		}
+	}
 }

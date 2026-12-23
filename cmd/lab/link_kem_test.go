@@ -18,8 +18,9 @@ import (
 	"github.com/jimichi-org/jimichi/link"
 )
 
-// report structs that name a suite and measure no link: the benchmarks of relay
-// and wire, the denial of a transcript, the container and the password stretch
+// report structs that name a suite and no link of their own: the denial of a
+// transcript, the container and the password stretch measure none, and a
+// benchmark of link has the KEM in the name of its leaf
 var withoutALink = map[string]bool{"benchRow": true, "benchExpected": true, "denyReport": true, "VaultReport": true, "StretchTrial": true, "StretchManifest": true}
 
 // every row and every summary that names its suite names the KEM of its links

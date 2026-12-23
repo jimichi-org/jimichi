@@ -211,7 +211,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	binList := fs.String("bins", "100ms", "comma-separated observation windows, each scored on the same runs")
 	repeats := fs.Int("repeats", 1, "runs per configuration")
 	out := fs.String("out", "artifacts", "directory for the json report")
-	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, and one level of exponential delay at the relays, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, with -cover-plan clock, relays on their own clocks, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of relay and wire, conversation: block 1, two entry links of one conversation through a mailbox, silent: the flow distinguisher, forward gaps of silent flows against talking ones at add-1x and fixed-2x")
+	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, and one level of exponential delay at the relays, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, with -cover-plan clock, relays on their own clocks, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of -bench-packages, conversation: block 1, two entry links of one conversation through a mailbox, silent: the flow distinguisher, forward gaps of silent flows against talking ones at add-1x and fixed-2x")
 	peerRate := fs.Duration("peer-rate", 200*time.Millisecond, "conversation set: request period of side A; side B fetches at this or twice it")
 	markReplay := fs.String("mark-replay", "", "mark set: replay a mark-v1 observation JSONL without truth")
 	rev := fs.String("rev", "unknown", "code revision recorded in every row")
@@ -249,6 +249,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	perfMaxStallLatency := fs.Duration("perf-max-stall-latency", 25*time.Millisecond, "perf set: the same limit for a latency run")
 	perfQuiet := fs.Duration("perf-quiet", time.Second, "perf set: each of the two quiet windows around a run, where foreign work is measured")
 	benchIn := fs.String("bench-in", "", "bench set: directory of call-<k>.txt files, one go test call each")
+	benchPkgs := fs.String("bench-packages", defaultBenchPackages, "bench set: packages every call must hold, out of relay, wire, link, crypto/suite")
 	benchGrace := fs.Duration("bench-grace", 22*time.Minute, "bench set: time a node holds two onion keys per rotation")
 	benchRotate := fs.Duration("bench-rotate", time.Hour, "bench set: onion key rotation period")
 	hostLoad := fs.String("host-load", "", "main, rates, paced, cover, conversation and silent sets: the hostload-v1 record of scripts/hostload.ps1, read after the last run")
@@ -390,7 +391,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return perfCommand(f, stdout, stderr)
 	}
 	if *set == "bench" {
-		return benchCommand(benchFlags{explicit: explicit, positional: fs.NArg(), in: *benchIn, grace: *benchGrace, rotate: *benchRotate, rev: *rev, out: *out}, stdout, stderr)
+		return benchCommand(benchFlags{explicit: explicit, positional: fs.NArg(), in: *benchIn, packages: *benchPkgs, grace: *benchGrace, rotate: *benchRotate, rev: *rev, out: *out}, stdout, stderr)
 	}
 	if *markReplay != "" {
 		fmt.Fprintln(stderr, "-mark-replay requires -set mark")

@@ -164,7 +164,7 @@ func TestSetSummaryBytes(t *testing.T) {
 	lines := summarise(mainRows, 0.001)
 	silent := summariseSilent(goldenSilentRows(), 10, 2)
 	talk := summariseConversation(goldenConversationRows(), 0.2, 3, 0.001)
-	bench, err := summariseBench(goldenBenchCalls(t), 22*time.Minute, time.Hour)
+	bench, err := summariseBench(goldenBenchCalls(t), nodePackages(t), 22*time.Minute, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
