@@ -44,6 +44,7 @@ type silentRow struct {
 	BaseSeed    int64  `json:"base_seed"`
 	Seed        int64  `json:"seed"`
 	Suite       string `json:"suite"`
+	LinkKEM     string `json:"link_kem"`
 	Mode        string `json:"mode"`
 	Rate        string `json:"rate"`
 	CoverEvery  string `json:"cover_every"`
@@ -240,7 +241,7 @@ func silentRun(cfg silentFlags, v variant, repeat, order int, step time.Duration
 func silentBase(run *lab.Run, traffic string) silentRow {
 	cfg := run.Config
 	row := silentRow{
-		Traffic: traffic, Seed: cfg.Seed, Suite: cfg.Suite.String(), Mode: modeName(cfg.Mode), Rate: cfg.Rate.String(),
+		Traffic: traffic, Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: lab.LinkKEM.String(), Mode: modeName(cfg.Mode), Rate: cfg.Rate.String(),
 		CoverEvery: cfg.CoverEvery.String(), RelayPeriod: cfg.RelayPeriod.String(), Send: cfg.SendEvery.String(),
 		Payload: cfg.Payload, Duration: cfg.Duration.String(), Flows: cfg.Flows, Hops: cfg.Hops, Silent: cfg.Silent,
 		SilentFlows: []int{}, NullFlows: lab.PickFlows(cfg.Seed, lab.StreamSilentNull, cfg.Flows, cfg.Silent),
@@ -311,6 +312,7 @@ type wilson struct {
 // partition p is at most perm_alpha
 type silentLevel struct {
 	Traffic        string   `json:"traffic"`
+	LinkKEM        string   `json:"link_kem"`
 	Mode           string   `json:"mode"`
 	Rate           string   `json:"rate"`
 	CoverEvery     string   `json:"cover_every"`
@@ -341,6 +343,7 @@ type silentLevel struct {
 type silentSummary struct {
 	Set        string        `json:"set"`
 	Suite      string        `json:"suite"`
+	LinkKEM    string        `json:"link_kem"`
 	Hops       int           `json:"hops"`
 	Flows      int           `json:"flows"`
 	Silent     int           `json:"silent"`
@@ -351,6 +354,9 @@ type silentSummary struct {
 	Tests      []coverTest   `json:"tests"`
 	Load       *loadSetup    `json:"load"`
 }
+
+func (r silentRow) level() coverKey   { return coverKey{r.Traffic, kemOf(r.LinkKEM)} }
+func (l silentLevel) level() coverKey { return coverKey{l.Traffic, l.LinkKEM} }
 
 // every level twice: over all rows, and with the flagged runs left out; the
 // tests and Holm stay those of all rows
@@ -366,7 +372,7 @@ func summariseSilent(rows []silentRow, flows, k int) silentSummary {
 	for i := range sum.Levels {
 		l := &sum.Levels[i]
 		for _, r := range rows {
-			if r.Traffic != l.Traffic || !r.clean() {
+			if r.level() != l.level() || !r.clean() {
 				continue
 			}
 			if r.LoadFlagged {
@@ -379,9 +385,9 @@ func summariseSilent(rows []silentRow, flows, k int) silentSummary {
 				l.LoadNativeRuns++
 			}
 		}
-		u := silentLevel{Traffic: l.Traffic, Mode: l.Mode, Rate: l.Rate, CoverEvery: l.CoverEvery}
+		u := silentLevel{Traffic: l.Traffic, LinkKEM: l.LinkKEM, Mode: l.Mode, Rate: l.Rate, CoverEvery: l.CoverEvery}
 		for _, x := range unflagged.Levels {
-			if x.Traffic == l.Traffic {
+			if x.level() == l.level() {
 				u = x
 			}
 		}
@@ -398,19 +404,23 @@ func summariseSilentRows(rows []silentRow, flows, k int) silentSummary {
 	c := binomial(flows, k)
 	alpha := permAlpha(c)
 	sum := silentSummary{Set: "silent", Flows: flows, Silent: k, Partitions: c, PermAlpha: opt(alpha), Levels: []silentLevel{}, Tests: []coverTest{}}
-	var order []string
-	groups := map[string][]silentRow{}
+	if len(rows) > 0 {
+		sum.LinkKEM = kemOf(rows[0].LinkKEM)
+	}
+	var order []coverKey
+	groups := map[coverKey][]silentRow{}
 	for _, r := range rows {
-		if _, seen := groups[r.Traffic]; !seen {
-			order = append(order, r.Traffic)
+		k := r.level()
+		if _, seen := groups[k]; !seen {
+			order = append(order, k)
 		}
-		groups[r.Traffic] = append(groups[r.Traffic], r)
+		groups[k] = append(groups[k], r)
 	}
 	var names []coverTest
 	var tests []metrics.Test
-	for _, traffic := range order {
-		g := groups[traffic]
-		l := silentLevel{Traffic: traffic, Mode: g[0].Mode, Rate: g[0].Rate, CoverEvery: g[0].CoverEvery}
+	for _, k := range order {
+		g, traffic := groups[k], k.traffic
+		l := silentLevel{Traffic: traffic, LinkKEM: k.kem, Mode: g[0].Mode, Rate: g[0].Rate, CoverEvery: g[0].CoverEvery}
 		var ks, ksNull, tv, tvNull, ksP, tvP []float64
 		var ksPairs, tvPairs [2][]float64
 		for _, r := range g {
@@ -483,23 +493,23 @@ func permShare(p []float64, alpha float64) (*float64, *int, *wilson) {
 
 // G and H_peak against D of the clean runs, pooled over levels
 func silentOutcome(rows []silentRow) []loadOutcome {
-	var order []string
-	byLevel := map[string]*loadPairs{}
+	var order []coverKey
+	byLevel := map[coverKey]*loadPairs{}
 	for _, r := range rows {
 		if !r.clean() || r.KS == nil {
 			continue
 		}
-		p, ok := byLevel[r.Traffic]
+		p, ok := byLevel[r.level()]
 		if !ok {
 			p = &loadPairs{}
-			byLevel[r.Traffic] = p
-			order = append(order, r.Traffic)
+			byLevel[r.level()] = p
+			order = append(order, r.level())
 		}
 		p.add(r.loadMark, *r.KS)
 	}
 	var lines []loadPairs
-	for _, t := range order {
-		lines = append(lines, *byLevel[t])
+	for _, k := range order {
+		lines = append(lines, *byLevel[k])
 	}
 	return loadOutcomes("ks_distance", lines)
 }

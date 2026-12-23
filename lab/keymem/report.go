@@ -55,6 +55,7 @@ type Trial struct {
 	Repeat                  int         `json:"repeat"`
 	Order                   int         `json:"order"`
 	Suite                   string      `json:"suite"`
+	LinkKEM                 string      `json:"link_kem"`
 	Policy                  string      `json:"policy"`
 	Checkpoint              string      `json:"checkpoint"`
 	Status                  string      `json:"status"`
@@ -83,7 +84,7 @@ type Trial struct {
 }
 
 func newTrial(c Config, cell plannedCell) Trial {
-	t := Trial{Schema: schema, ID: cell.ID, Repeat: cell.Repeat, Order: cell.Order, Suite: c.Suite.String(), Policy: cell.Policy, Checkpoint: cell.Checkpoint}
+	t := Trial{Schema: schema, ID: cell.ID, Repeat: cell.Repeat, Order: cell.Order, Suite: c.Suite.String(), LinkKEM: linkKEM.String(), Policy: cell.Policy, Checkpoint: cell.Checkpoint}
 	for i := range t.Keys {
 		t.Keys[i] = Key{Class: "cell", Hop: i}
 	}
@@ -151,6 +152,7 @@ type Manifest struct {
 	BinaryDigest      *string            `json:"binary_digest"`
 	BinaryDigestSuite string             `json:"binary_digest_suite"`
 	Suite             string             `json:"suite"`
+	LinkKEM           string             `json:"link_kem"`
 	Seed              int64              `json:"seed"`
 	Repeats           int                `json:"repeats"`
 	PlannedOrder      []plannedCell      `json:"planned_order"`
@@ -186,7 +188,7 @@ type Report struct {
 func newReport(c Config) Report {
 	cells := plan(c)
 	r := Report{Manifest: Manifest{
-		Schema: schema, View: view, Revision: c.Revision, Suite: c.Suite.String(),
+		Schema: schema, View: view, Revision: c.Revision, Suite: c.Suite.String(), LinkKEM: linkKEM.String(),
 		BinaryDigestSuite: c.Suite.String(), Seed: c.Seed, Repeats: c.Repeats,
 		PlannedOrder: cells, Checkpoints: []string{"active", "closed-now", "closed-1s"}, Policies: []string{"none", "all"},
 		StartedUTC: time.Now().UTC().Format(time.RFC3339Nano),

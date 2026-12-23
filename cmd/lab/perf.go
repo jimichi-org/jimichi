@@ -481,7 +481,7 @@ func runPerf(plan perfPlan, env perfEnv, hb *perf.Heartbeat, stdout, stderr io.W
 func abortRun(stderr io.Writer, c perfCell, r, index int, warmup bool, started time.Time, err error, lost *float64) *perfFailure {
 	var se stageError
 	errors.As(err, &se)
-	f := &perfFailure{Stage: se.Stage, Repeat: r, OrderIndex: index, Warmup: warmup, Part: c.part, Suite: c.suite.String(), KeyMem: c.keymem,
+	f := &perfFailure{Stage: se.Stage, Repeat: r, OrderIndex: index, Warmup: warmup, Part: c.part, Suite: c.suite.String(), LinkKEM: lab.LinkKEM.String(), KeyMem: c.keymem,
 		Step: c.stepLabel(), StartedAt: stamp(started), FailedAt: stamp(time.Now()), StallLostMs: lost, Error: se.Err.Error()}
 	order := strconv.Itoa(index)
 	if warmup {
