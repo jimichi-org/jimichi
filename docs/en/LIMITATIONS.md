@@ -132,9 +132,9 @@ English | [Русский](../ru/LIMITATIONS.md)
   representation in evaluated payloads, not erasure or an erasure deadline. The registered Go 1.27.3 series is complete ([README](../../README.md#cooperative-key-memory-results)).
   c25519 exact bytes remained observable under all after Close; GOST post-Close zeros do not prove
   erasure. External acquisition, resistance to root, disk/swap/history and relay, link, setup,
-  end-to-end and ratchet secrets remain unmeasured, and of the vault secrets only the password and
-  the states of its stretch are measured (the stretch target, below); broader work is deferred
-  beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
+  end-to-end and ratchet secrets remain unmeasured, and of the vault secrets only the password, the
+  H0 block, the HMAC states and the output W are measured (the stretch target, below);
+  broader work is deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
 - mlock keeps only the secmem buffers out of swap. The heap copies listed above lie on ordinary
   pages and can be written to swap; locking all process memory is planned
   ([#36](https://github.com/jimichi-org/jimichi/issues/36)). mlock does not stop reading by a

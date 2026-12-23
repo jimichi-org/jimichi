@@ -1639,6 +1639,9 @@ Suite c25519:
 | all | R1 | 0 | 0 | 0 | 1 / 2 |
 | all | R2 | 0 | 0 | 0 | 1 / 2 |
 
+`password` does not count copies inside `blake2b_h0`, and a `blake2b_h0` match itself contains the
+password in the clear: under Z in R2 that is 2, 0 and 3 processes of 30.
+
 Suite GOST, R1 and R2 give the same numbers:
 
 | Policy | `password` | `hmac_ipad` | `hmac_opad` | `w` | Collections, nat. / forced |
@@ -1672,7 +1675,7 @@ What each policy leaves behind:
 | Hypothesis | Outcome |
 |---|---|
 | H1 | confirmed: none, R2, opened: `blake2b_h0` 22 of 30, `hmac_ipad` and `hmac_opad` 30 of 30; `password` 30 of 30 with the caveat on the caller's buffer |
-| H2 | on c25519 there is a residue: `blake2b_h0` 2, 0 and 3 of 30, `w` 30 of 30; on GOST none was observed |
+| H2 | on c25519 there is a residue: `blake2b_h0` 2, 0 and 3 of 30; on GOST none was observed. Outside the hypothesis: `w`, the output of the stretch, 30 of 30 on c25519 |
 | H3 | confirmed: `w` on c25519 and all four features on GOST, at every endpoint, in R1 and R2 |
 | H4 | consistent: 0 of 30 for every feature at every endpoint of both suites, upper bound 0.114 |
 | H5 | consistent: in R1 all and Z give 0 of 30 for every feature; S in R1 leaves `w` on c25519 with one natural collection and every feature on GOST with no collection at all |
