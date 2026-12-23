@@ -40,7 +40,7 @@ English | [Русский](../ru/GLOSSARY.md)
 | Record | an end-to-end ciphertext of a constant 392 bytes: the handshake record kk1 or kk2, or data under a ratchet key |
 | Dummy record | a data record with an empty body that the client puts when no message waits; the mailbox and the nodes cannot tell it from a real one |
 | Sticky record | the one record a client puts as copies of the same bytes on every tick until the mailbox answers that it stored it: a handshake record or the probe after a refused put |
-| Drain slot | a request with cover puts whose tag is D - 1 modulo D (-drain-every): it carries no put, so a backlog in the peer's queue drains; if the tick would have sealed a new record, the slot does the same work and spends a record number, at most one in D - 1 new records (ARCHITECTURE, "Conversation") |
+| Drain slot | a request with cover puts whose tag is D - 1 modulo D (-drain-every): it carries no put, so a backlog in the peer's queue drains; if the tick would have sealed a new record, the slot does the same work and erases the result, and no record number is taken (ARCHITECTURE, "Conversation") |
 | Responder's ask | bit 1 of the flags of a dummy record of the responder before its confirmation; without cover puts the responder puts one after a lost fetch, and the initiator may answer with a new record, at most 2 times per epoch (CRYPTO, "Hash ratchet") |
 | Contact card | the public data of a client for one contact: the suite, the mailbox address, the queue and the static key; the text `<suite>:<base64>`, its hash card_hash |
 | Pin | the client takes a contact card once per process and afterwards refuses any other and stops |

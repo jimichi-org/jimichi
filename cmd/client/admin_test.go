@@ -391,7 +391,7 @@ func TestReportLines(t *testing.T) {
 	for _, key := range []string{"put_refused=", "window_full=", "hits=", "sent=", "received=", "dummies_sent=", "dummies_received=",
 		"copies=", "late=", "lost=", "window=", "bad=", "bad_replies=", "handshakes=", "refused_handshakes=", "replayed_handshakes=",
 		"stale=", "rebuilds=", "refusals=", "outbox_dropped=", "held_dropped=", "inbox_dropped=", "unanswered=",
-		"drain_slots=", "asks=", "answers=", "asks_received=", "spent="} {
+		"drain_slots=", "asks=", "answers=", "asks_received="} {
 		if !strings.Contains(b.out.String(), " "+key) {
 			t.Fatalf("no %s in %q", key, b.out.String())
 		}

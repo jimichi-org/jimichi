@@ -1,7 +1,6 @@
 package conversation
 
 import (
-	"encoding/binary"
 	"fmt"
 	"slices"
 	"sync/atomic"
@@ -75,8 +74,8 @@ func watch(n *testNet, a, b *testPeer) (*[]seen, *int) {
 // is back and loses one on each of a's slots without a put, so it is empty
 // 13 ticks later; with the schedule off it keeps five for good. A sends tag
 // s-1 on step s, and the request reaching on step s carries no put when
-// s = 1 mod 4: steps 21, 25, 29, 33, 37 and 41. The queue never fills, so no
-// slot passes over a copy and every slot spends
+// s = 1 mod 4: steps 21, 25, 29, 33, 37 and 41. A slot takes no number, so b
+// loses nothing
 func TestABacklogDrainsOnTheSlotsWithoutAPut(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		for _, c := range []struct {
@@ -94,7 +93,6 @@ func TestABacklogDrainsOnTheSlotsWithoutAPut(t *testing.T) {
 				_, depth := watch(n, a, b)
 				start := n.start(t, a, b)
 				n.run(20 - start)
-				slots, spent := a.c.Stats().DrainSlots, a.session().Spent
 				var got []int
 				for i := range len(c.want) {
 					b.paused = i >= 2 && i < 7
@@ -123,11 +121,8 @@ func TestABacklogDrainsOnTheSlotsWithoutAPut(t *testing.T) {
 						t.Fatalf("%s took %d ticks, want %d", body, took, want)
 					}
 				}
-				// past the handshake every slot spends, and b loses what a spent
-				// once it opens a record of a past the last slot
-				n.until("b past a's last slot", 4, func() bool { return b.session().Lost == a.session().Spent })
-				if st := a.c.Stats(); st.DrainSlots-slots != st.Session.Spent-spent {
-					t.Fatalf("a %+v: %d slots and %d numbers spent since step 20", st, st.DrainSlots-slots, st.Session.Spent-spent)
+				if st := b.session(); st.Lost+st.Window+st.Bad != 0 {
+					t.Fatalf("b's session %+v", st)
 				}
 			})
 		}
@@ -186,8 +181,8 @@ func mailboxView(t *testing.T, p jcrypto.CryptoProvider, talk, stall bool) []see
 	if !stall && (!cut || b.c.Stats().Rebuilds != 1 || b.c.Stats().Unanswered == 0) {
 		t.Fatalf("cut %v, b %+v", cut, b.c.Stats())
 	}
-	if st := a.c.Stats(); stall && (st.PutRefused == 0 || a.session().Spent == 0) {
-		t.Fatalf("a %+v: no refusal or no spent number", st)
+	if st := a.c.Stats(); stall && st.PutRefused == 0 {
+		t.Fatalf("a %+v: no refusal", st)
 	}
 	return *log
 }
@@ -272,12 +267,12 @@ func (p *sealCounter) calls() [3]int64 {
 }
 
 // an observer of a's entry sees the work of a tick: a slot does the work of
-// the tick it replaces. A tick that seals a new record, on a slot or not,
-// calls NewAEAD once, DeriveKey twice and Hash once, and so does a slot too
-// soon after the last spent number, which throws its record away; a copy, a
-// full window and a slot on such a tick call nothing. A round trip of 23 ticks fills a's
-// window, and since 23 is not a multiple of 4 the put a reply frees falls on
-// a slot now and then; a pause of b fills its queue, so every class comes up
+// the tick it replaces. A tick with room in the window and no sticky record
+// seals a new record, on a slot one it erases: NewAEAD once, DeriveKey twice
+// and Hash once. A copy and a full window call nothing, on a slot or not. A
+// round trip of 23 ticks fills a's window, and since 23 is not a multiple of 4
+// the put a reply frees falls on a slot now and then; a pause of b fills its
+// queue, so every class comes up
 func TestASlotSealsAsTheTickWouldHave(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		counter := &sealCounter{CryptoProvider: p}
@@ -287,58 +282,49 @@ func TestASlotSealsAsTheTickWouldHave(t *testing.T) {
 		b := n.join("b", pr, 1, 1, drain(4))
 		n.start(t, a, b)
 		n.run(10)
-		classes := map[string]int{}
+		type class struct {
+			slot bool
+			does string
+		}
+		classes := map[class]int{}
 		a.around = func(tick func()) {
-			slot := int(a.c.tag)%4 == 3
-			before, full := a.session(), a.c.Stats().WindowFull
+			k := class{int(a.c.tag)%4 == 3, "new record"}
+			want := [3]int64{1, 2, 1}
+			switch {
+			case a.c.inflight >= a.c.cfg.Window:
+				k.does, want = "full window", [3]int64{}
+			case a.c.sticky != nil:
+				k.does, want = "copy", [3]int64{}
+			}
+			before := a.session()
 			counter.calls()
 			counter.on.Store(true)
 			tick()
 			counter.on.Store(false)
-			got := counter.calls()
-			after := a.session()
-			sealed := after.Sent + after.DummiesSent + after.Spent - before.Sent - before.DummiesSent - before.Spent
-			class := ""
-			switch {
-			case sealed == 0 && slot && got != [3]int64{}:
-				class = "slot that throws away"
-			case sealed == 1 && slot:
-				class = "slot that spends"
-			case sealed == 1:
-				class = "new record"
-			case slot:
-				class = "slot that does not spend"
-			case a.c.Stats().WindowFull > full:
-				class = "full window"
-			default:
-				class = "copy"
+			got, after := counter.calls(), a.session()
+			records := uint64(0)
+			if k.does == "new record" && !k.slot {
+				records = 1
 			}
-			classes[class]++
-			want := [3]int64{}
-			if sealed == 1 || class == "slot that throws away" {
-				want = [3]int64{1, 2, 1}
+			if sealed := after.Sent + after.DummiesSent - before.Sent - before.DummiesSent; got != want || sealed != records {
+				t.Fatalf("tick %d, %+v: NewAEAD, DeriveKey, Hash %v, want %v; %d records, want %d", n.tick, k, got, want, sealed, records)
 			}
-			if sealed > 1 || got != want {
-				t.Fatalf("tick %d, %s: NewAEAD, DeriveKey, Hash %v, want %v", n.tick, class, got, want)
-			}
+			classes[k]++
 		}
 		n.run(60)
 		b.paused = true
 		n.run(80)
 		b.paused = false
 		n.run(80)
-		for _, class := range []string{"slot that spends", "slot that throws away", "new record", "slot that does not spend", "full window", "copy"} {
-			if classes[class] == 0 {
-				t.Fatalf("no tick of class %q: %v", class, classes)
-			}
+		if len(classes) != 6 {
+			t.Fatalf("not every class came up: %v", classes)
 		}
 	})
 }
 
-// every slot of a quiet circuit spends one number and the peer counts it as
-// lost: 25 slots in 100 tags, 25 numbers spent, and in all as many numbers
-// lost at b as a spent
-func TestSpentNumbersAreLost(t *testing.T) {
+// a slot takes no number: over 100 tags with 25 slots the numbers of a's
+// records at the mailbox run on without a gap, and b loses none
+func TestASlotLeavesNoGapInTheNumbers(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		n := newNet(t, p, nil)
 		pi, pr := parties(t, p)
@@ -346,33 +332,33 @@ func TestSpentNumbersAreLost(t *testing.T) {
 		b := n.join("b", pr, 1, 1, drain(4))
 		n.start(t, a, b)
 		n.until("a tag at 0 modulo 4", 4, func() bool { return a.c.tag%4 == 0 })
-		first, spent := len(a.circ().sent), a.session().Spent
+		first := len(a.circ().sent)
 		n.run(100)
 		slots := 0
-		for _, r := range a.circ().sent[first:] {
+		var last uint32
+		for i, r := range a.circ().sent[first:] {
 			if !r.Puts() {
 				slots++
 				if r.Tag%4 != 3 {
 					t.Fatalf("tag %d without a put", r.Tag)
 				}
+				continue
 			}
+			k := number(r.Record[:])
+			if i > 0 && k != last+1 {
+				t.Fatalf("tag %d puts record %d after %d", r.Tag, k, last)
+			}
+			last = k
 		}
-		// a seals its record past the last slot on the next step, the record
-		// reaches the mailbox on the one after, and b opens it on the third
-		n.run(3)
-		sa, sb := a.session(), b.session()
-		if slots != 25 || sa.Spent-spent != 25 || sa.Spent != sb.Lost || sb.Window+sb.Bad != 0 {
-			t.Fatalf("%d slots, %d numbers spent of %d, b's session %+v", slots, sa.Spent-spent, sa.Spent, sb)
+		if st := b.session(); slots != 25 || st.Lost+st.Window+st.Bad != 0 {
+			t.Fatalf("%d slots, b's session %+v", slots, st)
 		}
 	})
 }
 
-// b away for 300 ticks: its queue fills and a puts its probe as copies, and
-// a copy spends nothing, so the gap at b stays far inside the ratchet window.
-// A spend on every slot would have put about 75 numbers between the probe and
-// the next record, past the window of 64. Hand count: a spends only until it
-// learns of the first refusal, at most 17 puts and a round trip of 2 ticks,
-// 25 requests and so 7 slots; in all the gap stays within 32 + 32/3 + 1 = 43
+// b away for 300 ticks: its queue fills and a puts its probe as copies. The
+// slots go on and take no number, so b loses only the records refused in the
+// round trip of 2 ticks before a learned of the first refusal
 func TestAnAbsentPeerDoesNotWidenTheGap(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		n := newNet(t, p, nil)
@@ -381,78 +367,112 @@ func TestAnAbsentPeerDoesNotWidenTheGap(t *testing.T) {
 		b := n.join("b", pr, 1, 1, drain(4))
 		n.start(t, a, b)
 		n.run(10)
-		spent := a.session().Spent
 		b.paused = true
 		n.run(300)
 		if st := a.c.Stats(); st.PutRefused == 0 || !a.c.stall {
 			t.Fatalf("a %+v not in stall mode", st)
 		}
-		during := a.session().Spent - spent
 		b.paused = false
 		a.send(t, "after")
 		n.until("a message after the pause", 60, func() bool { return b.count("after") == 1 })
-		sb := b.session()
-		if sb.Window != 0 || sb.Lost > 43 || during > 7 {
-			t.Fatalf("b's session %+v, a spent %d numbers while b was away", sb, during)
+		if st := b.session(); st.Window+st.Bad != 0 || st.Lost > 2 {
+			t.Fatalf("b's session %+v", st)
 		}
 	})
 }
 
-// a round trip that fills a's window: a put goes only when a reply frees a
-// place, so slots can come with fewer than D - 1 new records between them,
-// and there a slot throws its record away and spends nothing. The mailbox
-// drops records after 20 s and b is away for 130 ticks, 26 s: b loses the 16
-// records its queue held and the 16 in flight that were refused, 32 in all,
-// and k spent numbers among them take (k - 1)(D - 1) of the 32, so the widest
-// gap is 32 + 32/(D - 1) + 1: 43, 37 and 35 for D of 4, 8 and 16, and 32 with
-// the schedule off. The round trip grows a tick at a time, which spreads the
-// puts in flight, and the round trip and the tick b goes away on are chosen to
-// reach the bound; at 63 ticks the window is full most of the time
+// a round trip that fills a's window. The mailbox drops records after 20 s and
+// b is away for 130 ticks, 26 s: b loses the 16 records its queue held and the
+// 16 in flight that were refused, so the widest gap is 32, with the schedule
+// on as with it off. The round trip grows a tick at a time, which spreads the
+// puts in flight
 func TestALongRoundTripDoesNotWidenTheGap(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
-		for _, c := range []struct{ every, trip, settle, want int }{{0, 23, 200, 32}, {4, 23, 200, 43}, {8, 31, 204, 37}, {16, 31, 200, 35}} {
-			t.Run(fmt.Sprintf("every %d", c.every), func(t *testing.T) {
-				widest := 0
-				for _, trip := range []int{c.trip, 63} {
-					n := newNet(t, p, func(l *mailbox.Limits) { l.TTL = 20 * time.Second })
-					pi, pr := parties(t, p)
-					slow := func(cfg *Config) { cfg.DrainEvery, cfg.ReplyTimeout = c.every, 40*time.Second }
-					a := n.join("a", pi, 1, 1, slow)
-					b := n.join("b", pr, 1, 1, slow)
-					expected, gap := uint32(0), uint32(0)
-					n.wrap(func(next deliverFunc) deliverFunc {
-						return func(circuit uint64, payload []byte) []byte {
-							reply := next(circuit, payload)
-							rep, err := mailbox.ParseReply(reply)
-							if err != nil || circuit != b.circ().id || rep.Status&mailbox.StatusRecord == 0 || rep.Record[0] != 0x03 {
-								return reply
-							}
-							if k := binary.BigEndian.Uint32(rep.Record[1:5]); k >= expected {
-								gap, expected = max(gap, k-expected), k+1
-							}
+		for _, every := range []int{0, 4, 8, 16} {
+			t.Run(fmt.Sprintf("every %d", every), func(t *testing.T) {
+				const trip = 31
+				n := newNet(t, p, func(l *mailbox.Limits) { l.TTL = 20 * time.Second })
+				pi, pr := parties(t, p)
+				slow := func(cfg *Config) { cfg.DrainEvery, cfg.ReplyTimeout = every, 40*time.Second }
+				a := n.join("a", pi, 1, 1, slow)
+				b := n.join("b", pr, 1, 1, slow)
+				expected, gap := uint32(0), uint32(0)
+				n.wrap(func(next deliverFunc) deliverFunc {
+					return func(circuit uint64, payload []byte) []byte {
+						reply := next(circuit, payload)
+						rep, err := mailbox.ParseReply(reply)
+						if err != nil || circuit != b.circ().id || rep.Status&mailbox.StatusRecord == 0 || rep.Record[0] != 0x03 {
 							return reply
 						}
-					})
-					n.start(t, a, b)
-					for down := 1; down < trip; down++ {
-						a.circ().down = down
-						n.run(2)
+						if k := number(rep.Record[:]); k >= expected {
+							gap, expected = max(gap, k-expected), k+1
+						}
+						return reply
 					}
-					n.run(c.settle)
-					b.paused = true
-					n.run(130)
-					b.paused = false
-					n.run(300)
-					if st := b.session(); st.Window+st.Bad != 0 || st.Handshakes != 1 {
-						t.Fatalf("a round trip of %d ticks: b's session %+v", trip, st)
-					}
-					if a.c.Stats().WindowFull == 0 {
-						t.Fatalf("a round trip of %d ticks does not fill the window", trip)
-					}
-					widest = max(widest, int(gap))
+				})
+				n.start(t, a, b)
+				for down := 1; down < trip; down++ {
+					a.circ().down = down
+					n.run(2)
 				}
-				if widest != c.want {
-					t.Fatalf("widest gap %d, want %d", widest, c.want)
+				n.run(204)
+				b.paused = true
+				n.run(130)
+				b.paused = false
+				n.run(300)
+				if st := b.session(); st.Window+st.Bad != 0 || st.Handshakes != 1 || gap != 32 {
+					t.Fatalf("widest gap %d, want 32; b's session %+v", gap, st)
+				}
+				if a.c.Stats().WindowFull == 0 {
+					t.Fatal("the round trip does not fill the window")
+				}
+			})
+		}
+	})
+}
+
+// b's circuit goes silent while a backlog waits: its requests still reach the
+// mailbox, which hands a record into each until the reply timeout. The first
+// reply lost is the one to the request of the step before the silence, which
+// has waited 50 ticks 49 steps in, so 50 requests go unanswered, each with a
+// record: the backlog of 20 ticks away and what a adds outlast them. With
+// every 4 the queue takes all of a's puts and b loses those 50. Otherwise it
+// fills: two records in flight are refused and the mailbox stores the probe
+// twice, so one of the 50 is a copy and b loses 51. All of it is inside the
+// window of 64, so the session lives on; a number taken on each slot would
+// have added 16 or more at every 4 and lost it
+func TestASilentCircuitWithABacklogKeepsTheSession(t *testing.T) {
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		for _, c := range []struct {
+			every int
+			lost  uint64
+		}{{0, 51}, {4, 50}, {8, 51}, {16, 51}} {
+			t.Run(fmt.Sprintf("every %d", c.every), func(t *testing.T) {
+				n := newNet(t, p, nil)
+				pi, pr := parties(t, p)
+				a := n.join("a", pi, 1, 1, drain(c.every))
+				b := n.join("b", pr, 1, 1, drain(c.every))
+				n.start(t, a, b)
+				n.run(20)
+				b.paused = true
+				n.run(20)
+				b.paused = false
+				n.run(2)
+				lost, silent := b.session().Lost, b.circ()
+				silent.silence(n.tick)
+				at := n.tick
+				n.until("b's circuit rebuilt", 60, func() bool { return b.circ() != nil && b.circ() != silent })
+				if n.tick-at != 54 {
+					t.Fatalf("rebuilt %d ticks after the silence, want 49 and the pause of 5", n.tick-at)
+				}
+				n.until("a record past the gap", 10, func() bool { return b.session().Lost > lost })
+				if got := b.session().Lost - lost; got != c.lost {
+					t.Fatalf("a gap of %d records, want %d", got, c.lost)
+				}
+				a.send(t, "after")
+				n.until("a message after the rebuild", 30, func() bool { return b.count("after") == 1 })
+				if st := b.session(); st.Window+st.Bad+st.Stale != 0 || st.Handshakes != 1 {
+					t.Fatalf("b's session %+v", st)
 				}
 			})
 		}
@@ -460,7 +480,7 @@ func TestALongRoundTripDoesNotWidenTheGap(t *testing.T) {
 }
 
 // kk1 offered on a slot waits out the slot and goes on the next request,
-// and nothing is spent before the session
+// and the slot seals nothing before the session
 func TestAHandshakeRecordWaitsOutASlot(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		n := newNet(t, p, nil)
@@ -476,7 +496,7 @@ func TestAHandshakeRecordWaitsOutASlot(t *testing.T) {
 		if slot.Tag%4 != 3 || slot.Puts() || !next.Puts() || next.Record[0] != 0x01 {
 			t.Fatalf("tag %d puts %v, then tag %d puts kind %#x", slot.Tag, slot.Puts(), next.Tag, next.Record[0])
 		}
-		if st := a.c.Stats(); st.DrainSlots != 1 || st.Session.Spent != 0 {
+		if st := a.c.Stats(); st.DrainSlots != 1 || st.Session.DummiesSent != 0 {
 			t.Fatalf("a %+v", st)
 		}
 		n.until("the session confirmed", 60, func() bool { return confirmed(a, b) })

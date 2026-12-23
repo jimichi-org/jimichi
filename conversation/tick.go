@@ -31,7 +31,7 @@ func (c *Conversation) onTick() {
 			// the work of the record the tick would have sealed, so a slot
 			// costs what the tick would have
 			if c.decide() == sealNew {
-				_ = c.session.Spend(c.cfg.DrainEvery - 1)
+				_ = c.session.Discard()
 			}
 		} else {
 			p = c.choosePut(now)

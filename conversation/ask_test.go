@@ -311,10 +311,101 @@ func TestAsksInFlightBuyNoAnswer(t *testing.T) {
 	})
 }
 
+// the circuit stays open and brings nothing more past the replies due by tick
+func (f *fakeCircuit) silence(tick int) {
+	const never = 1 << 30
+	f.down = never
+	for _, fl := range f.flights {
+		if fl.back > tick {
+			fl.back = never
+		}
+	}
+}
+
+// spoils the first reply to pr that lost picks, and the tick the mailbox gave
+// it on is in the result
+func (n *testNet) spoilReply(pr *testPeer, lost func(rep mailbox.Reply) bool) *int {
+	spoiledAt := 0
+	n.wrap(func(next deliverFunc) deliverFunc {
+		return func(circuit uint64, payload []byte) []byte {
+			reply := next(circuit, payload)
+			rep, err := mailbox.ParseReply(reply)
+			if f := pr.circ(); spoiledAt == 0 && err == nil && f != nil && circuit == f.id && lost(rep) {
+				spoiledAt = n.tick
+				reply[0] = 0
+			}
+			return reply
+		}
+	})
+	return &spoiledAt
+}
+
+// the confirming record in a reply the mailbox spoiled: the loss is noticed at
+// once, and the answer waits out the 2 s after the initiator's last record.
+// Hand trace: the initiator seals the confirming record on step 5, it is
+// handed out on 6 and the responder drops the reply on 7 and puts its ask,
+// which is stored on 8, past the initiator's fetch of that step, and opens on
+// 9. The answer goes 10 ticks after step 5, on 15; it is stored and fetched on
+// 16, the responder is confirmed on 17 and puts ping, which the initiator has
+// on 19, 13 ticks or 2.6 s after the loss
+func TestASpoiledConfirmingRecordWaitsForTheAnswer(t *testing.T) {
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		n := newNet(t, p, nil)
+		pi, pr := parties(t, p)
+		ini := n.join("initiator", pi, 1, 0, coverPuts(false))
+		resp := n.join("responder", pr, 1, 1, coverPuts(false))
+		spoiledAt := n.spoilReply(resp, func(rep mailbox.Reply) bool {
+			return rep.Status&mailbox.StatusRecord != 0 && rep.Record[0] == 0x03
+		})
+		pair(t, ini, resp)
+		resp.send(t, "ping")
+		n.until("the ask at the initiator", 20, func() bool { return ini.session().AsksReceived == 1 })
+		opened := n.tick
+		n.until("the answer", 20, func() bool { return ini.c.Stats().Answers == 1 })
+		answered := n.tick
+		n.until("ping at the initiator", 20, func() bool { return ini.count("ping") == 1 })
+		if *spoiledAt != 6 || opened != 9 || answered != 15 || n.tick != 19 || resp.c.Stats().Rebuilds != 0 {
+			t.Fatalf("spoiled on %d, asked on %d, answered on %d, ping on %d", *spoiledAt, opened, answered, n.tick)
+		}
+	})
+}
+
+// no cover puts on either side and nothing lost: a spoiled reply without a
+// record makes the responder ask while the confirming record is on its way.
+// The confirmed responder has nothing to put before its keepalive, so no
+// record withdraws the ask, and it buys one needless answer. Hand trace: the
+// spoiled reply of step 4 held the 01 for kk2, so the responder settles kk2 on
+// its copy on 6 and seals the ask there, on the step the initiator seals the
+// confirming record. The responder is confirmed on 8; the ask, stored on 7
+// past the initiator's fetch, opens on 9 and is answered 10 ticks after step
+// 6, on 16
+func TestAnAskThatCrossesTheConfirmingRecordIsAnswered(t *testing.T) {
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		n := newNet(t, p, nil)
+		pi, pr := parties(t, p)
+		ini := n.join("initiator", pi, 1, 1, coverPuts(false))
+		resp := n.join("responder", pr, 1, 1, coverPuts(false))
+		spoiledAt := n.spoilReply(resp, func(rep mailbox.Reply) bool {
+			return resp.state() == e2e.StateEstablished && rep.Status&mailbox.StatusRecord == 0
+		})
+		n.start(t, ini, resp)
+		confirmedAt := n.tick
+		n.until("the ask at the initiator", 20, func() bool { return ini.session().AsksReceived == 1 })
+		opened := n.tick
+		n.until("the needless answer", 20, func() bool { return ini.c.Stats().Answers == 1 })
+		if *spoiledAt != 4 || confirmedAt != 8 || opened != 9 || n.tick != 16 {
+			t.Fatalf("spoiled on %d, confirmed on %d, asked on %d, answered on %d", *spoiledAt, confirmedAt, opened, n.tick)
+		}
+		n.run(100)
+		if sti, sr := ini.c.Stats(), resp.session(); sti.Answers != 1 || sti.Session.DummiesSent != 2 || sr.Lost != 0 {
+			t.Fatalf("initiator %+v, responder's session %+v", sti, sr)
+		}
+	})
+}
+
 // from the reply that carries the confirming record on, the circuit of pr
 // stays open and brings nothing more; the tick of that reply is in the result
 func (n *testNet) silence(pr *testPeer) *int {
-	const never = 1 << 30
 	silentAt := 0
 	n.wrap(func(next deliverFunc) deliverFunc {
 		return func(circuit uint64, payload []byte) []byte {
@@ -325,13 +416,7 @@ func (n *testNet) silence(pr *testPeer) *int {
 			}
 			if rep, err := mailbox.ParseReply(reply); err == nil && rep.Status&mailbox.StatusRecord != 0 && rep.Record[0] == 0x03 {
 				silentAt = n.tick
-				f.down = never
-				for _, fl := range f.flights {
-					// the replies before this one still come
-					if fl.back > n.tick {
-						fl.back = never
-					}
-				}
+				f.silence(n.tick)
 			}
 			return reply
 		}

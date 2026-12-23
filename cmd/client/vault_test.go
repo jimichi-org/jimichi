@@ -281,7 +281,6 @@ type statusFields struct {
 	Asks               uint64  `json:"asks"`
 	Answers            uint64  `json:"answers"`
 	AsksReceived       uint64  `json:"asks_received"`
-	Spent              uint64  `json:"spent"`
 	RoundTrips         uint64  `json:"round_trips"`
 	LastRoundTripAt    *string `json:"last_round_trip_at"`
 	LastRoundTripMS    *int64  `json:"last_round_trip_ms"`

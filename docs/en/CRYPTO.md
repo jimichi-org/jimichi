@@ -732,15 +732,11 @@ inner   = flags (bit 0: dummy, bit 1: ask, the rest 0) | u16be(length) | body | 
   mailbox when handed out, and the initiator may answer with a new record (ARCHITECTURE,
   "Conversation"). Flags 02 and an ask in a record of the initiator are refused as a record that
   does not open, without a change of state. The bytes of records without bit 1 are as before.
-- A spent number: the sender seals a dummy under the next number with the work of an ordinary
-  record and erases it without sending it (a drain slot of the conversation). A confirming record
-  still due and an open ask stay as they were. The receiver counts a spent number as lost, so its
-  loss counter includes the sender's spent numbers; the sender counts them apart.
-- Spent numbers keep apart: if fewer records than the caller asks for (D - 1 for the drain) were
-  sealed since the last spent one, the same work is done under a key off the chain, from the same
-  ck_n with the direction d | 0x80 and, for n, a counter of such seals. ck_n and n stay, the
-  direction gives this key to no record, the counter gives it to one seal, and the output is
-  erased. The receiver sees nothing of it.
+- A discarded seal (a drain slot of the conversation): the sender seals a dummy with the work of an
+  ordinary record under a key off the chain, from the same ck_n with the direction d | 0x80 and,
+  for n, a counter of such seals, and erases the result. ck_n and n stay, so the numbers run on and
+  the receiver sees nothing of it. The direction gives this key to no record, the counter gives it
+  to one seal. A confirming record still due and an open ask stay as they were.
 - Mixed versions are not supported: a side that knows only bit 0 refuses an ask as a record that
   does not open.
 - Forward secrecy per record. There is no post-compromise recovery (no DH ratchet); a new
