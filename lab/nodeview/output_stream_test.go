@@ -70,7 +70,7 @@ func outputStreamEquivalenceCases(t *testing.T) {
 	t.Helper()
 	r := testNodeviewReport()
 	r.Manifest.Kernel = "\x00<>&\"\\\xff日本語\u2028\u2029"
-	r.Runs = []RunResult{{Configuration: r.Plan.Configurations[0].ID, Phase: Structural, Methods: []MethodResult{{Method: "cells", AUC: number(-math.MaxFloat64, ReasonNone), TopOne: number(math.Copysign(0, -1), ReasonNone)}}}}
+	r.Runs = []RunResult{{Configuration: r.Plan.Configurations[0].ID, Phase: Structural, Counts: Counts{Asks: 3, Answers: 1, AsksReceived: 7}, Methods: []MethodResult{{Method: "cells", AUC: number(-math.MaxFloat64, ReasonNone), TopOne: number(math.Copysign(0, -1), ReasonNone)}}}}
 	r.Audit = []RankAudit{{Configuration: r.Plan.Configurations[0].ID, Method: "cells", Groups: [][]RankBucket{nil, {}, {{Rank: 1, Positive: 2, Negative: 3, Category: 4}}}, TopOne: [][2]int{{1, 2}}}}
 	summary := outputPublicSummary{r.Schema, r.Status, r.ModelInference, r.DifferenceInference, PairedPowerEstimate(), r.Planning, descriptiveSummaries(r)}
 	for _, value := range []any{&r, &r.Plan, &r.Manifest, &r.Models, &summary, ReasonNone, ReasonIncomplete} {
@@ -305,11 +305,16 @@ func outputSourceCertificateCases(t *testing.T) {
 		{20, 21, 20, nil},
 		{33, 25, 0, []outputSourceLink{{33, 128}}},
 	}
-	retained := [6]uint64{214321260, 2031353036, 7865720564, 26267396, 345057836, 1967020532}
-	emitter := [6]uint64{1049828943, 989745491, 1133009843, 974255815, 964762689, 993085619}
-	oldLimit := [6]uint64{4042230230, 33049042282, 126168293594, 758726190, 5862146472, 31738514394}
+	// the three ask counters of Counts add 8*24 = 192 bytes a run to retained
+	// and 17*36728 + 15*74160 = 1736776 to every emitter: 36728 of field
+	// metadata in 15 streams and 2 report caches, 3*(18016+6704) = 74160 of
+	// type cache and override in the 15 streams; oldLimit takes 96 bytes of
+	// JSON a run through the page rounding of its buffers and 2*36728
+	retained := [6]uint64{214375788, 2031376076, 7865782196, 26272580, 345061676, 1967026868}
+	emitter := [6]uint64{1051565719, 991482267, 1134746619, 975992591, 966499465, 994822395}
+	oldLimit := [6]uint64{4043557062, 33049730138, 126169997258, 758996254, 5862375576, 31738809034}
 	earlier := [6]uint64{242545851, 240124711, 241684291, 242545851, 240124711, 241684291}
-	preflight := [6]uint64{1969380214, 3723907398, 9703098858, 1705753222, 2012629396, 3664474602}
+	preflight := [6]uint64{1971171518, 3725667214, 9704897266, 1707495182, 2014370012, 3666217714}
 	var result [6]outputSourceEnvelope
 	wantInputs := [3][10]uint64{
 		{1573392, 167560088, 4053656, 352784, 11191615, 207800, 51201796, 6275496, 22712, 106512},

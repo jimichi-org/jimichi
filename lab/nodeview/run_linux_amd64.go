@@ -988,6 +988,9 @@ func mergeCounts(dst *Counts, src Counts) {
 	dst.Positive += src.Positive
 	dst.Negative += src.Negative
 	dst.Unknown += src.Unknown
+	dst.Asks += src.Asks
+	dst.Answers += src.Answers
+	dst.AsksReceived += src.AsksReceived
 }
 
 func closeTrainingRole(f *fixture, operationErr, resourceErr error) error {

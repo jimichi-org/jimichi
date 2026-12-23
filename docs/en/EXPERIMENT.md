@@ -1032,6 +1032,26 @@ For a complete cohort, `Unanswered` counts sent application messages without a c
 matched by the whole message in private truth. Echo uses the matched echo; peer uses the receiving
 application's observation. Unsent and receive-only records are excluded.
 
+The `counts` of a run also carry the ask counters of the conversation driver, summed over the
+clients that finished; the protocol is in ARCHITECTURE:
+
+| Field | Counts |
+|---|---|
+| asks | asks of an unconfirmed responder without cover puts that the mailbox stored |
+| answers | records the initiator sealed to an ask; such a record can carry a message |
+| asks_received | records with the ask bit that opened at the initiators, cover and keepalive dummies of an unconfirmed responder included, so it can exceed asks with and without cover puts |
+
+- A client reports them on the stop command, over the whole life of its conversation: readiness
+  before the epoch and the drain are included, so they are not a count of puts in the measured window.
+- They count records: sticky copies are not counted again.
+- An echo run writes 0. With cover puts at both sides asks and answers are 0, asks_received can be above 0.
+- They cover only the clients that ran a conversation up to the stop command. In a row flagged as
+  failed or incomplete, or with refused or setup_failed clients, a 0 can mean that nothing was
+  reported: it is not an observed zero.
+- They enter no label, feature, score or flag.
+- A report published before these fields has no such keys: not recorded, not zero. Its other fields
+  read as before, and the schema stays `jimichi-nodeview-v1`.
+
 #### Trust and registered scenarios
 
 The trusted arm models one or two predeclared roster positions held by an adversary with testbed-CA

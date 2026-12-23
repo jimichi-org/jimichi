@@ -395,10 +395,10 @@ func decodeSettings(r *decoder) Settings {
 }
 
 func encodeCounts(w *encoder, c Counts) {
-	for _, v := range []uint64{c.Planned, c.Attempted, c.Refused, c.SetupFailed, c.Established, c.PreflightOK, c.MessageBearing, c.Eligible, c.Unanswered, c.Rebuilt, c.Missing, c.LocalProcessed, c.TransportSealed, c.WriteComplete, c.TerminalUnwritten, c.CutoffCensored, c.Positive, c.Negative, c.Unknown, c.Released} {
+	for _, v := range []uint64{c.Planned, c.Attempted, c.Refused, c.SetupFailed, c.Established, c.PreflightOK, c.MessageBearing, c.Eligible, c.Unanswered, c.Rebuilt, c.Missing, c.LocalProcessed, c.TransportSealed, c.WriteComplete, c.TerminalUnwritten, c.CutoffCensored, c.Positive, c.Negative, c.Unknown, c.Released, c.Asks, c.Answers, c.AsksReceived} {
 		w.u64(v)
 	}
 }
 func decodeCounts(r *decoder) Counts {
-	return Counts{r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64()}
+	return Counts{r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64(), r.u64()}
 }
