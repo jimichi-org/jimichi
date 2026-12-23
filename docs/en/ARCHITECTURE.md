@@ -224,15 +224,18 @@ with two explicitly selected profiles: NewNoise for links and the legacy New for
 The link profile runs Noise transitions: initialise h and ck from the protocol name, MixHash
 with H(h || d), MixKey with NoiseDH and NoiseKDF2, EncryptAndHash, and Split with NoiseKDF2(ck, nil).
 
-CryptoProvider supplies HandshakeInfo, NoiseDH and NoiseKDF2; sizes and ownership rules are in
-[CRYPTO](CRYPTO.md). The primitive combination names are:
+CryptoProvider supplies HandshakeInfo, NoiseDH, NoiseKDF2 and the KEM operations; sizes and
+ownership rules are in [CRYPTO](CRYPTO.md). The primitive combination names are:
 
 ```text
+Noise_<NN|NK|KK>hfs_25519+MLKEM1024_JimichiXChaChaPoly_SHA256
 Noise_<NN|NK|KK>_25519_JimichiXChaChaPoly_SHA256
 Noise_<NN|NK|KK>_JimichiVKO1_JimichiKuznyechikMGM_Streebog256
 ```
 
-Both combinations are custom; no stock Noise wire interoperability is claimed. GOST additionally
+The first name is the hybrid link, the default on c25519; the second is the same suite with the KEM
+of the link off; the third is GOST, which has no KEM. The combinations are custom; no stock Noise wire
+interoperability is claimed. GOST additionally
 uses VKO with UKM=1 and separate public-key and agreement-output sizes. End-to-end KK retains its
 legacy contextual formulas and exact card, record, SID, Split and ratchet bytes; the link profile
 does not fall back to those formulas.
@@ -243,6 +246,27 @@ does not fall back to those formulas.
 | 2, KK | between authenticated nodes | both static keys | e, es, ss | e, ee, se |
 | 0, NN | explicit unauthenticated baseline | none | e | e, ee |
 
+The hybrid link puts KEM tokens into the same patterns: the ek of the initiator (e1) goes in the first
+message right after the first key, the ciphertext of the responder (ekem1) in the second after ee. The
+order, h and ck, the security argument and the assumptions are in [CRYPTO](CRYPTO.md), "Hybrid link
+handshake".
+
+| Link | First byte | Handshake message | When |
+|---|---|---|---|
+| hybrid, hfs with ML-KEM-1024 | 0x05 | 2112 bytes, 4 x 528 | c25519, -link-kem suite (the default) or mlkem1024 |
+| classical | 0x04 | 528 bytes | GOST; c25519 with -link-kem none |
+
+- The byte 0x05 means exactly hfs with ML-KEM-1024. Another KEM or another size takes a new byte.
+- The format is set by the configuration of a side. There is no negotiation and no retry without the
+  KEM: a side reads three bytes and closes a connection of a foreign version without an answer. A
+  version byte changed on the way does not help: it is part of the prologue.
+- The default follows from the suite: c25519 takes its KEM, GOST the classical link. A c25519 whose
+  provider has no KEM or another one is an error before the first byte on the socket, not a classical
+  link. GOST with -link-kem mlkem1024 does not start.
+- The flag -link-kem of a node and a client: suite, mlkem1024 or none. Both check the KEM with one
+  round at start, before the first key. The start line of a node and the circuit line of a client carry
+  `link_kem=<mlkem1024|none>`; c25519 with none prints a WARNING.
+
 - NK authenticates the pinned responder to the initiator; the entry does not authenticate the
   client or establish its roster membership. Protected commands take keys and identities from
   verified descriptors. For KK the initiator sends its roster address; the responder checks the
@@ -251,17 +275,31 @@ does not fall back to those formulas.
   Public slices are cloned under the cache lock and again by the link constructor. Later cache
   replacement, expiry or refusal does not change the handshake or revoke a live link; existing
   deadlines and connection lifetimes bound its continued use.
-- Both handshake messages are 528 bytes. The first starts with the header
-  `0x04 | mode u8 | address length u8 | address`, followed by an ephemeral public key and payload.
+- There is one handshake message each way, of the size S of its link: 2112 or 528 bytes. The first
+  starts with the header `version u8 | mode u8 | address length u8 | address`, followed by an
+  ephemeral public key, ek in a hybrid link (with a tag in NK and KK) and the payload.
   The address is a canonical host:port of at most 64 bytes, nonempty only for KK; NK and NN omit
-  it. The answer contains an ephemeral public key and payload, without that header.
+  it. The answer contains an ephemeral public key, ct with a tag in a hybrid link, and the payload,
+  without that header. A hybrid message is one write to the socket and its four blocks carry no
+  numbers: TCP keeps the order.
 - The payload is zero padding filling the remaining space. A 16-byte AEAD tag protects it in
   every NK/KK message and in the NN answer. The first NN payload is clear and unauthenticated.
   The receiver checks its exact length and zero bytes. The ephemeral key is 32 bytes on c25519
-  and 64 on GOST; the message length does not depend on the suite or mode. The clear mode, KK
-  address and key encoding remain visible.
-- For public-key size D and header size H = 3 + address length, the first NN payload is 528-H-D
-  bytes, the first NK/KK payload 528-H-D-16 bytes, and every answer payload 528-D-16 bytes.
+  and 64 on GOST. The message length does not depend on the mode or the role, but tells whether the
+  link is hybrid. The clear version, mode, KK address and key encoding remain visible; ek is clear in
+  NN and encrypted under the key from es in NK and KK.
+- For public-key size D and header size H = 3 + address length, the first NN payload is S-H-D
+  bytes, the first NK/KK payload S-H-D-16 bytes, and every answer payload S-D-16 bytes. A hybrid link
+  also subtracts ek, 1568 bytes (1584 with the tag in NK and KK), from the first and ct, 1584 bytes,
+  from the answer:
+
+  | Mode | First without payload | Payload | Answer without payload | Payload |
+  |---|---|---|---|---|
+  | NN | 3 + 32 + 1568 = 1603 | 509 | 32 + 1584 + 16 = 1632 | 480 |
+  | NK | 3 + 32 + 1584 + 16 = 1635 | 477 | 1632 | 480 |
+  | KK, address 64 | 67 + 32 + 1584 + 16 = 1699 | 413 | 1632 | 480 |
+
+  Three blocks (1584 bytes) are too few for any mode.
 - The prologue has the exact encoding below. Every length is u16be, the cell version is u8,
   and the suite is c25519 or gost. Static keys enter as pre-messages; the machine mixes in
   ephemeral keys and ciphertexts.
@@ -290,18 +328,18 @@ does not fall back to those formulas.
   only with the first initiator frame. Under the Noise payload-property model, the responder's
   outbound direction has weak forward secrecy before that frame and a stronger boundary after
   it, assuming the required secrets remain safe and ephemerals are handled correctly. Applying
-  those properties to both custom combinations is an explicit composition assumption. The
+  those properties to the custom combinations is an explicit composition assumption. The
   responder sends nothing before confirmation.
 - SplitTransport transfers two CipherState instances to transport. The same CipherState
   operations encrypt protected handshake payloads. Each direction starts its nonce at zero: a zero prefix followed
   by LE64(n). MaxUint64 is rejected before AEAD; the counter advances only on success. A frame
   is a 512-byte cell and a 16-byte tag, 528 bytes, with empty associated data and no clear
-  identifiers or counters. The lab harness skips the first 528 bytes of each direction as the
-  handshake.
+  identifiers or counters. The frame is the same on both links. The lab harness runs the classical
+  link and skips the first 528 bytes of each direction as the handshake.
 - The generic production noise API limits a complete handshake message and transport ciphertext
   to 65535 bytes, including keys and tags; a 16-byte tag permits at most 65519 transport plaintext
   bytes. Oversize input returns ErrMessageTooLarge without changing state or nonce. The link
-  format is always smaller: exactly 528 bytes per handshake message or frame.
+  format is always smaller: 2112 or 528 bytes per handshake message, 528 per frame.
 - With -auth a node extends only to a roster node with a live descriptor and uses KK. Missing
   its own address or a verified peer key never falls back to NK/NN. It refuses inbound NN and
   accepts NK as a client link. A setup naming an address outside the roster is refused without
@@ -314,12 +352,16 @@ does not fall back to those formulas.
 - Defaults are c25519, -auth=true and NN disabled. Accept refuses NN; AcceptWithConfig and relay
   allow it only with explicit AllowAnonymous. Without a roster, outbound NN also needs that
   permission. A missing protected-client key or an NK/KK failure never selects NN.
-- Versions are not negotiated. Former hellos starting with 0 or 1 and draft version 3 are
-  refused, with no automatic fallback. Nodes, clients and observers are updated together;
+- Versions are not negotiated. Hellos with the first byte of the other link, former ones starting
+  with 0 or 1 and draft version 3 are refused, with no automatic fallback. Nodes, clients and
+  observers are updated together, and a change of -link-kem on c25519 concerns the whole network at
+  once;
   the cell version and end-to-end record format do not change.
 - The machine borrows the node static key until the handshake ends and does not release it.
-  Ephemeral keys and intermediate secrets in secmem are released after successful Split or
-  Close. Messages and Split are transactional: errors preserve prior state bytes and ownership.
+  Ephemeral keys, the KEM seed and intermediate secrets in secmem are released after successful
+  Split or Close. Messages and Split are transactional: errors preserve prior state bytes and
+  ownership. The exception: a refusal of the second message of a hybrid handshake releases the
+  secrets of the initiator and closes the state, so the read cannot be repeated (CRYPTO).
   Refused or discarded plaintext is wiped. Borrowed keys must stay live until the handshake
   ends; HandshakeState does not support concurrent operations. Copies inside AEAD, HMAC and
   big-integer libraries remain an implementation limitation (CRYPTO, "Known gaps").
@@ -329,7 +371,9 @@ does not fall back to those formulas.
   partially written message is not resumed. Truncation, write or authentication failure, required
   I/O deadline failure and nonce exhaustion close the entire link. It retains the first terminal
   error, closes the socket immediately and destroys both CipherState instances; later operations
-  perform no I/O. Close and cipher destruction are idempotent and unblock waiting I/O.
+  perform no I/O. Close and cipher destruction are idempotent and unblock waiting I/O. The buffer of
+  the first message is made after the three header bytes: a silent connection does not take 2112
+  bytes.
 - A link padding cell lives on one link only: the receiver drops it before it reaches a circuit.
   From outside it looks like any other transport frame.
 
@@ -337,7 +381,7 @@ Cacophony vectors in a noisevectors build use public NewNoise and SplitTransport
 changes only deterministic ephemeral generation, ChaChaPoly and cipher metadata. Initialisation,
 hashing, KDF and CipherState are production operations. This checks Noise transitions rather than
 stock Noise interoperability of the custom combinations. Separate frozen fixtures cover both
-production suites; all previous expected end-to-end KK bytes are preserved.
+production suites and the three hybrid patterns; all previous expected end-to-end KK bytes are preserved.
 
 ## Sending modes
 
@@ -624,10 +668,13 @@ Tick:
 
 | Condition | Put |
 |---|---|
+| a drain slot (below) | none; if this tick would have sealed a new record, the slot does the same work and erases the result |
 | W requests with a put are already in flight | none |
 | there is a sticky record of the current epoch | a copy of it, the same bytes |
 | the session offers a handshake record (kk1 at the initiator, kk2 at the responder) | that record, which becomes sticky |
 | the initiator has not yet sealed its first record after kk2 | a new record, which becomes sticky (the confirming record) |
+| without CoverPuts: an unconfirmed responder with an ask raised | a new dummy record with the ask, which becomes sticky |
+| without CoverPuts: an ask opened at the initiator and the limiter lets it through | a new record (the answer), which becomes sticky |
 | stall mode | a new record, which becomes sticky (the probe) |
 | otherwise | a new record |
 
@@ -636,6 +683,27 @@ Tick:
   initiator has not yet sealed its first record after kk2, or when 30 s have passed since the
   last sealed record (keepalive). Otherwise there is no put. A stale session and a session whose
   handshake has not finished give no new record.
+
+Drain (DrainEvery, -drain-every at the client; 0 by default, off):
+
+- Only with CoverPuts and once the contact is pinned. A request whose tag is D - 1 modulo D
+  (D = 4, 8 or 16) is a drain slot: it carries no put in any state of the session, the handshake
+  included. A slot does not count as a full window.
+- A slot takes the same branch of the choice as an ordinary tick: if the tick would have sealed a
+  new record (fewer than W requests with a put in flight, no sticky record, no handshake record
+  offered, a session that can seal), the slot does the same work of sealing under a key off the
+  chain and erases the result (CRYPTO, "Hash ratchet"). It takes no record number. On a tick with
+  a copy, a handshake record, a full window or no session the slot seals nothing.
+- The confirming record, an ask and an answer are not settled on a slot and go on the next tick
+  outside the slot.
+- Only the peer puts into a queue, so a backlog left in a queue by skipped fetches is drained only
+  by the peer's slots: one record per slot, within D x B ticks for a backlog of B (B at most the
+  queue depth, 16): at D = 4 and a rate of 200 ms within 64 ticks, 12.8 s.
+- The price: a share of puts of (D - 1)/D, a message limit at a rate of 200 ms of 3.75 per second
+  at D = 4, 4.375 at 8, 4.6875 at 16; on average a message waits 1/D of a tick longer. D = 2
+  would halve the puts and is refused.
+- Without CoverPuts there are no slots, and DrainEvery other than 0 is refused: the queue drains
+  between messages.
 
 Window and sticky record:
 
@@ -691,8 +759,8 @@ Staleness and a new handshake:
 - A session goes stale after 90 s of answered fetches without a record of the peer that opened;
   the session gets it as 90 s / rate fetches, 450 at a rate of 200 ms (CRYPTO, subsection "KK
   handshake").
-- An honest conversation does not go stale: with CoverPuts each side puts a record on every tick,
-  without them a keepalive every 30 s.
+- An honest conversation does not go stale: with CoverPuts each side puts a record on every tick
+  outside the drain slots, without them a keepalive every 30 s.
 - A gap of more than 64 records in one direction (a batch lost at the mailbox) is cleared by a new
   handshake within 2 x 90 s plus 60 s of waiting for kk2.
 
@@ -707,8 +775,23 @@ Rebuild:
   Unless another stored copy reaches the receiver (with a round trip shorter than the rate the
   mailbox stores one), a real message is lost, a lost kk1 or kk2 costs the 60 s wait for kk2 and a
   new handshake, and without the confirming record the responder seals real messages only after
-  the initiator's next record opens: with CoverPuts on the next tick, without them with the next
-  message of the initiator or its keepalive 30 s after the confirming record.
+  the initiator's next record opens: with CoverPuts on the next tick, without them after an ask.
+- An ask (without CoverPuts only): an unconfirmed responder puts a new dummy record after a lost
+  fetch (the end of a circuit with unanswered requests, or a reply that does not parse); every
+  dummy before the confirmation carries the ask bit (CRYPTO). It is sticky and put as copies until
+  01. If 10 s (the reply timeout) after that 01 the responder is still unconfirmed, it asks again.
+  The outbox takes no part in the decision.
+- An answer (without CoverPuts only): an initiator at which an ask opened puts a new record, real if
+  a message waits, a dummy otherwise; it is sticky. At most once in 10 s, and not within 2 s of the
+  last record the initiator sealed: an ask that opens that soon was most likely sealed before the
+  record reached the responder. A later record of the responder without the ask bit shows that it is
+  confirmed and withdraws the ask. A confirmed responder without cover puts that has no message
+  puts no such record before its keepalive, so an ask that crossed the confirming record still
+  stands after 2 s and buys one needless answer; so does one that crossed it on a round trip longer
+  than that.
+- At most 2 asks and 2 answers per epoch; after that the keepalive in 30 s remains. A change of
+  epoch resets both counts, the confirmation the count of asks. With CoverPuts the driver neither
+  raises an ask nor answers one: the initiator puts a new record on every tick anyway.
 - The caller's Dial builds the new circuit. For the -peer client it is the same entry, a fresh
   mirror from it, first the same chain, and new middle hops to the same mailbox only when that
   chain cannot be dialled, at most 2 times per process (section "Choice of the chain"). The
@@ -735,6 +818,15 @@ Parameter rule:
   it is matched.
 - The mailbox queue depth of 16 and the ratchet window of 64 are no smaller than the honest gap of
   W + 16 = 32: refused records in flight plus records expired by the TTL.
+- A circuit that goes silent while its requests still reach the mailbox loses up to one record per
+  request until the reply timeout. No backlog is needed: with cover puts the peer adds a record on
+  almost every tick. The gap is up to 10 s / rate records, 50 at 200 ms, plus those refused since
+  the last record that opened. In runs of the driver on a simulated clock one such circuit stays
+  inside the window of 64 at 200 ms and can take the gap past it from about 160 ms down; the client
+  accepts rates down to 39.22 ms. Losses add up until a record opens, so at 200 ms two such circuits
+  in a row are enough. Then nothing opens until the session goes stale and a new handshake replaces
+  it, and the messages stored meanwhile are lost.
+- A drain slot takes no record number, so the drain adds nothing to the gap.
 - Without node clocks the round trip is under a millisecond and the window never fills.
 - The rule has no term for the node delay (-delay): the window is not recomputed for it.
 
@@ -743,6 +835,8 @@ Parameter rule:
 | request period rate | set by the caller |
 | window W | 16 |
 | keepalive without CoverPuts | 30 s |
+| drain slot D | 0 (off); 4, 8 or 16 |
+| asks and answers per epoch | 2 and 2, at most once in 10 s |
 | staleness | 90 s |
 | reply timeout | 10 s |
 | rebuild | 1 s pause, doubling up to 60 s, at most 10 min |
@@ -751,13 +845,18 @@ Parameter rule:
 
 What the mailbox sees: put timing/outcomes, public record kinds/numbers and identical copies.
 CoverPuts aims to keep a put on every tick of an established fresh session while fewer than W
-requests with a put are in flight. Without CoverPuts, puts can still carry real records, keepalive
-dummy records or repeated records. These observations alone neither label real/dummy records
-nor reveal exact source-message times/counts. Sticky copies have identical bytes: the mailbox
-sees a repeat, but several requests carrying copies do not imply several source messages.
-Before pinning the requests only fetch, so the first put shows when
-the contact was pinned: at once at the initiator (kk1), at the responder with kk2 once kk1 has
-come.
+requests with a put are in flight. With the drain every D-th request of a circuit carries no put,
+a function of the public tag, and the record numbers in the headers run on across a slot; a client
+with D > 0 is told apart by its requests without a put. Without CoverPuts, puts can still carry real
+records, keepalive dummy records or repeated records, and also the responder's ask after a lost
+fetch and the initiator's answer to it, at most 2 of each per epoch. These observations alone do not
+reveal exact source-message times/counts and, once the responder is confirmed, do not label
+real/dummy records. Before that the responder seals no real message: until the mailbox has handed
+out an initiator data record of the epoch intact, it knows that every data record of the responder
+is a dummy, an ask after a reply it spoiled included. Sticky copies have
+identical bytes: the mailbox sees a repeat, but several requests carrying copies do not imply
+several source messages. Before pinning the requests only fetch, so the first put shows when the
+contact was pinned: at once at the initiator (kk1), at the responder with kk2 once kk1 has come.
 
 ### The -peer client
 
@@ -770,6 +869,7 @@ circuits. One contact, one circuit and one queue per process.
 | -mailbox | none | the mailbox address, one of -nodes; the exit of every circuit |
 | -admin | 127.0.0.1:9201 | the admin port, a loopback IP literal and a port only |
 | -cover-puts | on | a put in every request, a dummy record when no message waits |
+| -drain-every | 0 | with -cover-puts every N-th request of a circuit carries no put, so a backlog in the contact's queue drains; 0 turns it off, else 4, 8 or 16; refused without -cover-puts |
 | -respond | off | answer every message of the contact with its number and text |
 | -handshake-timeout | 60 s | how long the initiator waits for kk2 once the mailbox has stored kk1 |
 | -rate | 200 ms | the request period |
@@ -781,16 +881,19 @@ Refused with code 2 before any network request and before the identity is made: 
 mailbox not among -nodes; -hops below 2; -mode other than fixed; -cover above 0; -rate below
 39.22 ms (at most 255 requests, one fewer than the reply buffer of 256, may be in flight during the
 10 s wait for a reply); -jitter not below -rate; -admin not a loopback IP literal; -message longer
-than 363 bytes; with -fixed-chain a node at place -hops that is not the mailbox; any other error of
-the flags, the node list and the anchor.
+than 363 bytes; -drain-every other than 0, 4, 8 or 16, or not 0 with -cover-puts=false; with
+-fixed-chain a node at place -hops that is not the mailbox; any other error of the flags, the node
+list and the anchor.
 
 Start order:
 
 1. The key memory policy and the dump prevention. With locked memory (-keymem all, the default)
-   RLIMIT_MEMLOCK must be at least 96 KiB, or the client refuses with code 1 before any key: at its
-   peak it holds about 19 locked pages (the circuit and its link about 9, the identity and F 2, a
-   handshake up to 5, the ratchet up to 3). The client pods get IPC_LOCK.
-2. The suite, the check of the flags, the anchor.
+   RLIMIT_MEMLOCK must be at least 104 KiB, or the client refuses with code 1 before any key: at its
+   peak a client without a container holds about 19 locked pages (the circuit and its link about 9, the
+   identity and F 2, a handshake up to 5, the ratchet up to 3), about 22 on c25519 while a hybrid entry
+   link is rebuilt, and the bound is set by the client with
+   a container. The client pods get IPC_LOCK.
+2. The suite, the KEM of the link with a trial round, the check of the flags, the anchor.
 3. The fetch capability F, 16 random bytes drawn straight into secmem, not all zero, and the
    identity: a static agreement key from GenerateEphemeral in secmem and a card with the mailbox
    address and the queue QueueID(F).
@@ -799,7 +902,7 @@ Start order:
    can put into the owner's queue and push out the contact's puts.
 5. The first circuit to the mailbox. A refusal: the line `refusing to build the circuit: <class>`
    and code 1. Success: the line `circuit of N hops among M listed nodes to the mailbox, request
-   period R`.
+   period R, link_kem=K`.
 6. The conversation, then the admin listener and the line `admin listening on <address>`.
 
 The contact card, binary form version 1:
@@ -860,7 +963,7 @@ The log:
 | Line | When |
 |---|---|
 | `card_hash=<hash>` | once at start |
-| `circuit of N hops among M listed nodes to the mailbox, request period R` | the first circuit |
+| `circuit of N hops among M listed nodes to the mailbox, request period R, link_kem=K` | the first circuit |
 | `admin listening on <address>` | the admin port is open |
 | `contact pinned card_hash=<hash> role=<role>` | the contact is pinned |
 | `e2e round trip in <time>` | the reply to an own message |
@@ -897,8 +1000,8 @@ cannot be removed (`the leftover of a vault creation could not be removed`).
 
 Start order with -vault:
 
-1. The key memory policy, the dump prevention, RLIMIT_MEMLOCK of at least 96 KiB; the suite, the
-   flags, the anchor, as above.
+1. The key memory policy, the dump prevention, RLIMIT_MEMLOCK of at least 104 KiB; the suite, the KEM
+   of the link, the flags, the anchor, as above.
 2. vault.Clean removes a `<path>.tmp` that a creation killed before its link left behind, or a
    write that did not end after its link.
 3. The admin listener: `admin listening on <address>`, then `vault locked`. No card_hash line and
@@ -1069,7 +1172,7 @@ GET /status, JSON:
 |---|---|---|
 | state | string | `unpaired`, `handshaking`, `established`, `confirmed`, `stale`; `unpaired` before the pin |
 | container | string | `draft`, `written`, `unsettled` |
-| the counters of the minute line | integer | under its names: requests, puts, ..., unanswered |
+| the counters of the minute line | integer | under its names: requests, puts, ..., unanswered, drain_slots, asks, answers, asks_received |
 | round_trips | integer | the number of round trips |
 | last_round_trip_at | string | RFC 3339 UTC to the second; absent before the first round trip |
 | last_round_trip_ms | integer | the length of the last round trip, ms; absent before the first round trip |
@@ -1129,9 +1232,12 @@ under a real RLIMIT_MEMLOCK on both suites):
 | running, written | 19 | 20 |
 | running, draft, the first PUT /contact | 19 | 20 |
 | running, draft, a repeated write during the handshake | 23 | 24 |
+| the same, with the circuit being rebuilt | 26 | 24 |
 
-GOST is one page higher at each point of a handshake: its MixKey holds its input and its output at
-once. The 96 KiB bound (24 pages) stays, and the GOST peak meets it with no room to spare.
+GOST is one page higher at each point of a KK handshake: its MixKey holds its input and its output at
+once. The last row is a sum of peaks: the hybrid NK handshake of the entry link holds three pages more
+at the initiator than the classical one (the seed, K and its chaining), and GOST has no KEM. The bound
+of 104 KiB (26 pages) is one for both suites.
 
 ## Circuit setup
 
@@ -1995,7 +2101,7 @@ A valid certificate alone does not add a roster position: the operator chooses n
 | client | on the testbed the -peer clients: the lines of subsection "The -peer client", that is the round-trip time of every own message through the mailbox, every minute the state and the counters of the conversation, ends and rebuilds of the circuit by class only, the hashes of the own and of the pinned card, with no path, address, text or key; with -vault no card hash, role, counters line or round-trip line, which GET /status of the admin port gives instead (subsection "The -peer client with a container"). A client without -peer (cmd/client), per message: the size of the reply and the round-trip time, or a line when no reply comes within 5 s; at the end of the circuit the line `circuit closed`, or `circuit closed: client: reply refused: <check>` with the class of the reply or frame the client refused, naming neither a node nor a cell number, or `send: <class>` with the class of a failed send (with -fixed-chain the error itself, which can name the entry address and the local port); at start the name, fingerprint and certificate validity of every listed node whose bundle it verified, in the listed order (with -fixed-chain the descriptor validity as well), how many of the listed nodes were verified, and the number of hops; with a drawn chain never which nodes form it. In the lab harness, per run: the round-trip time of every message whose echo came back, matched by flow and sequence number, the number of messages a constant-rate schedule dropped, the number left unanswered, the number of clients that refused a reply or a link frame, and per flow whether and when its circuit closed; in the block 7 set also, for every data cell, whether it carries a message, from a wrapper of the client's provider (EXPERIMENT, block 7), a labelling the relays and the observer never see |
 | relay | aggregated counters on stdout once a minute and on loopback on request: accepted, forwarded, delivered, dropped, padding, delayed by the delay stage and of those held by the cell ahead (delayed, delay_held), closed circuits, refusals by limit, setups refused for an address outside the roster (refused_extend), setups whose next node did not finish the link handshake (failed_extend), expired deadlines, expired circuits, accept retries, state of the installed certificate (cert: none, valid, expired), roster size and peers with a valid cached descriptor (roster, peers), requests answered on the info port for the node's descriptor and for the mirror (descriptor_requests, mirror_requests), mirror requests answered to peers and peers refused by a proof of inconsistency (peer_mirror_requests, peers_refused), the epoch of the onion key and the failed attempts to rotate it (onion_epoch, onion_rotate_failed). With -exit mailbox also the mailbox counters (section "End-to-end layer and mailbox"), on loopback on request only, not on stdout. No flow identifiers or addresses. The counters are not published on the network: polled often, they would show which ticks carried a real cell. At start the fingerprint and the full hash of the signing key (identity=, identity_hash=), on certificate installation a line with the serial number and not_after, on roster installation a line with the number of nodes and ca_id, on every rotation of the onion key a line with the new epoch and no key material, on a failed rotation one line per kind of cause (pages not mapped, pages not locked, key not locked, key refused by the ring, other), a fixed class with no size and no text of the underlying error, with no new line while consecutive failures share the class and a line again for the first failure after a success, and one line per kind of cause, naming the peer by its roster address and carrying nothing the peer sent, when a peer's descriptor cannot be fetched or verified, the classes `descriptor shorter than the least lifetime` and `not a proof of inconsistency` among them; with -consistency also one line `peer <addr>: refused: <rule>` with one of the seven rule texts when a peer is refused by a proof of inconsistency, one line per kind of cause `peer <addr>: mirror: <class>` when a peer's mirror cannot be fetched or parsed, its proof does not verify or a bundle in it does not pass (the classes of one pass one line each, a class that stays is not logged again), one line `a peer serves a proof against this node: <rule>` per process when a peer's mirror carries a proof against the node itself, and at start with -auth=false one line `WARNING: -consistency needs -auth, the check is off` |
 | network | in the lab harness only, inside its process and without a packet capture, in both directions. In the echo topology: the moment every frame crosses the client-entry link and the last link between nodes, the one into the exit. In the conversation topology: the frame moments on the entry links of all 2K clients, over all their circuits; links between nodes are not observed there (EXPERIMENT, block 1). Under a network profile (EXPERIMENT, "Network profiles") also a round-trip probe of the profile's address before and after every run, and the OutSegs and RetransSegs counters of /proc/net/snmp in the netns of the lab process and the MTU of lo from /sys/class/net/lo/mtu, without a packet capture or netlink either |
-| memory | `lab -set keymem`: cooperative exact-byte matching of three client circuit cell keys only in Object payloads of a voluntary Go 1.27.5 export ([#24](https://github.com/jimichi-org/jimichi/issues/24), EXPERIMENT, block 4); only aggregate reports are retained; the registered Go 1.27.3 series is complete ([README](../../README.md#cooperative-key-memory-results)). External relay-memory acquisition remains unmeasured and deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
+| memory | `lab -set keymem`: cooperative exact-byte matching of three client circuit cell keys only in Object payloads of a voluntary Go 1.27.5 export ([#24](https://github.com/jimichi-org/jimichi/issues/24), EXPERIMENT, block 4); only aggregate reports are retained; the registered Go 1.27.3 series is complete ([README](../../README.md#cooperative-key-memory-results)). The target `-target stretch` searches for the exact bytes of the container password, the H0 block, the HMAC states and the output W in the resident private pages of its own process as well, the series is recorded at cae1ad0 ([#158](https://github.com/jimichi-org/jimichi/issues/158)). External relay-memory acquisition remains unmeasured and deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
 | processor | `lab -set perf` (EXPERIMENT, block 6): processor time of the testbed process and of the child node by getrusage, the /proc/stat columns of the run's CPUs (user, nice, system, idle, iowait, irq, softirq, steal), task time per CPU from /proc/schedstat, the time of the ksoftirqd threads when they are visible, the kernel's time accounting from /proc/config.gz or /boot, /proc/cmdline, /proc/timer_list and clocksource, the thread masks of the child node, whether a hypervisor is present; the aggregated counters of the child node over its stdin and stdout, with no flow identifiers. The child node is hardened as a relay on both memory levels (no dumps and no core dump, dumpable in the row), starts with an environment of PATH and GOTRACEBACK=none and writes nothing to disk, and its stderr stays in the parent's memory and goes out only on a failure: to the console and into failure.error of the summary, up to 64 KiB and up to its first stack (on a fatal error the Go runtime prints stacks with their arguments whatever GOTRACEBACK says, and they are cut). A heartbeat process of the same binary on the reserved CPU, outside the load's CPUs unless no CPU is left outside it (then stall_shared = true), and unpinned off linux, measures only the lateness of its own timer: no keys, nothing written to disk, and its stderr likewise goes out only on a failure, to the console and into failure.error, up to its first stack |
 | benchmarks | the go test -bench text of the relay and wire packages, one file per call; `lab -set bench` only reads it |
 | host load | `scripts/hostload.ps1` on a Windows host (EXPERIMENT, "Host load"): every 2 s the cumulative processor time of the host (GetSystemTimes), of the VM processes and of itself (NtQuerySystemInformation) and the monotonic clock; the record holds only counters and the names and pids of the VM processes, no other process name, no command lines and no process contents. The sets with the load mark read the record after their last run and measure the guest from /proc/stat in quiet windows around each run |
@@ -2061,13 +2167,13 @@ statistical conditions and model-release limits.
 | crypto/secmem | key memory | x/sys/unix |
 | crypto/providertest | contract conformance tests | crypto |
 | wire | cell format, layers, counter order | crypto, crypto/secmem |
-| link | link encryption between neighbours, frames of one size | crypto, crypto/secmem, noise, pki, wire |
+| link | link encryption between neighbours, the choice of the link KEM, frames of one size | crypto, crypto/secmem, noise, pki, wire |
 | pki | certificate, descriptor and request of a node, roster and mirror formats, issuing and checking, descriptor consistency rules and the proof of inconsistency | crypto, crypto/secmem, wire |
 | internal/fetch | reading bundles and the mirror from an info port | pki |
 | internal/verify | node bundle checks over pki: the client reads every bundle of its entry's mirror on its own (one that fails counts as not served), applies the mirror rule and draws the other hops among those that pass; a node takes a peer's link key and identity only from a verified bundle; the record of a node's statements, mirrors carrying proofs, refused nodes counted apart from -missing. One implementation for cmd/client and cmd/relay, against which a lab test checks the chain sampler | client, crypto, pki, relay |
 | relay | relay node, sending on its own clock | crypto, crypto/secmem, link, pki, wire |
 | client | choice of the chain, send, receive, cover traffic; the mirror rule with refused nodes (JudgeMirrorAmong) | crypto, crypto/secmem, link, wire |
-| noise | shared NN/NK/KK tokens and transactions over CryptoProvider, a Noise profile for links, a legacy profile for end-to-end KK, shared CipherState | crypto, crypto/secmem |
+| noise | shared tokens and transactions of NN/NK/KK and their hfs variants over CryptoProvider, a Noise profile for links, a legacy profile for end-to-end KK, shared CipherState | crypto, crypto/secmem |
 | e2e | the end-to-end layer: contact card, identity, KK session, hash ratchet, session recovery | crypto, crypto/secmem, noise, wire, pki |
 | mailbox | queue store at the exit, request and reply format | crypto |
 | conversation | a client's conversation with its contact: a request per tick, the window of puts, the sticky record, matching replies, epochs, rebuilding the circuit | crypto, crypto/secmem, e2e, mailbox |
@@ -2326,7 +2432,8 @@ is indistinguishable from it.
   enrollment and helpers; a missing ConfigMap prevents pods from silently starting with a
   default. Relay suite selection is checked before enrollment. Deployment evidence ties the
   ConfigMap value, arguments and environment of all seven current pods, relay suite startup
-  lines, fresh anchor and verified descriptors to a successful three-hop conversation.
+  lines with the link KEM of the suite (link_kem=mlkem1024 on c25519, none on GOST; the manifests do
+  not set the flag), fresh anchor and verified descriptors to a successful three-hop conversation.
 - Network profiles (EXPERIMENT, "Network profiles") in kind: `NET_PROFILE=wan30 make netem` or
   `NET_PROFILE=wan100 bash scripts/e2e.sh`. scripts/netem.sh kind finds the host side veth of every
   running relay and client pod (the route to the pod's address in the node's netns, the address

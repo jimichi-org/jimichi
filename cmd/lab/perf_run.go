@@ -30,6 +30,7 @@ type perfRow struct {
 	BaseSeed      int64    `json:"base_seed"`
 	Seed          int64    `json:"seed"`
 	Suite         string   `json:"suite"`
+	LinkKEM       string   `json:"link_kem"`
 	KeyMemLevel   string   `json:"keymem_level"`
 	KeyMemPolicy  string   `json:"keymem_policy"`
 	LocalRelays   int      `json:"local_relays"`
@@ -139,6 +140,7 @@ type perfNode struct {
 	NodeWindowS    *float64 `json:"node_window_s"`
 	SnapSkewUs     *float64 `json:"snap_skew_us"`
 	NodeDelivered  uint64   `json:"node_delivered"`
+	NodeForwarded  *uint64  `json:"node_forwarded,omitempty"`
 	NodeRate       *float64 `json:"node_cells_per_s"`
 	NodeCPUS       *float64 `json:"node_cpu_s"`
 	NodeUtil       *float64 `json:"node_utilisation"`
@@ -525,7 +527,7 @@ func seconds(d time.Duration) *float64 { return opt(d.Seconds()) }
 
 func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat) (perfRow, error) {
 	seed := lab.Derive(p.seed, uint64(r))
-	row := perfRow{Part: c.part, Repeat: r, BaseSeed: p.seed, Seed: seed, Suite: c.suite.String(), KeyMemLevel: c.keymem,
+	row := perfRow{Part: c.part, Repeat: r, BaseSeed: p.seed, Seed: seed, Suite: c.suite.String(), LinkKEM: lab.LinkKEM.String(), KeyMemLevel: c.keymem,
 		Rev: p.rev, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(), NumCPU: runtime.NumCPU(),
 		GOMAXPROCS: runtime.GOMAXPROCS(0), CPUModel: env.CPUModel, Kernel: env.Kernel, Governors: env.Governors,
 		Virtualized: env.Virtualized, NoiseScope: env.NoiseScope, MemlockBudget: env.MemlockBudget, SeriesEligible: env.SeriesEligible}
@@ -549,7 +551,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	ksoftirqd := env.ksoftirqdAll
 	// the load stays off the heartbeat's core, so a late beat is a stop of the
 	// host and not the run's own contention
-	if c.part != "node" && len(p.spare) > 0 {
+	if !nodeLike(c.part) && len(p.spare) > 0 {
 		scope, ksoftirqd = p.spare, env.ksoftirqdSpare
 		restore, err := pinParent(p.spare)
 		if err != nil {
@@ -564,7 +566,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		warmup = 0
 	case "chain":
 		cfg.Flows, cfg.Window, cfg.FullPayload, cfg.KeyMem = c.flows, p.inflight, true, keymem
-	case "node":
+	case "node", "middle":
 		nodeCPUs = p.topo.Node[:c.cores]
 		scope, ksoftirqd = slices.Concat(p.topo.Node, p.topo.Siblings, p.topo.Load), env.ksoftirqdNode
 		restore, err := pinParent(p.topo.Load)
@@ -579,11 +581,17 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		}
 		child = ch
 		defer child.Kill()
-		exit := child.Node()
-		// the generator never locks, so the levels of the node meet the same
-		// load and the load does not depend on RLIMIT_MEMLOCK
+		node := child.Node()
+		if c.part == "middle" {
+			cfg.Middle = &node
+		} else {
+			cfg.Exit = &node
+		}
+		// the generator never locks, nor do the entry and exit it runs around a
+		// middle, so the levels of the node meet the same load and the load
+		// does not depend on RLIMIT_MEMLOCK
 		nolock, _ := perf.KeyMemPolicy("nolock")
-		cfg.Flows, cfg.Window, cfg.FullPayload, cfg.Exit, cfg.KeyMem = c.circuits*c.cores, p.inflight, true, &exit, &nolock
+		cfg.Flows, cfg.Window, cfg.FullPayload, cfg.KeyMem = c.circuits*c.cores, p.inflight, true, &nolock
 	}
 	sets := snapSets{node: nodeCPUs, scope: scope, ksoftirqd: ksoftirqd}
 	pre0, pre1, err := quiet(child, hb, sets, p.quiet)
@@ -636,7 +644,9 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		row.FlowClosed[i] = cl.Closed
 	}
 	row.LocalRelays, row.PayloadBytes = run.LocalRelays, run.Payload
-	if run.LocalRelays > 0 {
+	// the entry and exit around a middle run under nolock, and their false
+	// would read as a failed mlock of the middle, whose own is node_locked
+	if run.LocalRelays > 0 && !nodeLike(c.part) {
 		// a copy: a pointer into run would keep its samples and traces alive in every row
 		locked := run.KeysLocked
 		row.KeysLocked = &locked
@@ -652,7 +662,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	if hb != nil {
 		rule.heartbeat = slices.Contains(scope, hb.Ready().CPU)
 	}
-	row.StallShared = rule.heartbeat || c.part != "node" && len(p.spare) > 0 && !parentPinned(p.spare)
+	row.StallShared = rule.heartbeat || !nodeLike(c.part) && len(p.spare) > 0 && !parentPinned(p.spare)
 	rule.apply(&row, [2]windowSnap{pre0, pre1}, [2]windowSnap{post0, post1}, [2]windowSnap{first, last}, p.foreign, env.IdleExact)
 	if first.hostOK && last.hostOK {
 		d := last.scope.Sub(first.scope)
@@ -697,12 +707,20 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		row.perfChain = ch
 		mean, low := metrics.Goodput(counts, run.Payload, window)
 		row.perfGoodput = &perfGoodput{Mean: opt(mean), Min: opt(low)}
-	case "node":
+	case "node", "middle":
 		row.Inflight = intp(p.inflight)
 		k := final.Counters
 		row.RelayDroppedCells, row.RelayBrokenCircuits = k.Dropped, k.Broken
 		row.RelayTimedOut, row.RelayExpired = k.TimedOut, k.Expired
 		row.RelayRefused = k.RefusedLinks + k.RefusedBusy + k.RefusedSource + k.RefusedRate + k.RefusedSetups
+		if c.part == "middle" {
+			// the entry and exit of the generator lose circuits of the run too
+			row.RelayDroppedCells += run.RelayDropped
+			row.RelayBrokenCircuits += run.RelayBroken
+			row.RelayTimedOut += run.RelayTimedOut
+			row.RelayExpired += run.RelayExpired
+			row.RelayRefused += run.RelayRefused
+		}
 		t := time.Duration(last.child.MonoNs - first.child.MonoNs)
 		childCPU := time.Duration(last.child.CPUNs - first.child.CPUNs)
 		cells := last.child.Counters.Delivered - first.child.Counters.Delivered
@@ -715,6 +733,12 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		// the load CPUs to the end of the window
 		n.AffinityOK = child.Ready().AffinityOK && first.child.AffinityOK && last.child.AffinityOK && final.AffinityOK && parentPinned(p.topo.Load)
 		n.NodeRate = opt(metrics.CounterRate(first.child.Counters.Delivered, last.child.Counters.Delivered, t))
+		if c.part == "middle" {
+			fwd := last.child.Counters.Forwarded - first.child.Counters.Forwarded
+			n.NodeForwarded = &fwd
+			cells = middleCells(first.child.Counters.Forwarded, last.child.Counters.Forwarded)
+			n.NodeRate = opt(metrics.CounterRate(0, cells, t))
+		}
 		n.NodeCPUS = seconds(childCPU)
 		n.NodeUtil = opt(metrics.Utilisation(childCPU, t, c.cores))
 		// the CPUs of the node are given to the child alone, so all that is not
@@ -817,3 +841,13 @@ func pinParent(load []int) (func([]int), error) {
 }
 
 func parentPinned(load []int) bool { return perf.MasksOK(load) }
+
+// a middle passes each cell of a round trip twice, forward and back, and
+// counts both, so a cell of the node's capacity is half its forwarded count;
+// the two directions in the window part by at most the cells in flight
+func middleCells(before, after uint64) uint64 {
+	if after < before {
+		return 0
+	}
+	return (after - before) / 2
+}

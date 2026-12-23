@@ -113,19 +113,23 @@ func increasing(v []int, low, high int) bool {
 }
 
 // the m of 1 - 0.05/m: one mlock claim per part and per core count of the
-// node part, on each suite
+// node and middle parts, on each suite
 func perfClaims(parts []string, cores []int) int {
 	m := 0
 	for _, p := range parts {
 		switch p {
 		case "latency", "chain":
 			m++
-		case "node":
+		case "node", "middle":
 			m += len(cores)
 		}
 	}
 	return 2 * m
 }
+
+// the parts that run a relay in a child on pinned CPUs: the node as the exit
+// of one hop, the middle inside a chain of three
+func nodeLike(part string) bool { return part == "node" || part == "middle" }
 
 var revision = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
@@ -159,11 +163,11 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 	}
 	for _, part := range strings.Split(parts, ",") {
 		part = strings.TrimSpace(part)
-		if !slices.Contains([]string{"latency", "chain", "node"}, part) || slices.Contains(p.parts, part) {
-			return fail("-perf-parts %q: latency, chain and node, each at most once", parts)
+		if !slices.Contains([]string{"latency", "chain", "node", "middle"}, part) || slices.Contains(p.parts, part) {
+			return fail("-perf-parts %q: latency, chain, node and middle, each at most once", parts)
 		}
-		if part == "node" && !linux {
-			return fail("node part needs linux (core affinity)")
+		if nodeLike(part) && !linux {
+			return fail("node and middle parts need linux (core affinity)")
 		}
 		p.parts = append(p.parts, part)
 	}
@@ -248,7 +252,7 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 			return perfPlan{}, code
 		}
 	}
-	if slices.Contains(p.parts, "node") {
+	if slices.ContainsFunc(p.parts, nodeLike) {
 		topo, err := perf.Topology(p.cores[len(p.cores)-1])
 		if errors.Is(err, perf.ErrCoresUnavailable) {
 			return fail("cores_unavailable: %d node CPUs, one per core of one L3 group, and as many for the load", p.cores[len(p.cores)-1])
@@ -318,10 +322,14 @@ func (p perfPlan) cells() []perfCell {
 					for i, f := range p.ladder {
 						out = append(out, perfCell{part: part, suite: s, keymem: level, hops: 3, flows: f, step: i})
 					}
-				case "node":
+				case "node", "middle":
+					hops := 1
+					if part == "middle" {
+						hops = 3
+					}
 					for _, n := range p.cores {
 						for i, k := range p.circuits {
-							out = append(out, perfCell{part: part, suite: s, keymem: level, hops: 1, cores: n, circuits: k, step: i})
+							out = append(out, perfCell{part: part, suite: s, keymem: level, hops: hops, cores: n, circuits: k, step: i})
 						}
 					}
 				}
@@ -473,7 +481,7 @@ func runPerf(plan perfPlan, env perfEnv, hb *perf.Heartbeat, stdout, stderr io.W
 func abortRun(stderr io.Writer, c perfCell, r, index int, warmup bool, started time.Time, err error, lost *float64) *perfFailure {
 	var se stageError
 	errors.As(err, &se)
-	f := &perfFailure{Stage: se.Stage, Repeat: r, OrderIndex: index, Warmup: warmup, Part: c.part, Suite: c.suite.String(), KeyMem: c.keymem,
+	f := &perfFailure{Stage: se.Stage, Repeat: r, OrderIndex: index, Warmup: warmup, Part: c.part, Suite: c.suite.String(), LinkKEM: lab.LinkKEM.String(), KeyMem: c.keymem,
 		Step: c.stepLabel(), StartedAt: stamp(started), FailedAt: stamp(time.Now()), StallLostMs: lost, Error: se.Err.Error()}
 	order := strconv.Itoa(index)
 	if warmup {

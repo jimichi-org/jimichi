@@ -23,7 +23,7 @@ const (
 	loadLateMax  = 2.0
 )
 
-var loadSets = []string{"main", "rates", "paced", "cover", conversationTopology}
+var loadSets = []string{"main", "rates", "paced", "cover", conversationTopology, "silent"}
 
 // stand-ins for tests
 var (
@@ -43,7 +43,7 @@ type loadFlags struct {
 func (f loadFlags) check(set string, explicit map[string]bool) (lo, hi float64, clock bool, err error) {
 	for name := range explicit {
 		if (name == "host-load" || name == "host-clock" || strings.HasPrefix(name, "load-")) && !slices.Contains(loadSets, set) {
-			return 0, 0, false, errors.New("-host-load and -load-* require -set main, rates, paced, cover or conversation")
+			return 0, 0, false, errors.New("-host-load and -load-* require -set main, rates, paced, cover, conversation or silent")
 		}
 	}
 	if f.clock != "" {
@@ -484,11 +484,11 @@ func printLoadHeader(w io.Writer, s *loadSetup) {
 	}
 }
 
-var loadMetricNames = map[string]string{"auc": "auc", "latency_p50": "p50", "lda_auc": "auc"}
+var loadMetricNames = map[string]string{"auc": "auc", "latency_p50": "p50", "lda_auc": "auc", "ks_distance": "ks"}
 
-func printLoadFooter(w io.Writer, s *loadSetup) {
+func printLoadFooter(w io.Writer, s *loadSetup, unflagged string) {
 	fmt.Fprintln(w, "flg: clean runs with foreign work over a limit, guest in the quiet windows or host over any interval, or a host record gap")
-	fmt.Fprintln(w, "unc: clean runs without a checked guest or host measure; auc unflagged leaves the flagged runs out, the other columns keep them")
+	fmt.Fprintf(w, "unc: clean runs without a checked guest or host measure; %s leaves the flagged runs out, the other columns keep them\n", unflagged)
 	if s == nil {
 		return
 	}

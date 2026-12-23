@@ -1,10 +1,12 @@
-// Package noise shares transactional NN, NK and KK token processing between link and E2E profiles.
+// Package noise shares transactional NN, NK and KK token processing between link and E2E profiles;
+// the link has hybrid variants of the three.
 package noise
 
 import (
 	"bytes"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
@@ -20,6 +22,9 @@ const (
 	TokenES
 	TokenSE
 	TokenSS
+	// the numbers above enter the contexts of the end-to-end layer
+	TokenE1
+	TokenEKEM1
 )
 
 type Pattern struct {
@@ -42,9 +47,30 @@ var canonicalKK = Pattern{
 	Messages:     [][]Token{{TokenE, TokenES, TokenSS}, {TokenE, TokenEE, TokenSE}},
 }
 
+// Noise HFS revision 1: e1 follows the first token that gives a key, as the
+// text of section 5 says; its table row for KKhfs would send the KEM key in the
+// clear
+var canonicalNNhfs = Pattern{
+	Messages: [][]Token{{TokenE, TokenE1}, {TokenE, TokenEE, TokenEKEM1}},
+}
+
+var canonicalNKhfs = Pattern{
+	PreResponder: []Token{TokenS},
+	Messages:     [][]Token{{TokenE, TokenES, TokenE1}, {TokenE, TokenEE, TokenEKEM1}},
+}
+
+var canonicalKKhfs = Pattern{
+	PreInitiator: []Token{TokenS},
+	PreResponder: []Token{TokenS},
+	Messages:     [][]Token{{TokenE, TokenES, TokenE1, TokenSS}, {TokenE, TokenEE, TokenEKEM1, TokenSE}},
+}
+
 var NN = clonePattern(canonicalNN)
 var NK = clonePattern(canonicalNK)
 var KK = clonePattern(canonicalKK)
+var NNhfs = clonePattern(canonicalNNhfs)
+var NKhfs = clonePattern(canonicalNKhfs)
+var KKhfs = clonePattern(canonicalKKhfs)
 
 func clonePattern(p Pattern) Pattern {
 	out := Pattern{PreInitiator: append([]Token(nil), p.PreInitiator...), PreResponder: append([]Token(nil), p.PreResponder...)}
@@ -70,13 +96,16 @@ func canonicalPattern(p Pattern) (Pattern, string, error) {
 	for _, c := range []struct {
 		p    Pattern
 		name string
-	}{{canonicalNN, "NN"}, {canonicalNK, "NK"}, {canonicalKK, "KK"}} {
+	}{{canonicalNN, "NN"}, {canonicalNK, "NK"}, {canonicalKK, "KK"},
+		{canonicalNNhfs, "NN" + hybridSuffix}, {canonicalNKhfs, "NK" + hybridSuffix}, {canonicalKKhfs, "KK" + hybridSuffix}} {
 		if samePattern(p, c.p) {
 			return clonePattern(c.p), c.name, nil
 		}
 	}
 	return Pattern{}, "", ErrPattern
 }
+
+const hybridSuffix = "hfs"
 
 const (
 	exchangeHash  = "noise/hash"
@@ -207,6 +236,15 @@ func newNoise(cfg NoiseConfig, allocate func(int) (*secmem.Buffer, error)) (*Han
 	if err != nil {
 		return nil, err
 	}
+	base, hybrid := strings.CutSuffix(name, hybridSuffix)
+	var kem jcrypto.KEMInfo
+	dhName := info.DHName
+	if hybrid {
+		if kem = cfg.Provider.KEMInfo(); !kem.Valid() {
+			return nil, jcrypto.ErrNoKEM
+		}
+		dhName += "+" + kem.Name
+	}
 	if len(cfg.RemoteStatic) != 0 && len(cfg.RemoteStatic) != info.PublicKeySize {
 		return nil, ErrConfig
 	}
@@ -218,13 +256,13 @@ func newNoise(cfg NoiseConfig, allocate func(int) (*secmem.Buffer, error)) (*Han
 		}
 		local = staticSnapshot{raw: cfg.Local, pub: bytes.Clone(pub)}
 	}
-	if name == "KK" && (local == nil || len(cfg.RemoteStatic) == 0) || name == "NK" && (cfg.Initiator && len(cfg.RemoteStatic) == 0 || !cfg.Initiator && local == nil) {
+	if base == "KK" && (local == nil || len(cfg.RemoteStatic) == 0) || base == "NK" && (cfg.Initiator && len(cfg.RemoteStatic) == 0 || !cfg.Initiator && local == nil) {
 		return nil, ErrConfig
 	}
 	return newHandshake(Config{Provider: cfg.Provider, Pattern: pattern,
-		Name:      "Noise_" + name + "_" + info.DHName + "_" + info.CipherName + "_" + info.HashName,
+		Name:      "Noise_" + name + "_" + dhName + "_" + info.CipherName + "_" + info.HashName,
 		Initiator: cfg.Initiator, Prologue: [][]byte{bytes.Clone(cfg.Prologue)}, Local: local,
-		RemoteStatic: bytes.Clone(cfg.RemoteStatic), AcceptPayload: cfg.AcceptPayload}, noiseBackend{allocate: allocate, info: info}, info.PublicKeySize)
+		RemoteStatic: bytes.Clone(cfg.RemoteStatic), AcceptPayload: cfg.AcceptPayload}, noiseBackend{allocate: allocate, info: info, kem: kem}, info.PublicKeySize)
 }
 
 type HandshakeState struct {
@@ -240,9 +278,13 @@ type HandshakeState struct {
 	backend    symmetricBackend
 	production bool
 	info       jcrypto.HandshakeInfo
+	kem        jcrypto.KEMInfo
 	e          *secmem.Buffer
 	re         []byte
-	msg        int
+	// the KEM pair of the initiator: its seed at home, its public key at the peer
+	e1  *secmem.Buffer
+	re1 []byte
+	msg int
 
 	split  bool
 	closed bool
@@ -257,9 +299,13 @@ func newHandshake(cfg Config, backend symmetricBackend, size int) (*HandshakeSta
 	if p == nil {
 		return nil, ErrConfig
 	}
-	pattern, _, err := canonicalPattern(cfg.Pattern)
+	pattern, name, err := canonicalPattern(cfg.Pattern)
 	if err != nil {
 		return nil, err
+	}
+	noiseLink, production := backend.(noiseBackend)
+	if strings.HasSuffix(name, hybridSuffix) && !production {
+		return nil, ErrPattern
 	}
 	cfg.Pattern = pattern
 	if cfg.Local != nil {
@@ -270,10 +316,7 @@ func newHandshake(cfg Config, backend symmetricBackend, size int) (*HandshakeSta
 		p: p, backend: backend, pattern: cfg.Pattern,
 		initiator: cfg.Initiator, accept: cfg.AcceptPayload,
 		local: cfg.Local, rs: bytes.Clone(cfg.RemoteStatic),
-	}
-	if b, ok := backend.(noiseBackend); ok {
-		hs.production = true
-		hs.info = b.info
+		production: production, info: noiseLink.info, kem: noiseLink.kem,
 	}
 	switch {
 	case cfg.Local != nil:
@@ -335,9 +378,7 @@ func newHandshake(cfg Config, backend symmetricBackend, size int) (*HandshakeSta
 }
 
 func isNN(pt Pattern) bool {
-	return len(pt.PreInitiator) == 0 && len(pt.PreResponder) == 0 &&
-		len(pt.Messages) == 2 && len(pt.Messages[0]) == 1 && pt.Messages[0][0] == TokenE &&
-		len(pt.Messages[1]) == 2 && pt.Messages[1][0] == TokenE && pt.Messages[1][1] == TokenEE
+	return samePattern(pt, canonicalNN) || samePattern(pt, canonicalNNhfs)
 }
 
 func (hs *HandshakeState) MixHash(d []byte) error {
@@ -372,9 +413,14 @@ func (hs *HandshakeState) writeMessage(prefix, payload []byte, bound bool) ([]by
 		overhead := 0
 		keyed := hs.key != nil
 		for _, t := range hs.pattern.Messages[hs.msg] {
-			if t == TokenE {
+			switch t {
+			case TokenE:
 				overhead += hs.pubSize
-			} else {
+			case TokenE1:
+				overhead += hs.sealedSize(hs.kem.PublicKeySize, keyed)
+			case TokenEKEM1:
+				overhead += hs.sealedSize(hs.kem.CiphertextSize, keyed)
+			default:
 				keyed = true
 			}
 		}
@@ -403,9 +449,28 @@ func (hs *HandshakeState) writeMessage(prefix, payload []byte, bound bool) ([]by
 	return out, nil
 }
 
+func (hs *HandshakeState) sealedSize(n int, keyed bool) int {
+	if keyed {
+		return n + hs.info.TagSize
+	}
+	return n
+}
+
 func (hs *HandshakeState) write(st *step, payload []byte) ([]byte, error) {
 	var out []byte
 	for _, t := range hs.pattern.Messages[hs.msg] {
+		if t == TokenE1 || t == TokenEKEM1 {
+			send := st.sendKEMKey
+			if t == TokenEKEM1 {
+				send = st.sendKEMSecret
+			}
+			c, err := send()
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, c...)
+			continue
+		}
 		if t == TokenE {
 			if hs.e != nil || st.e != nil {
 				return nil, ErrPattern
@@ -439,7 +504,10 @@ func (hs *HandshakeState) write(st *step, payload []byte) ([]byte, error) {
 }
 
 // nothing changes until the message opened and its payload was accepted, so
-// a forged message cannot break a handshake that waits for the real one
+// a forged message cannot break a handshake that waits for the real one. The
+// initiator of a hybrid handshake is the exception: its KEM key serves one
+// attempt (SP 800-227, 4.2), so a second message it refuses for any reason
+// closes the state
 func (hs *HandshakeState) ReadMessage(msg []byte) ([]byte, error) {
 	return hs.readMessage(nil, msg, false)
 }
@@ -450,6 +518,14 @@ func (hs *HandshakeState) readMessage(prefix, msg []byte, bound bool) ([]byte, e
 	if hs.closed || hs.split || hs.Done() || (hs.msg%2 == 0) == hs.initiator || bound && hs.production {
 		return nil, ErrState
 	}
+	pt, err := hs.readOnce(prefix, msg, bound)
+	if err != nil && hs.e1 != nil {
+		hs.Close()
+	}
+	return pt, err
+}
+
+func (hs *HandshakeState) readOnce(prefix, msg []byte, bound bool) ([]byte, error) {
 	if hs.production && len(msg) > 65535 {
 		return nil, ErrMessageTooLarge
 	}
@@ -484,6 +560,21 @@ func (hs *HandshakeState) read(st *step, msg []byte) ([]byte, error) {
 			if st.h, err = hs.backend.mixHash(hs.p, st.h, st.re); err != nil {
 				return nil, err
 			}
+			continue
+		}
+		if t == TokenE1 || t == TokenEKEM1 {
+			size, receive := hs.kem.PublicKeySize, st.receiveKEMKey
+			if t == TokenEKEM1 {
+				size, receive = hs.kem.CiphertextSize, st.receiveKEMSecret
+			}
+			size = hs.sealedSize(size, hs.backend.keyed(st.symmetricState))
+			if len(rest) < size {
+				return nil, ErrMessage
+			}
+			if err := receive(rest[:size]); err != nil {
+				return nil, err
+			}
+			rest = rest[size:]
 			continue
 		}
 		if err := st.dh(t); err != nil {
@@ -561,9 +652,17 @@ func (hs *HandshakeState) release() {
 		hs.ck.Release()
 		hs.ck = nil
 	}
+	hs.releaseEphemerals()
+}
+
+func (hs *HandshakeState) releaseEphemerals() {
 	if hs.e != nil {
 		hs.e.Release()
 		hs.e = nil
+	}
+	if hs.e1 != nil {
+		hs.e1.Release()
+		hs.e1 = nil
 	}
 }
 
@@ -576,6 +675,8 @@ type step struct {
 	keyChanged bool
 	e          *secmem.Buffer
 	re         []byte
+	e1         *secmem.Buffer
+	re1        []byte
 }
 
 func (hs *HandshakeState) begin() *step {
@@ -591,6 +692,9 @@ func (hs *HandshakeState) abort(st *step) {
 	}
 	if st.e != nil {
 		st.e.Release()
+	}
+	if st.e1 != nil {
+		st.e1.Release()
 	}
 }
 
@@ -614,11 +718,16 @@ func (hs *HandshakeState) commit(st *step) {
 	if st.re != nil {
 		hs.re = st.re
 	}
+	if st.e1 != nil {
+		hs.e1 = st.e1
+	}
+	if st.re1 != nil {
+		hs.re1 = st.re1
+	}
 	hs.h = st.h
 	hs.msg++
-	if hs.Done() && hs.e != nil {
-		hs.e.Release()
-		hs.e = nil
+	if hs.Done() {
+		hs.releaseEphemerals()
 	}
 }
 
@@ -637,7 +746,12 @@ func (st *step) dh(t Token) error {
 	if err != nil {
 		return err
 	}
-	next, key, err := st.hs.backend.mixKey(p, st.ck, sec, ctx)
+	return st.mix(sec, ctx)
+}
+
+// takes over sec, a DH or a KEM secret
+func (st *step) mix(sec *secmem.Buffer, ctx jcrypto.Context) error {
+	next, key, err := st.hs.backend.mixKey(st.hs.p, st.ck, sec, ctx)
 	if next != sec {
 		sec.Release()
 	}
@@ -654,6 +768,82 @@ func (st *step) dh(t Token) error {
 	st.key, st.ownKey, st.keyChanged = key, key != nil, true
 	st.nonce = 0
 	return nil
+}
+
+func holds(b *secmem.Buffer, size int) bool {
+	return b != nil && len(b.Bytes()) == size
+}
+
+func (st *step) sendKEMKey() ([]byte, error) {
+	if st.hs.e1 != nil || st.e1 != nil {
+		return nil, ErrPattern
+	}
+	seed, pub, err := st.hs.p.GenerateKEM()
+	if err != nil {
+		return nil, err
+	}
+	if !holds(seed, st.hs.kem.PrivateKeySize) || len(pub) != st.hs.kem.PublicKeySize {
+		if seed != nil {
+			seed.Release()
+		}
+		return nil, ErrConfig
+	}
+	st.e1 = seed
+	return st.encrypt(pub)
+}
+
+func (st *step) receiveKEMKey(c []byte) error {
+	if st.hs.re1 != nil || st.re1 != nil {
+		return ErrPattern
+	}
+	pub, err := st.decrypt(c)
+	st.re1 = pub
+	return err
+}
+
+// the receiver opens the ciphertext before it has the secret, so it is sealed
+// under the key from before the secret is mixed in
+func (st *step) sendKEMSecret() ([]byte, error) {
+	if st.hs.re1 == nil {
+		return nil, ErrPattern
+	}
+	sec, ct, err := st.hs.p.Encapsulate(st.hs.re1)
+	if err != nil {
+		return nil, err
+	}
+	if !holds(sec, st.hs.kem.SecretSize) || len(ct) != st.hs.kem.CiphertextSize {
+		if sec != nil {
+			sec.Release()
+		}
+		return nil, ErrConfig
+	}
+	c, err := st.encrypt(ct)
+	if err != nil {
+		sec.Release()
+		return nil, err
+	}
+	return c, st.mix(sec, jcrypto.Context{})
+}
+
+func (st *step) receiveKEMSecret(c []byte) error {
+	if st.hs.e1 == nil {
+		return ErrPattern
+	}
+	ct, err := st.decrypt(c)
+	if err != nil {
+		return err
+	}
+	sec, err := st.hs.p.Decapsulate(st.hs.e1, ct)
+	if err != nil {
+		return err
+	}
+	if !holds(sec, st.hs.kem.SecretSize) {
+		if sec != nil {
+			sec.Release()
+		}
+		return ErrConfig
+	}
+	return st.mix(sec, jcrypto.Context{})
 }
 
 // the first letter of a token names the initiator's key, the second the

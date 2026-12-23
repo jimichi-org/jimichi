@@ -50,6 +50,7 @@ func main() {
 	rate := flag.Duration("rate", 200*time.Millisecond, "cell period in fixed mode, the request period with -peer")
 	jitter := flag.Duration("jitter", 0, "random delay added before each cell")
 	suiteName := flag.String("suite", suite.Default.String(), "primitive suite: gost or c25519, must match the nodes")
+	linkKEM := flag.String("link-kem", link.KEMDefault.String(), "KEM of the link handshake: suite, mlkem1024 or none; suite is mlkem1024 on c25519 and none on gost, which has no KEM; it must be the same at every node and client, a side set otherwise is refused and nothing falls back; none leaves a recorded link of c25519 to X25519 alone")
 	harden := flag.Bool("harden", true, "disable core dumps and ptrace access for the process")
 	keymem := flag.String("keymem", "all", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero, secret")
 	auth := flag.Bool("auth", true, "verify the descriptor of every listed node against -ca before building the circuit; false takes the keys unverified")
@@ -61,6 +62,7 @@ func main() {
 	mailboxAddr := flag.String("mailbox", "", "with -peer: host:port of the node of -nodes that keeps the queues of the conversation and ends every chain")
 	admin := flag.String("admin", "127.0.0.1:9201", "with -peer: loopback IP literal and port of the admin listener")
 	coverPuts := flag.Bool("cover-puts", true, "with -peer: put a record into the contact's queue with every request, a dummy when no message waits, so the mailbox does not see when messages go")
+	drainEvery := flag.Int("drain-every", 0, "with -peer, only with -cover-puts: every N-th request of a circuit carries no put, so a backlog drains; 0 turns it off, else 4, 8 or 16")
 	respond := flag.Bool("respond", false, "with -peer: answer every message of the contact with its number and text")
 	handshakeTimeout := flag.Duration("handshake-timeout", 60*time.Second, "with -peer: how long the initiator waits for the answer to its handshake once the mailbox holds it, then starts over")
 	vaultPath := flag.String("vault", "", "with -peer: the container file whose volume gives the identity and holds the contact, opened by PUT /vault/init or /vault/unlock of -admin; empty keeps the identity in RAM for the process only")
@@ -77,8 +79,8 @@ func main() {
 		signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 		os.Exit(runPeer(peerFlags{
 			nodes: *nodes, mailbox: *mailboxAddr, admin: *admin, infoPort: *infoPort,
-			suite: *suiteName, keymem: *keymem, ca: *ca, mode: *mode, message: *message,
-			hops: *hops, count: *count, missing: *missing,
+			suite: *suiteName, linkKEM: *linkKEM, keymem: *keymem, ca: *ca, mode: *mode, message: *message,
+			hops: *hops, count: *count, missing: *missing, drainEvery: *drainEvery,
 			fixed: *fixed, auth: *auth, consistency: *consistency, harden: *harden, coverPuts: *coverPuts, respond: *respond,
 			rate: *rate, jitter: *jitter, cover: *cover, interval: *interval,
 			skew: *skew, handshakeTimeout: *handshakeTimeout, vault: *vaultPath,
@@ -122,6 +124,10 @@ func main() {
 	if err != nil {
 		logger.Fatal(err)
 	}
+	kem, code := chooseLinkKEM(provider, *linkKEM, logger)
+	if code != 0 {
+		os.Exit(1)
+	}
 	addrs := splitList(*nodes)
 	if err := checkNodes(provider, addrs, *hops, *infoPort); err != nil {
 		logger.Fatal(err)
@@ -156,6 +162,7 @@ func main() {
 		Chain:     chain,
 		CoverRate: *cover,
 		Jitter:    *jitter,
+		LinkKEM:   kem,
 	}
 	if *mode == "fixed" {
 		cfg.Mode = client.ConstantRate
@@ -174,11 +181,40 @@ func main() {
 	}
 	defer c.Close()
 
-	logger.Printf("circuit of %d hops among %d listed nodes, payload limit %d bytes, mode %s", len(chain), len(addrs), c.MaxPayload(), *mode)
+	logger.Printf("circuit of %d hops among %d listed nodes, payload limit %d bytes, mode %s, link_kem=%s", len(chain), len(addrs), c.MaxPayload(), *mode, kem)
 
 	if code, line := exchange(c, logger, []byte(*message), *count, *interval, sel.cause); code != 0 {
 		exit(code, line)
 	}
+}
+
+// the choice of -link-kem checked and working, or the exit code of a -peer
+// client with the reason logged
+func chooseLinkKEM(p jcrypto.CryptoProvider, name string, logger *log.Logger) (link.KEM, int) {
+	k, err := parseLinkKEM(p, name)
+	if err != nil {
+		logger.Print(err)
+		return 0, exitFlags
+	}
+	if err := link.CheckKEM(p, k); err != nil {
+		logger.Printf("link KEM: %v", err)
+		return 0, 1
+	}
+	if k == link.KEMNone && p.Suite() == jcrypto.SuiteC25519 {
+		logger.Print("WARNING: -link-kem none, a link recorded today opens once X25519 falls")
+	}
+	return k, 0
+}
+
+func parseLinkKEM(p jcrypto.CryptoProvider, name string) (link.KEM, error) {
+	k, err := link.ParseKEM(name)
+	if err != nil {
+		return 0, fmt.Errorf("-link-kem %w", err)
+	}
+	if k, err = k.Resolve(p); err != nil {
+		return 0, fmt.Errorf("-link-kem %s on suite %s: %w", name, p.Suite(), err)
+	}
+	return k, nil
 }
 
 type circuit interface {

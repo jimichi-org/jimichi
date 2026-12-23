@@ -58,10 +58,28 @@ type ConversationRun struct {
 	RebuiltAt                                                           [][]time.Duration
 	Rebuilds, Refusals, BadReplies, PutRefused, WindowFull              uint64
 	OutboxDropped, HeldDropped, InboxDropped, Stale, ConversationErrors uint64
-	Mailbox                                                             mailbox.Counters
+	// asks of unconfirmed responders the mailbox stored, the initiators'
+	// answers, and the asks that opened at the initiators
+	Asks, Answers, AsksReceived uint64
+	Mailbox                     mailbox.Counters
 	// store.Stats().Records after the conversations close, before store.Close
 	RecordsLeft int
 	FetchLocked bool
+}
+
+func (cr *ConversationRun) addClient(st conversation.Stats) {
+	cr.Rebuilds += st.Rebuilds
+	cr.Refusals += st.Refusals
+	cr.BadReplies += st.BadReplies
+	cr.PutRefused += st.PutRefused
+	cr.WindowFull += st.WindowFull
+	cr.OutboxDropped += st.OutboxDropped
+	cr.HeldDropped += st.HeldDropped
+	cr.InboxDropped += st.InboxDropped
+	cr.Stale += st.Session.Stale
+	cr.Asks += st.Asks
+	cr.Answers += st.Answers
+	cr.AsksReceived += st.Session.AsksReceived
 }
 
 const (
@@ -360,6 +378,7 @@ func executeConversation(cfg Config) (*Run, error) {
 				Provider: provider,
 				Chain:    chain,
 				Jitter:   cfg.Jitter,
+				LinkKEM:  LinkKEM,
 				Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 					var d net.Dialer
 					conn, err := d.DialContext(ctx, network, addr)
@@ -643,16 +662,7 @@ func executeConversation(cfg Config) (*Run, error) {
 	}
 
 	for i, s := range sides {
-		st := s.conv.Stats()
-		cr.Rebuilds += st.Rebuilds
-		cr.Refusals += st.Refusals
-		cr.BadReplies += st.BadReplies
-		cr.PutRefused += st.PutRefused
-		cr.WindowFull += st.WindowFull
-		cr.OutboxDropped += st.OutboxDropped
-		cr.HeldDropped += st.HeldDropped
-		cr.InboxDropped += st.InboxDropped
-		cr.Stale += st.Session.Stale
+		cr.addClient(s.conv.Stats())
 		if s.conv.Err() != nil {
 			cr.ConversationErrors++
 		}

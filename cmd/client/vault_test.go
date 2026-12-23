@@ -277,6 +277,10 @@ type statusFields struct {
 	HeldDropped        uint64  `json:"held_dropped"`
 	InboxDropped       uint64  `json:"inbox_dropped"`
 	Unanswered         uint64  `json:"unanswered"`
+	DrainSlots         uint64  `json:"drain_slots"`
+	Asks               uint64  `json:"asks"`
+	Answers            uint64  `json:"answers"`
+	AsksReceived       uint64  `json:"asks_received"`
 	RoundTrips         uint64  `json:"round_trips"`
 	LastRoundTripAt    *string `json:"last_round_trip_at"`
 	LastRoundTripMS    *int64  `json:"last_round_trip_ms"`
@@ -1295,6 +1299,7 @@ type tracking struct {
 	mu      sync.Mutex
 	secrets [][]byte
 	noise   int
+	kems    int
 }
 
 func (tr *tracking) keep(bufs ...*secmem.Buffer) {
@@ -1334,6 +1339,27 @@ func (tr *tracking) NoiseDH(priv *secmem.Buffer, pub []byte) (*secmem.Buffer, er
 	return out, err
 }
 
+func (tr *tracking) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	priv, pub, err := tr.CryptoProvider.GenerateKEM()
+	tr.keep(priv)
+	return priv, pub, err
+}
+
+func (tr *tracking) Encapsulate(peerPub []byte) (*secmem.Buffer, []byte, error) {
+	out, ct, err := tr.CryptoProvider.Encapsulate(peerPub)
+	tr.keep(out)
+	return out, ct, err
+}
+
+func (tr *tracking) Decapsulate(priv *secmem.Buffer, ciphertext []byte) (*secmem.Buffer, error) {
+	out, err := tr.CryptoProvider.Decapsulate(priv, ciphertext)
+	tr.keep(out)
+	tr.mu.Lock()
+	tr.kems++
+	tr.mu.Unlock()
+	return out, err
+}
+
 func (tr *tracking) NoiseKDF2(ck, input *secmem.Buffer) (*secmem.Buffer, *secmem.Buffer, error) {
 	a, b, err := tr.CryptoProvider.NoiseKDF2(ck, input)
 	tr.keep(a, b)
@@ -1362,6 +1388,32 @@ func (tr *tracking) PasswordKey(password *secmem.Buffer, ctx jcrypto.Context) (*
 	out, err := tr.CryptoProvider.PasswordKey(password, ctx)
 	tr.keep(out)
 	return out, err
+}
+
+// the search for secrets below covers the KEM only while the wrapper keeps its
+// outputs
+func TestTrackingKeepsTheKEMSecrets(t *testing.T) {
+	tr := &tracking{CryptoProvider: provider(t, jcrypto.SuiteC25519)}
+	priv, pub, err := tr.GenerateKEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer priv.Release()
+	sent, ct, err := tr.Encapsulate(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sent.Release()
+	got, err := tr.Decapsulate(priv, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Release()
+	secrets, _ := tr.recorded()
+	want := [][]byte{priv.Bytes(), sent.Bytes(), got.Bytes()}
+	if !slices.EqualFunc(secrets, want, bytes.Equal) {
+		t.Fatalf("%d secrets kept, want the seed and both copies of the KEM secret", len(secrets))
+	}
 }
 
 // a KK handshake with a contact runs before the container is written: none of
@@ -1422,6 +1474,14 @@ func TestVaultSessionKeysNeverReachTheVolume(t *testing.T) {
 	secrets, dh := tr.recorded()
 	if dh == 0 || len(secrets) < 10 {
 		t.Fatalf("%d secrets and %d noise agreements recorded", len(secrets), dh)
+	}
+	// the link of the circuit is hybrid: its KEM seed, of a size of its own, and
+	// the decapsulated secret are among them
+	tr.mu.Lock()
+	kems := tr.kems
+	tr.mu.Unlock()
+	if seed := slices.IndexFunc(secrets, func(s []byte) bool { return len(s) == 64 }); seed < 0 || kems == 0 {
+		t.Fatalf("no KEM seed among the secrets, %d decapsulations", kems)
 	}
 
 	file := fileBytes(t, path)

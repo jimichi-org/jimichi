@@ -317,7 +317,7 @@ func clientChild(c *childIO) (err error) {
 	for i, n := range path {
 		priv.route[i] = uint8(n)
 	}
-	cc := client.Config{Provider: op, Chain: view.Chain(drawn), Dial: ownedDial(ports, nil), DialTimeout: 5 * time.Second, HandshakeTimeout: 5 * time.Second}
+	cc := client.Config{Provider: op, Chain: view.Chain(drawn), Dial: ownedDial(ports, nil), DialTimeout: 5 * time.Second, HandshakeTimeout: 5 * time.Second, LinkKEM: linkKEM}
 	if cfg.topology == 1 && cfg.settings.RateNS > 0 {
 		cc.Mode = client.ConstantRate
 		cc.Rate = time.Duration(cfg.settings.RateNS)

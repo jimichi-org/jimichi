@@ -46,6 +46,7 @@ func TestStreamsKeepTheirValues(t *testing.T) {
 		{"conversation order", streamConvOrder, 25}, {"conversation phases", streamConvPhases, 26},
 		{"conversation gaps", streamConvGaps, 27}, {"conversation levels", StreamConvLevels, 28},
 		{"net order", StreamNetOrder, 29},
+		{"silent", StreamSilent, 30}, {"silent null", StreamSilentNull, 31}, {"level order", StreamLevelOrder, 32},
 	} {
 		if c.got != c.want {
 			t.Errorf("stream %s is %d, want %d", c.name, c.got, c.want)
@@ -70,8 +71,10 @@ func TestStreamsKeepTheirValues(t *testing.T) {
 // a training seed in two parts, Derive(base, StreamTraining, t), never takes
 // the seed of a claim repeat or a stream of one: a base Derive(base,
 // StreamTraining) would be the seed of repeat 4 itself. Per run its phases,
-// permutation, ten gap and ten shift streams, 23 values; 110 runs per base
-// seed give 2530 values, 7590 over the three
+// permutation, silent flows, null partition, ten gap and ten shift streams, 25
+// values, and per claim repeat the level order Derive(base, StreamLevelOrder,
+// r); 110 runs and 100 repeats per base seed give 2850 values, 8550 over the
+// three
 func TestTrainingAndNullSeedsNeverMeetTheSeries(t *testing.T) {
 	pooled := map[int64]bool{}
 	for base := int64(1); base <= 3; base++ {
@@ -84,7 +87,7 @@ func TestTrainingAndNullSeedsNeverMeetTheSeries(t *testing.T) {
 		}
 		seen := map[int64]bool{}
 		for _, s := range runs {
-			values := []int64{s, Derive(s, streamPhases), Derive(s, StreamPermute)}
+			values := []int64{s, Derive(s, streamPhases), Derive(s, StreamPermute), Derive(s, StreamSilent), Derive(s, StreamSilentNull)}
 			for f := uint64(0); f < 10; f++ {
 				values = append(values, Derive(s, streamGaps, f), Derive(s, StreamShift, f))
 			}
@@ -93,12 +96,17 @@ func TestTrainingAndNullSeedsNeverMeetTheSeries(t *testing.T) {
 				pooled[v] = true
 			}
 		}
-		if len(seen) != 2530 {
-			t.Errorf("base seed %d: %d distinct values of 2530", base, len(seen))
+		for r := uint64(0); r < 100; r++ {
+			v := Derive(base, StreamLevelOrder, r)
+			seen[v] = true
+			pooled[v] = true
+		}
+		if len(seen) != 2850 {
+			t.Errorf("base seed %d: %d distinct values of 2850", base, len(seen))
 		}
 	}
-	if len(pooled) != 7590 {
-		t.Errorf("%d distinct values over the three base seeds, want 7590", len(pooled))
+	if len(pooled) != 8550 {
+		t.Errorf("%d distinct values over the three base seeds, want 8550", len(pooled))
 	}
 }
 

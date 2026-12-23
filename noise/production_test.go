@@ -7,6 +7,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -50,11 +51,11 @@ func productionPair(t *testing.T, kind jcrypto.Suite, pattern Pattern) (*Handsha
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name != "NN" {
+	if !isNN(pattern) {
 		localR = sr
 		rsI = sr.Public()
 	}
-	if name == "KK" {
+	if strings.HasPrefix(name, "KK") {
 		localI = si
 		rsR = si.Public()
 	}
@@ -72,7 +73,7 @@ func productionPair(t *testing.T, kind jcrypto.Suite, pattern Pattern) (*Handsha
 }
 func TestProductionMessageBounds(t *testing.T) {
 	for _, kind := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
-		for _, pattern := range []Pattern{canonicalNN, canonicalNK, canonicalKK} {
+		for _, pattern := range patternsOf(kind) {
 			_, name, _ := canonicalPattern(pattern)
 			t.Run(kind.String()+"/"+name, func(t *testing.T) {
 				ini, resp := productionPair(t, kind, clonePattern(pattern))
@@ -82,8 +83,13 @@ func TestProductionMessageBounds(t *testing.T) {
 						writer, reader = resp, ini
 					}
 					overhead := writer.pubSize + 16
-					if i == 0 && name == "NN" {
+					switch {
+					case i == 0 && name == "NN":
 						overhead = writer.pubSize
+					case i == 0 && name == "NNhfs":
+						overhead = writer.pubSize + 1568
+					case isHybrid(pattern):
+						overhead = writer.pubSize + 1584 + 16
 					}
 					before := image(writer)
 					if out, err := writer.WriteMessage(make([]byte, 65536-overhead)); out != nil || !errors.Is(err, ErrMessageTooLarge) {
@@ -94,11 +100,14 @@ func TestProductionMessageBounds(t *testing.T) {
 					if err != nil || len(msg) != 65535 {
 						t.Fatalf("exact production write bound: %v", err)
 					}
-					before = image(reader)
-					if out, err := reader.ReadMessage(append(bytes.Clone(msg), 0)); out != nil || !errors.Is(err, ErrMessageTooLarge) {
-						t.Fatal("oversize production read accepted")
+					// the second message of a hybrid handshake may be refused once only
+					if i == 0 || !isHybrid(pattern) {
+						before = image(reader)
+						if out, err := reader.ReadMessage(append(bytes.Clone(msg), 0)); out != nil || !errors.Is(err, ErrMessageTooLarge) {
+							t.Fatal("oversize production read accepted")
+						}
+						assertImage(t, reader, before)
 					}
-					assertImage(t, reader, before)
 					if _, err := reader.ReadMessage(msg); err != nil {
 						t.Fatalf("exact production read bound: %v", err)
 					}

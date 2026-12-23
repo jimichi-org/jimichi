@@ -68,6 +68,27 @@ func (p *faultProvider) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
 	b, pub, err := p.CryptoProvider.GenerateEphemeral()
 	return p.keep(b), pub, err
 }
+func (p *faultProvider) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	if p.hit("generateKEM") {
+		return nil, nil, faultError
+	}
+	b, pub, err := p.CryptoProvider.GenerateKEM()
+	return p.keep(b), pub, err
+}
+func (p *faultProvider) Encapsulate(pub []byte) (*secmem.Buffer, []byte, error) {
+	if p.hit("encapsulate") {
+		return nil, nil, faultError
+	}
+	b, ct, err := p.CryptoProvider.Encapsulate(pub)
+	return p.keep(b), ct, err
+}
+func (p *faultProvider) Decapsulate(k *secmem.Buffer, ct []byte) (*secmem.Buffer, error) {
+	if p.hit("decapsulate") {
+		return nil, faultError
+	}
+	b, err := p.CryptoProvider.Decapsulate(k, ct)
+	return p.keep(b), err
+}
 func (p *faultProvider) NoiseDH(k *secmem.Buffer, pub []byte) (*secmem.Buffer, error) {
 	if p.hit("dh") {
 		return nil, faultError
@@ -162,15 +183,15 @@ func secretBytes(b *secmem.Buffer) []byte {
 }
 
 type stateImage struct {
-	h, ck, key, e, re, rs []byte
-	ckp, kp, ep           *secmem.Buffer
-	nonce                 uint64
-	msg                   int
-	split, closed         bool
+	h, ck, key, e, re, rs, e1, re1 []byte
+	ckp, kp, ep, e1p               *secmem.Buffer
+	nonce                          uint64
+	msg                            int
+	split, closed                  bool
 }
 
 func image(h *HandshakeState) stateImage {
-	return stateImage{bytes.Clone(h.h), secretBytes(h.ck), secretBytes(h.key), secretBytes(h.e), bytes.Clone(h.re), bytes.Clone(h.rs), h.ck, h.key, h.e, h.nonce, h.msg, h.split, h.closed}
+	return stateImage{bytes.Clone(h.h), secretBytes(h.ck), secretBytes(h.key), secretBytes(h.e), bytes.Clone(h.re), bytes.Clone(h.rs), secretBytes(h.e1), bytes.Clone(h.re1), h.ck, h.key, h.e, h.e1, h.nonce, h.msg, h.split, h.closed}
 }
 func assertImage(t *testing.T, h *HandshakeState, want stateImage) {
 	t.Helper()
@@ -213,6 +234,48 @@ func faultPair(t *testing.T, kind jcrypto.Suite, production bool, patterns ...Pa
 		return h
 	}
 	return makeSide(pi, true, si, sr), makeSide(pr, false, sr, si), pi, pr, si, sr
+}
+
+// each KEM operation fails once at its own point and is tracked otherwise
+func TestFaultProviderReachesTheKEM(t *testing.T) {
+	base, err := suite.New(jcrypto.SuiteC25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &faultProvider{CryptoProvider: base}
+	p.op = "generateKEM"
+	if b, pub, err := p.GenerateKEM(); b != nil || pub != nil || !errors.Is(err, faultError) {
+		t.Fatal("GenerateKEM did not fail")
+	}
+	priv, pub, err := p.GenerateKEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.op = "encapsulate"
+	if b, ct, err := p.Encapsulate(pub); b != nil || ct != nil || !errors.Is(err, faultError) {
+		t.Fatal("Encapsulate did not fail")
+	}
+	sent, ct, err := p.Encapsulate(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.op = "decapsulate"
+	if b, err := p.Decapsulate(priv, ct); b != nil || !errors.Is(err, faultError) {
+		t.Fatal("Decapsulate did not fail")
+	}
+	got, err := p.Decapsulate(priv, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Equal(sent) || p.live() != 3 {
+		t.Fatalf("%d live buffers, want 3 and equal secrets", p.live())
+	}
+	priv.Release()
+	sent.Release()
+	got.Release()
+	if p.live() != 0 {
+		t.Fatal("a released buffer counts as live")
+	}
 }
 func TestMessageFaultRollbackAndOwnership(t *testing.T) {
 	for _, kind := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
@@ -416,8 +479,11 @@ func TestConstructorAllocationRollback(t *testing.T) {
 }
 
 func TestProductionOwnedBufferPeak(t *testing.T) {
+	// pages of the initiator and of the responder, which the memlock bounds of a
+	// node and a client are counted from
+	peaks := map[string][2]int{"NN": {5, 5}, "NK": {6, 6}, "KK": {8, 8}, "NNhfs": {8, 7}, "NKhfs": {9, 8}, "KKhfs": {9, 8}}
 	for _, kind := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
-		for _, pattern := range []Pattern{canonicalNN, canonicalNK, canonicalKK} {
+		for _, pattern := range patternsOf(kind) {
 			_, name, _ := canonicalPattern(pattern)
 			t.Run(kind.String()+"/"+name, func(t *testing.T) {
 				i, r, pi, pr, _, _ := faultPair(t, kind, true, pattern)
@@ -447,6 +513,9 @@ func TestProductionOwnedBufferPeak(t *testing.T) {
 						t.Fatal("transport split retained handshake secret")
 					}
 					t.Logf("role %d: peak owned secmem buffers=%d, page-rounded owned buffers=%d (borrowed statics and library internals excluded)", role, p.peak, p.peakPages)
+					if want := peaks[name][role]; p.peakPages != want {
+						t.Errorf("role %d: peak of %d pages, want %d", role, p.peakPages, want)
+					}
 				}
 			})
 		}

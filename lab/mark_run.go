@@ -149,17 +149,13 @@ func executeMarked(cfg Config, plan markPlan) (run *Run, err error) {
 	if err != nil {
 		return fail("environment", err)
 	}
-	handshake, err := link.InitiatorHandshakeSize(provider)
-	if err != nil {
-		return fail("environment", err)
-	}
-	answer, err := link.ResponderHandshakeSize(provider)
+	handshake, err := link.HandshakeSize(provider, LinkKEM)
 	if err != nil {
 		return fail("environment", err)
 	}
 	start = time.Now()
 	tap := func(conn net.Conn, out, in *Trace) net.Conn {
-		return &tappedConn{Conn: conn, out: &counter{trace: out, skip: handshake, frame: frame}, in: &counter{trace: in, skip: answer, frame: frame}}
+		return &tappedConn{Conn: conn, out: &counter{trace: out, skip: handshake, frame: frame}, in: &counter{trace: in, skip: handshake, frame: frame}}
 	}
 	var ownedMu sync.Mutex
 	var owned []net.Conn
@@ -266,7 +262,7 @@ func executeMarked(cfg Config, plan markPlan) (run *Run, err error) {
 		run.Entry = append(run.Entry, a)
 		run.EntryBack = append(run.EntryBack, b)
 		dialFailed := false
-		c, e := client.Dial(client.Config{Provider: provider, Chain: chain, Mode: cfg.Mode, Rate: cfg.Rate, CoverRate: cfg.CoverEvery, Jitter: cfg.Jitter, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, e := client.Dial(client.Config{Provider: provider, Chain: chain, Mode: cfg.Mode, Rate: cfg.Rate, CoverRate: cfg.CoverEvery, Jitter: cfg.Jitter, LinkKEM: LinkKEM, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			var d net.Dialer
 			dialCtx, cancelDial := context.WithCancel(ctx)
 			stopOwnerCancel := context.AfterFunc(setupCtx, cancelDial)

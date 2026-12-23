@@ -79,6 +79,7 @@ func TestOptionalIdentityPresenceMustMatch(t *testing.T) {
 type readSignal struct {
 	net.Conn
 	mu                 sync.Mutex
+	settled            int
 	readBytes, written int
 	waiting            chan struct{}
 	once               sync.Once
@@ -86,7 +87,7 @@ type readSignal struct {
 
 func (s *readSignal) Read(b []byte) (int, error) {
 	s.mu.Lock()
-	ready := s.readBytes >= 1056
+	ready := s.readBytes >= s.settled
 	s.mu.Unlock()
 	if ready {
 		s.once.Do(func() { close(s.waiting) })
@@ -114,7 +115,7 @@ func TestPaddingConfirmsWithoutReturningACell(t *testing.T) {
 		for mode := byte(0); mode <= 2; mode++ {
 			f := flights(t, kind, mode)
 			a, b := net.Pipe()
-			raw := &readSignal{Conn: b, waiting: make(chan struct{})}
+			raw := &readSignal{Conn: b, waiting: make(chan struct{}), settled: f.f.size + 528}
 			_ = a.SetDeadline(time.Now().Add(3 * time.Second))
 			_ = b.SetDeadline(time.Now().Add(3 * time.Second))
 			accepted := make(chan *Conn, 1)

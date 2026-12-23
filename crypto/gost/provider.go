@@ -76,6 +76,18 @@ func (p *Provider) NoiseKDF2(ck, input *secmem.Buffer) (*secmem.Buffer, *secmem.
 	return noisekdf.Pair(gost34112012256.New, ck, input, p.noiseBuffer)
 }
 
+func (p *Provider) KEMInfo() jcrypto.KEMInfo { return jcrypto.KEMInfo{} }
+
+func (p *Provider) GenerateKEM() (*secmem.Buffer, []byte, error) { return nil, nil, jcrypto.ErrNoKEM }
+
+func (p *Provider) Encapsulate([]byte) (*secmem.Buffer, []byte, error) {
+	return nil, nil, jcrypto.ErrNoKEM
+}
+
+func (p *Provider) Decapsulate(*secmem.Buffer, []byte) (*secmem.Buffer, error) {
+	return nil, jcrypto.ErrNoKEM
+}
+
 func (p *Provider) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
 	return generate(curve())
 }

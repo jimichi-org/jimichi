@@ -23,6 +23,7 @@ import (
 	"github.com/jimichi-org/jimichi/lab/metrics"
 	"github.com/jimichi-org/jimichi/lab/nodeview"
 	"github.com/jimichi-org/jimichi/lab/perf"
+	"github.com/jimichi-org/jimichi/link"
 )
 
 // one row per run and observation window; the configuration travels with the
@@ -36,6 +37,7 @@ type result struct {
 	BaseSeed    int64  `json:"base_seed"`
 	Seed        int64  `json:"seed"`
 	Suite       string `json:"suite"`
+	LinkKEM     string `json:"link_kem"`
 	Mode        string `json:"mode"`
 	Rate        string `json:"rate"`
 	CoverEvery  string `json:"cover_every"`
@@ -201,14 +203,14 @@ func command(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("lab", flag.ContinueOnError)
 	var parseOutput bytes.Buffer
 	fs.SetOutput(&parseOutput)
-	flows := fs.Int("flows", 6, "concurrent flows")
+	flows := fs.Int("flows", 6, "concurrent flows; the silent set takes 10 when the flag is not given")
 	hops := fs.Int("hops", 3, "relays in the chain")
 	duration := fs.Duration("duration", 20*time.Second, "length of one run")
 	send := fs.Duration("send", 200*time.Millisecond, "mean gap between messages of one flow")
 	binList := fs.String("bins", "100ms", "comma-separated observation windows, each scored on the same runs")
 	repeats := fs.Int("repeats", 1, "runs per configuration")
 	out := fs.String("out", "artifacts", "directory for the json report")
-	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, and one level of exponential delay at the relays, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of relay and wire, conversation: block 1, two entry links of one conversation through a mailbox")
+	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, and one level of exponential delay at the relays, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, with -cover-plan clock, relays on their own clocks, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of relay and wire, conversation: block 1, two entry links of one conversation through a mailbox, silent: the flow distinguisher, forward gaps of silent flows against talking ones at add-1x and fixed-2x")
 	peerRate := fs.Duration("peer-rate", 200*time.Millisecond, "conversation set: request period of side A; side B fetches at this or twice it")
 	markReplay := fs.String("mark-replay", "", "mark set: replay a mark-v1 observation JSONL without truth")
 	rev := fs.String("rev", "unknown", "code revision recorded in every row")
@@ -222,6 +224,8 @@ func command(args []string, stdout, stderr io.Writer) int {
 	withhold := fs.Int("withhold", 0, "paths set: rogue nodes that keep their descriptors from the honest nodes")
 	train := fs.Int("train", 5, "cover set: training runs per level, run before the claim runs; at least 1")
 	corridorS := fs.Float64("corridor", 0.2, "cover set: s of the AUC corridor rule, set before the series from the pilot")
+	silentFlows := fs.Int("silent", 2, "silent set: flows that get no message, 1..flows-1 and at most 10000 partitions of -flows, drawn per run")
+	coverPlanName := fs.String("cover-plan", "modes", "cover set: modes, add-1x against fixed-2x with the claim at fixed-2x, or clock, fixed-2x against both-2x with relays on their own clocks and the claim at both-2x; clock runs on lan only")
 	claims := fs.Int("claims", 1, "cover set: equivalence claims of block 7 over its whole series, one per invocation of the set, the m of 1 - 0.05/m")
 	base := fs.Float64("base", 0.001, "correlation sets: base rate of the precision in the summary, fixed before the series, in (0, 1)")
 	nodePhase := fs.String("node-phase", "structural", "node sets: structural, train, pilot or primary; coordinates come from the registered matrix")
@@ -229,11 +233,11 @@ func command(args []string, stdout, stderr io.Writer) int {
 	peer := fs.Bool("peer", false, "compromise structural only: validate its peer subset")
 	containers := fs.Int("containers", 300, "vault set: one-volume and as many two-volume containers")
 	resamples := fs.Int("resamples", 10000, "vault set: bootstrap resamples of every interval")
-	perfParts := fs.String("perf-parts", "latency,chain,node", "perf set: parts to run; node needs linux")
+	perfParts := fs.String("perf-parts", "latency,chain,node", "perf set: parts to run out of latency, chain, node, middle; node and middle need linux")
 	perfKeymem := fs.String("perf-keymem", "all,nolock", "perf set: key memory levels, linux only")
 	keymemTarget := fs.String("target", "cell", "keymem set: cell, the keys of a circuit, or stretch, the password stretch of the vault in two representations; stretch needs a build with GOEXPERIMENT=runtimesecret")
-	perfCores := fs.String("perf-cores", "1,2,4", "perf set: node CPUs of the node part")
-	perfCircuits := fs.String("perf-circuits", "1,2,4,8,16", "perf set: circuits per node CPU, the ladder of the node part")
+	perfCores := fs.String("perf-cores", "1,2,4", "perf set: node CPUs of the node and middle parts")
+	perfCircuits := fs.String("perf-circuits", "1,2,4,8,16", "perf set: circuits per node CPU, the ladder of the node and middle parts")
 	perfFlows := fs.String("perf-flows", "4,8,16,32,64", "perf set: flows, the ladder of the chain part")
 	perfInflight := fs.Int("perf-inflight", 8, "perf set: messages a flow keeps without an echo, 1..64")
 	perfWarmup := fs.Duration("perf-warmup", 2*time.Second, "perf set: start of the measured window after it opens")
@@ -246,7 +250,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	benchIn := fs.String("bench-in", "", "bench set: directory of call-<k>.txt files, one go test call each")
 	benchGrace := fs.Duration("bench-grace", 22*time.Minute, "bench set: time a node holds two onion keys per rotation")
 	benchRotate := fs.Duration("bench-rotate", time.Hour, "bench set: onion key rotation period")
-	hostLoad := fs.String("host-load", "", "main, rates, paced, cover and conversation sets: the hostload-v1 record of scripts/hostload.ps1, read after the last run")
+	hostLoad := fs.String("host-load", "", "main, rates, paced, cover, conversation and silent sets: the hostload-v1 record of scripts/hostload.ps1, read after the last run")
 	hostClock := fs.String("host-clock", "", "with -host-load: lo,hi, the bounds in seconds of the VM clock minus the host clock, from the probe of scripts/sweep.sh")
 	loadMaxGuest := fs.Float64("load-max-guest", 0.25, "foreign cores in the guest's quiet windows that flag a run")
 	loadMaxHost := fs.Float64("load-max-host", 4.0, "foreign cores of the host in any interval of the record over the run that flag it")
@@ -283,6 +287,18 @@ func command(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "-peer-rate requires -set conversation")
 			return 2
 		}
+		if name == "cover-plan" && *set != "cover" {
+			fmt.Fprintln(stderr, "-cover-plan requires -set cover")
+			return 2
+		}
+		if name == "silent" && *set != "silent" {
+			fmt.Fprintln(stderr, "-silent requires -set silent")
+			return 2
+		}
+		if *set == "silent" && slices.Contains([]string{"train", "corridor", "claims"}, name) {
+			fmt.Fprintf(stderr, "-%s does not apply to the silent set: it trains nothing and claims no equivalence\n", name)
+			return 2
+		}
 	}
 	if isNodeviewSet(*set) {
 		return nodeviewCommand(nodeviewFlags{set: *set, phase: *nodePhase, plan: *nodePlan, peer: *peer, suite: *suiteName, seed: *seed, revision: *rev, out: *out, explicit: explicit, positional: fs.NArg()}, stdout, stderr)
@@ -316,6 +332,17 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	nc := netCtx{profile: profiles[0], explicit: explicit["net"]}
+	plan, ok := coverPlanNamed(*coverPlanName)
+	if !ok {
+		fmt.Fprintf(stderr, "-cover-plan %q: modes or clock\n", *coverPlanName)
+		return 2
+	}
+	// under a profile a round longer than the slot leaves r_next no sign of
+	// its own cell, and the claim of both-2x would say nothing
+	if plan.name == "clock" && nc.profile.Name != "lan" {
+		fmt.Fprintln(stderr, "-cover-plan clock runs on lan only")
+		return 2
+	}
 	if *set == "keymem" {
 		explicit := make(map[string]bool)
 		fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
@@ -385,6 +412,9 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return deny(scenarioSteps, *suiteName, *rev, *out, stdout, stderr)
 	}
 
+	if *set == "silent" && !explicit["flows"] {
+		*flows = 10
+	}
 	if *flows < 2 || *hops < 2 {
 		fmt.Fprintln(stderr, "need at least 2 flows and 2 hops: the attack pairs flows seen before and after a relay")
 		return 2
@@ -402,7 +432,13 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return cover(coverFlags{
 			flows: *flows, hops: *hops, duration: *duration, send: *send,
 			train: *train, repeats: *repeats, corridor: *corridorS, claims: *claims,
-			seed: *seed, suite: chosen, rev: *rev, out: *out, net: nc, load: ld,
+			seed: *seed, suite: chosen, rev: *rev, out: *out, net: nc, load: ld, plan: plan,
+		}, stdout, stderr)
+	}
+	if *set == "silent" {
+		return silent(silentFlags{
+			flows: *flows, hops: *hops, silent: *silentFlows, duration: *duration, send: *send,
+			repeats: *repeats, seed: *seed, suite: chosen, rev: *rev, out: *out, load: ld,
 		}, stdout, stderr)
 	}
 	// outside it PrecisionAtBaseRate is NaN, and the field would be null
@@ -557,6 +593,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 type summary struct {
 	Topology string `json:"topology"`
 	Suite    string `json:"suite"`
+	LinkKEM  string `json:"link_kem"`
 	// lines of different profiles or of the bare loopback and the holder never
 	// share a median
 	NetNetns   string  `json:"net_netns"`
@@ -632,9 +669,23 @@ func limited(r result) bool {
 	return r.RelayTimedOut > 0 || r.RelayExpired > 0 || r.RelayRefused > 0
 }
 
-type summaryKey struct{ netns, profile, traffic, bin string }
+type summaryKey struct{ netns, profile, kem, traffic, bin string }
 
-func keyOf(r result) summaryKey { return summaryKey{r.NetNetns, r.NetProfile, r.Traffic, r.Bin} }
+func keyOf(r result) summaryKey {
+	return summaryKey{r.NetNetns, r.NetProfile, kemOf(r.LinkKEM), r.Traffic, r.Bin}
+}
+
+func (s summary) key() summaryKey {
+	return summaryKey{s.NetNetns, s.NetProfile, s.LinkKEM, s.Traffic, s.Bin}
+}
+
+// the link KEM of a row; reports from before the field ran the classical link
+func kemOf(s string) string {
+	if s == "" {
+		return link.KEMNone.String()
+	}
+	return s
+}
 
 func clean(r result) bool { return !broken(r) && !limited(r) && !r.NetMismatch }
 
@@ -649,11 +700,11 @@ func summarise(rows []result, base float64) []summary {
 	}
 	unflagged := map[summaryKey]summary{}
 	for _, s := range summariseLines(kept, base) {
-		unflagged[summaryKey{s.NetNetns, s.NetProfile, s.Traffic, s.Bin}] = s
+		unflagged[s.key()] = s
 	}
 	for i := range out {
 		s := &out[i]
-		k := summaryKey{s.NetNetns, s.NetProfile, s.Traffic, s.Bin}
+		k := s.key()
 		for _, r := range rows {
 			if keyOf(r) != k || !clean(r) {
 				continue
@@ -670,7 +721,7 @@ func summarise(rows []result, base float64) []summary {
 		}
 		u, ok := unflagged[k]
 		if !ok {
-			u = summary{Topology: s.Topology, Suite: s.Suite, NetNetns: s.NetNetns, NetProfile: s.NetProfile, NetDelay: s.NetDelay,
+			u = summary{Topology: s.Topology, Suite: s.Suite, LinkKEM: s.LinkKEM, NetNetns: s.NetNetns, NetProfile: s.NetProfile, NetDelay: s.NetDelay,
 				NetJitter: s.NetJitter, NetLoss: s.NetLoss, Traffic: s.Traffic, Bin: s.Bin, BaseRate: base}
 		}
 		s.Unflagged = &u
@@ -724,7 +775,7 @@ func summariseLines(rows []result, base float64) []summary {
 	out := make([]summary, 0, len(order))
 	for _, k := range order {
 		g := groups[k]
-		s := summary{Topology: g[0].Topology, Suite: g[0].Suite, NetNetns: k.netns, NetProfile: k.profile, NetDelay: g[0].NetDelay,
+		s := summary{Topology: g[0].Topology, Suite: g[0].Suite, LinkKEM: k.kem, NetNetns: k.netns, NetProfile: k.profile, NetDelay: g[0].NetDelay,
 			NetJitter: g[0].NetJitter, NetLoss: g[0].NetLoss, Traffic: k.traffic, Bin: k.bin, Runs: len(g)}
 		var auc, top, mult, relay, p50, ranks, retrans, zero, node []float64
 		var counts []float64
@@ -871,7 +922,7 @@ func printSummary(w io.Writer, sum []summary, explicit bool) {
 	if explicit {
 		fmt.Fprintln(w, "off: runs the profile did not act on, set up: runs whose flows the profile kept from being set up, counted in brk; both are left out as well")
 	}
-	printLoadFooter(w, load)
+	printLoadFooter(w, load, "auc unflagged")
 }
 
 func unflaggedAUC(u *summary) string {
@@ -966,6 +1017,7 @@ func analyse(run *lab.Run, traffic string, bin time.Duration) (result, detail) {
 		Bin:         bin.String(),
 		Seed:        cfg.Seed,
 		Suite:       cfg.Suite.String(),
+		LinkKEM:     lab.LinkKEM.String(),
 		Mode:        modeName(cfg.Mode),
 		Rate:        cfg.Rate.String(),
 		CoverEvery:  cfg.CoverEvery.String(),
@@ -1110,7 +1162,7 @@ func shiftedAUC(run *lab.Run, entry [][]float64, bin time.Duration, offset time.
 // configuration and nothing measured
 func setupFailedResult(cfg lab.Config, traffic string, bin time.Duration) result {
 	return result{
-		Topology: echoTopology, Traffic: traffic, Bin: bin.String(), Seed: cfg.Seed, Suite: cfg.Suite.String(),
+		Topology: echoTopology, Traffic: traffic, Bin: bin.String(), Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: lab.LinkKEM.String(),
 		Mode: modeName(cfg.Mode), Rate: cfg.Rate.String(), CoverEvery: cfg.CoverEvery.String(), RelayPeriod: cfg.RelayPeriod.String(),
 		RelayDelay: cfg.RelayDelay.String(), Jitter: cfg.Jitter.String(), Send: cfg.SendEvery.String(), Payload: cfg.Payload, Duration: cfg.Duration.String(),
 		Flows: cfg.Flows, Hops: cfg.Hops, FlowClosed: []bool{}, FlowClosedAfter: []string{},

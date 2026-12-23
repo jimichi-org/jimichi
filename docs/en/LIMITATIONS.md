@@ -77,25 +77,29 @@ English | [Русский](../ru/LIMITATIONS.md)
   but no protection class is claimed.
 - The two suites do not mix. A node runs one suite, and a client refuses an anchor or descriptor
   of the other one, so GOST and c25519 users form separate networks and anonymity sets. The
-  first link messages and transport frames are 528 bytes on both suites, but the suite is not
-  cryptographically hidden: public-key encoding depends on it, and descriptors travel over plain
+  transport frames are 528 bytes on both suites, but the suite is not hidden: a handshake message
+  takes 2112 bytes and starts with 0x05 on c25519 with the KEM of the link, 528 and 0x04 on GOST,
+  public-key encoding depends on the suite, and descriptors travel over plain
   HTTP with its name. The NN/NK/KK mode and KK initiator address are clear in the header. Hiding
   the suite and role in the first message is planned
   ([#57](https://github.com/jimichi-org/jimichi/issues/57)).
-- Neither suite is post-quantum: all key agreement and all signatures rest on one 256-bit elliptic
-  curve per suite. If it fails later, traffic recorded now opens in spite of the ephemeral keys, the
-  rotation of the onion key and the ratchet: one link recorded from its handshake on, together with
-  the descriptors of that time, which any node serves to anyone, gives its cells and the route from
-  that link on, and for a client without -peer the messages. For -peer clients it gives F and the
-  queues without any contact card, so recordings of the entry links of both clients show who talks
-  to whom, and F still takes records off the queue while that identity is in use. Only the content
-  of end-to-end records also needs both contact cards. The AEAD, the hashes, the password stretch
-  and the container file do not depend on the curves (THREAT_MODEL, "What rests on the elliptic
-  curves"). Hybrid key exchange and signatures are planned
-  ([#75](https://github.com/jimichi-org/jimichi/issues/75),
-  [#77](https://github.com/jimichi-org/jimichi/issues/77),
+- As a whole neither suite is post-quantum: all signatures and all key agreement, except the
+  handshake of a hybrid link on c25519, rest on one 256-bit elliptic curve per suite. If it fails
+  later, what is recorded now opens in spite of the ephemeral keys, the rotation of the onion key
+  and the ratchet: a setup cell, together with the descriptors of that time, which any node serves
+  to anyone, gives the route from the point it was taken at and the recorded cells of the circuit,
+  and for a client without -peer the messages. The nodes of the chain have it, and a recorded link
+  only without a KEM (GOST; c25519 with -link-kem none): a recorded hybrid link stays closed while
+  ML-KEM-1024 holds. For -peer clients a setup cell gives F and the queues without any contact card,
+  so such cells of both clients, taken at their entries, show who talks to whom, and F still takes
+  records off the queue while that identity is in use. Only the content of end-to-end records also
+  needs both contact cards. The AEAD, the hashes, the password stretch and the container file do not
+  depend on the curves (THREAT_MODEL, "What rests on the elliptic curves"). Hybrid onion layers, a
+  hybrid end-to-end layer, hybrid signatures and a static KEM key of a node are planned
+  ([#77](https://github.com/jimichi-org/jimichi/issues/77),
   [#258](https://github.com/jimichi-org/jimichi/issues/258),
-  [#259](https://github.com/jimichi-org/jimichi/issues/259); the order is in
+  [#259](https://github.com/jimichi-org/jimichi/issues/259),
+  [#263](https://github.com/jimichi-org/jimichi/issues/263); the order is in
   [#261](https://github.com/jimichi-org/jimichi/issues/261)) for the c25519 suite only. The GOST
   suite stays classical at every layer; for it only a pre-shared secret per contact pair is under
   evaluation ([#260](https://github.com/jimichi-org/jimichi/issues/260)).
@@ -132,8 +136,9 @@ English | [Русский](../ru/LIMITATIONS.md)
   representation in evaluated payloads, not erasure or an erasure deadline. The registered Go 1.27.3 series is complete ([README](../../README.md#cooperative-key-memory-results)).
   c25519 exact bytes remained observable under all after Close; GOST post-Close zeros do not prove
   erasure. External acquisition, resistance to root, disk/swap/history and relay, link, setup,
-  end-to-end, ratchet and vault secrets remain unmeasured; broader work is deferred beyond v0.4.0
-  ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
+  end-to-end and ratchet secrets remain unmeasured, and of the vault secrets only the password, the
+  H0 block, the HMAC states and the output W are measured (the stretch target, below);
+  broader work is deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
 - mlock keeps only the secmem buffers out of swap. The heap copies listed above lie on ordinary
   pages and can be written to swap; locking all process memory is planned
   ([#36](https://github.com/jimichi-org/jimichi/issues/36)). mlock does not stop reading by a
@@ -190,7 +195,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   key-only link does not interoperate with a peer binding identities. Empty fields establish no
   certificate-identity claim. Protected commands supply verified descriptor identities.
 - The prologue binds the domain with suite and mode, the cell version, the length and exact
-  version 4 header bytes, then length-prefixed, role-tagged identities. The KK initiator address
+  bytes of the header with the link version, then length-prefixed, role-tagged identities. The KK initiator address
   enters the header; the responder address and certificate hash are not mixed separately: the
   certificate certifies the address, and its bytes change on renewal. The setup transcript binds
   an identity only with -auth. The client does not compare bundles of different nodes; enroll
@@ -206,10 +211,35 @@ English | [Русский](../ru/LIMITATIONS.md)
   transport from opening. Under the Noise payload-property model, responder outbound transport
   has weak forward secrecy before confirmation and a stronger boundary afterward, assuming the
   required secrets remain safe and ephemerals are handled correctly. Applying those properties
-  to both custom primitive combinations is a composition assumption, without an independent
+  to the custom primitive combinations is a composition assumption, without an independent
   proof. The responder sends no transport before confirmation. The first NN message carries
   clear unauthenticated padding; the mode and KK selector are visible
   ([#57](https://github.com/jimichi-org/jimichi/issues/57)).
+- The hybrid link handshake (CRYPTO, "Hybrid link handshake") acts only on c25519 with the KEM of the
+  link on: a recording of such a link does not open while at least one of the two halves, X25519 or
+  ML-KEM-1024, holds, under the assumptions of CRYPTO; there is no ready proof of these exact patterns.
+  Limits:
+  - the measure closes a recorded link only; what stays classical and what a node that kept a setup cell
+    gets is in the item on the suites not being post-quantum;
+  - the measure does not stop an adversary who breaks the curve during the handshake: nodes are
+    authenticated by X25519 keys and Ed25519 signatures
+    ([#259](https://github.com/jimichi-org/jimichi/issues/259)), and it takes both post-quantum
+    signatures and a static KEM ([#263](https://github.com/jimichi-org/jimichi/issues/263));
+  - it does not hide static keys from whoever broke the curve: ek is encrypted under the key from es, and
+    the tag tests a candidate node key;
+  - once the seed is released, copies made by the library remain in memory: σ, which gives back the
+    decapsulation key, m' and K' (CRYPTO, "Known gaps"), until the memory is reused. A node has no
+    measure secret, so an image of its memory can open the KEM half of a recent handshake. The heap
+    copies of the handshake ck, its PRK and the last derived block open a recorded link on their own,
+    with neither half broken, hybrid or classical, until the memory is reused;
+  - the strength of the generator of the OS is not checked and conformance to FIPS 203 is not claimed;
+  - a valid foreign NN or NK message costs the responder one more encapsulation, and an NN one can be
+    composed by anyone, without a key of the node. A recorded first message replayed to the same node
+    costs as much, KK included: the responder does not remember first messages. The replay gives no
+    link. A foreign setup costs a node one more key generation and decapsulation. The cost is not
+    measured; the existing limits on connections, handshakes and setups hold it back;
+  - the measurement series ran over the classical link, and the effect of the hybrid one on circuit setup
+    is not measured.
 - A peer entry is checked once at admission under the existing time policy: roster membership, certificate and descriptor
   lifetime, and current inconsistency refusal. The handshake receives an independent snapshot
   of public fields. Later cache replacement, expiry or refusal does not change that snapshot
@@ -218,9 +248,10 @@ English | [Русский](../ru/LIMITATIONS.md)
 - The production link profile runs Noise transitions through provider HandshakeInfo, NoiseDH
   and NoiseKDF2 and a shared CipherState. These are distinct from legacy contextual Agree,
   MixKey and DeriveKey, retained in the separate compatible end-to-end KK profile with exact
-  previous bytes. c25519 uses the custom JimichiXChaChaPoly name; GOST combines JimichiVKO1,
-  JimichiKuznyechikMGM and Streebog256, VKO with UKM=1 and separate public-key and agreement-output
-  sizes. Both combinations are custom; stock Noise interoperability is not claimed (CRYPTO).
+  previous bytes. c25519 uses the custom JimichiXChaChaPoly name, and the hybrid handshake adds the hfs
+  modifier and 25519+MLKEM1024 to it; GOST combines JimichiVKO1, JimichiKuznyechikMGM and Streebog256,
+  VKO with UKM=1 and separate public-key and agreement-output sizes. The combinations are custom; stock
+  Noise interoperability is not claimed (CRYPTO).
 - A noisevectors build runs Cacophony through public NewNoise and SplitTransport and production
   initialisation, hashing, KDF, CipherState and Split. The adapter changes only deterministic
   ephemeral generation, standard ChaChaPoly and cipher metadata. This checks the real transitions,
@@ -231,11 +262,13 @@ English | [Русский](../ru/LIMITATIONS.md)
 - The generic production noise API accepts a complete handshake message or transport ciphertext
   of at most 65535 bytes; a 16-byte tag permits at most 65519 transport plaintext bytes. The bound
   includes keys and tags, not associated data; oversize input changes no state or nonce. link
-  still accepts only 528 bytes: a 512-byte cell and tag, or one handshake message. A nonce is a
+  accepts only its own sizes: a frame of 528 bytes (a 512-byte cell and tag) and a handshake message
+  of 2112 or 528 bytes, by the KEM setting of the link. A nonce is a
   zero prefix followed by LE64(n); MaxUint64 is not used. Success advances the counter;
   authentication failure does not.
-- A failed noise message or Split preserves prior state and ownership; Close and Destroy are
-  idempotent. Static keys are borrowed and their owner must keep them live until the handshake
+- A failed noise message or Split preserves prior state and ownership, but for a refusal of the
+  second message of a hybrid handshake, which closes the state of the initiator (CRYPTO). Close and
+  Destroy are idempotent. Static keys are borrowed and their owner must keep them live until the handshake
   ends. HandshakeState does not support concurrent operations. secmem does not erase inaccessible
   copies inside AEAD, HMAC, HKDF or big-integer libraries; complete heap erasure is not claimed.
 - Dial, DialPeer, Accept and AcceptWithConfig take socket ownership at entry: any configuration,
@@ -244,8 +277,10 @@ English | [Русский](../ru/LIMITATIONS.md)
   required I/O deadline failure and nonce exhaustion close the entire link and both ciphers.
   Later calls return the first terminal error without I/O. ErrUnconfirmed is a nonfatal
   exception. These failures give no availability against a neighbour that breaks the connection.
-- There is no version negotiation or automatic fallback. Link version 4 rejects former first
-  bytes 0 and 1 and draft version 3. Nodes, clients, helpers and observers update together;
+- There is no version negotiation or automatic fallback. A link takes one first byte, 0x05 with the
+  KEM or 0x04 without it, and rejects the other of the two, the former 0 and 1 and draft version 3. A
+  node or a client with another -link-kem builds no link with the network. Nodes, clients, helpers and
+  observers update together;
   the cell version, cards and end-to-end records do not change. A full rollout, suite switch
   or rollback needs a complete verified-cohort stop barrier: clients, then relays, every old
   pod gone before new startup, and fresh enrollment. Unexpected workloads or unhealthy nodes
@@ -389,22 +424,58 @@ English | [Русский](../ru/LIMITATIONS.md)
   off. The backlog is bounded by the queue depth (-mailbox-depth, 16 by default): puts past it are
   refused with 10 and the peer goes over to stall mode (a refused message is sent again, possibly
   out of order), so a record waits at most 16 ticks longer, 3.2 s at a rate of 200 ms. Without
-  cover puts the queue drains between messages.
+  cover puts the queue drains between messages. This holds with `-drain-every 0`, the default.
+  With `-drain-every D` (4, 8 or 16) every D-th request of a circuit goes without a put, and the
+  backlog is drained within D x B ticks (B at most the queue depth) at the price of 1/D of the
+  put throughput; with a -mailbox-depth above 16 the bound grows with the depth. A client with
+  D > 0 is told apart at the mailbox by its requests without a put (ARCHITECTURE, subsection
+  "Conversation", drain).
 - Without cover puts (-cover-puts=false) a tick that seals a record (a message, a keepalive dummy
-  or a record the session asks for) sends after the seal, while other ticks send at once: the lag
-  of the request after the tick can mark the ticks with a record, and among them the ticks with a
-  message, to an observer of the entry link. With cover puts, the default, a record is sealed on
-  every tick. The size of the lag is not measured, the
-  conversation set records it only descriptively (EXPERIMENT, block 1). Sealing a dummy record on
-  every tick or sending at a fixed offset after the tick would keep the switch a pure baseline;
-  neither is done.
+  or a record the session asks for, the responder's ask and the initiator's answer to it
+  included) sends after the seal, while other ticks send at once: the lag of the request after the
+  tick can mark the ticks with a record, and among them the ticks with a message, to an observer
+  of the entry link. Some of these seals can be called for at a moment an adversary picks, and
+  seen at the entry together with an observer of the link:
+  - at the initiator, by the mailbox: the confirming record follows the moment it hands out kk2, and
+    an ask it hands out buys an answer, up to 2 per epoch;
+  - at the responder while it is unconfirmed, by the mailbox, which spoils a reply, or by any node
+    of its circuit, which ends the circuit: up to 2 asks per epoch;
+  - at the same responder with messages waiting, by the mailbox, which holds back the initiator's
+    records: the responder seals the first message on the tick after it opens one, with no ask;
+  - at either side while a real message waits for its 01, by the mailbox, which spoils the reply to
+    its put, or by any node of the circuit, which ends it: the message goes back to the outbox and
+    is sealed again on the next tick with a circuit. With spoiled replies that is about once per
+    round trip for each such message, with no limit per epoch; a refused put costs one new seal,
+    which then goes as copies.
+
+  So only the marks of asks and answers are bounded, not those on a side with a message; marks on
+  both sides link the two entries. With cover puts, the default, a record is sealed on every tick; a
+  drain slot does the same work of sealing as an ordinary tick in the same state. The size of the
+  lag, on a slot as well, is not measured; the conversation set records it only descriptively
+  (EXPERIMENT, block 1). Sealing a dummy record on every tick or sending at a fixed offset after the
+  tick would keep the switch a pure baseline; neither is done.
 - The mailbox removes a record when it hands it out, and the conversation driver does not put a
   record again once a copy of it got 01: a record whose every stored copy is lost in fetch replies
   with the receiver's circuit is gone (ARCHITECTURE, subsection "Conversation", Rebuild). A real
   message is then lost; a lost kk1 or kk2 costs the 60 s wait for kk2 and a new handshake; after a
   lost confirming record (the initiator's first record after kk2) the responder sends no real
-  message until the initiator's next record opens, without cover puts until the initiator's next
-  message or its keepalive, up to 30 s. The responder has no way to ask for that record.
+  message until the initiator's next record opens. Without cover puts the responder asks for a
+  new record after a lost fetch, and the recovery takes a few ticks from the moment the loss is
+  noticed and there is a circuit again. The answer goes no sooner than 2 s after the last record the
+  initiator sealed. An unparsed reply is noticed at once, so there the answer waits out most of
+  these 2 s and the recovery takes up to about 2 s and a few ticks; the end of a circuit adds the
+  rebuild (a pause of 1 s, doubling up to 60 s after failures, and the dial); a circuit that goes
+  silent adds the reply timeout of 10 s before the rebuild. If the ask or the answer is lost too,
+  the ask is repeated 10 s after the mailbox stored it, and if its circuit went silent as well, the
+  timeout and the rebuild are added again. There are at most 2 asks and 2 answers per epoch, after
+  that the keepalive remains, up to 30 s. Until 01 the ask is put as copies on every tick.
+- The receiver opens no record past a gap of more than 64 numbers
+  ([#264](https://github.com/jimichi-org/jimichi/issues/264)). Its circuits that go silent can
+  lose more than that, with the drain on or off and, when the peer runs with cover puts, without a
+  backlog in the queue: two in a row at the default rate of 200 ms, a single one at rates from about
+  160 ms down. It then opens nothing until the session goes stale and a new handshake replaces it,
+  and the messages stored meanwhile are lost (ARCHITECTURE, subsection "Conversation", parameter
+  rule).
 - There are no guard nodes: a client without -peer draws a fresh entry for every circuit, a -peer
   client one for every process (its rebuilds go through the same entry). One chain has a rogue
   entry and a rogue exit with probability p = k(k-1)/(N(N-1)), 0.1 for two rogue nodes of five
@@ -486,9 +557,12 @@ English | [Русский](../ru/LIMITATIONS.md)
   timing. Put times, public record kinds/numbers, outcomes and repeated bytes are observable.
   Without -cover-puts these are activity features, not direct real/dummy labels or exact source
   message times/counts: keepalive can produce dummy records, while sticky copies repeat one record
-  in several requests. Block 3 computes q from actual labels, not from put presence alone.
-  Production Keepalive defaults to 30 s; the primary matrix explicitly uses 1 s and the separate
-  descriptive controls explicitly use 30 s. With a round trip longer than W x rate, ticks without put show.
+  in several requests. The exception, with cover puts as well, is a responder before its
+  confirmation: until the mailbox has handed out an initiator data record of the epoch intact, it
+  knows that the responder's data records are dummies. Block 3 computes q from actual labels, not
+  from put presence alone. Production Keepalive defaults to 30 s; the primary matrix explicitly uses
+  1 s and the separate descriptive controls explicitly use 30 s. With a round trip longer than
+  W x rate, ticks without put show.
   A refused put shows the contact and the mailbox that the other side does not fetch.
 - There is no post-compromise recovery: a hash ratchet without a DH ratchet, and a new handshake
   after staleness gives it only on the side. Whoever holds the recipient's private identity key
@@ -548,7 +622,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   36 min: -descriptor-ttl is at least 16 min and -onion-rotate is not shorter, so the rotation
   period is 16 min + 2 min = 18 min and the window 18 min + 16 min + 2 min. Node memory taken
   after the release does not open the cell. A wire capture cannot be read without the links'
-  ephemeral keys while the elliptic curves hold (the item on the suites not being post-quantum).
+  ephemeral keys while the agreement of the link holds (the item on the suites not being post-quantum).
 - The window is counted on two clocks, the wall clock and the running time of the host, and each
   of its two steps, the rotation and the release, happens as soon as either clock says so. The
   node reads them once a second, so each step can come up to a second late. A host that sleeps
@@ -745,7 +819,10 @@ English | [Русский](../ru/LIMITATIONS.md)
   - relay clocks are outside the set: a leak cell on top of the tick would load a relay with a
     clock above one cell per period, so the stand setting with `-period` is not measured by it;
   - with CoverPuts and equal periods the queue of the peer is fully loaded, the delay tail grows
-    on missed ticks and may leave the span of the correlator, and then the control weakens;
+    on missed ticks and may leave the span of the correlator, and then the control weakens; the
+    set runs with `-drain-every 0`, a level with the drain is not measured;
+  - the level without CoverPuts includes the responder's ask after a lost fetch and the
+    initiator's answer to it;
   - the correlator knows the tick period (on the wire it shows in the gaps between frames) and
     knows which entry belongs to side A and which to side B: this knowledge favours the observer,
     and nothing is claimed of an observer without it;
@@ -761,8 +838,11 @@ English | [Русский](../ru/LIMITATIONS.md)
   - every client and relay runs in one process on loopback, without network noise (the set takes
     no network profile) and without connection signals
     ([#43](https://github.com/jimichi-org/jimichi/issues/43)).
-- The block 7 set runs relays without own-clock sending, so its result does not describe the testbed
-  relays, which send on their own clocks. Without it the exit answers a payload cell after handling
+- The levels add-1x and fixed-2x of the block 7 set run relays without own-clock sending and do not
+  describe the testbed relays, which send on their own clocks. The level both-2x
+  (`-cover-plan clock`) runs them with clocks, a period of 95 ms at a client slot of 100 ms: the
+  ratio of the testbed, the absolute values half its 190 and 200 ms; lan only, a client without
+  -peer, no numbers before the series. Without own-clock sending the exit answers a payload cell after handling
   it and a cover cell at once, and the features r_next and r_idx see that difference at a constant
   rate too. The feature r_idx exists only without relays sending on their own clocks: with it,
   padding frames travel back to the client too, and the k-th backward frame is no longer the reply
@@ -771,6 +851,13 @@ English | [Русский](../ru/LIMITATIONS.md)
   does not start when the monotonic clock of the host moves in steps above 10 µs: the reply would be
   marked at the reading of its cell. This happens on Windows, where the step is about 0.5 ms; on
   Linux it is below a microsecond.
+- The flow distinguisher (`cmd/lab -set silent`, EXPERIMENT, block 7) takes only the forward gaps
+  on the client-entry link, every client and relay in one process on loopback, clients without
+  -peer and two client modes (immediate with cover and constant rate); the null level is one draw
+  of a split per run, and no equivalence is claimed; no numbers before the series.
+- The middle part of the perf set (EXPERIMENT, block 6) runs the load generator in one process with
+  the entry and the exit of the chain; with the class generator or other the capacity of the middle
+  is not established.
 - The correlation series run with as many nodes as hops, in a fixed order, all in one process over
   the loopback interface: without certificates or onion key rotation, with anonymous links
   between nodes and with the per-address limits off. The choice of the chain is measured
@@ -862,10 +949,22 @@ English | [Русский](../ru/LIMITATIONS.md)
   end-to-end layer, the handshake and every record, also runs under secmem.Secret, with no forced
   collection: the copies of the identity key and the handshake ck made there are erased at the next
   natural collection. Without the measure secret, in a build without GOEXPERIMENT=runtimesecret and
-  on Windows they stay until the memory is reused. The stretch target of the `keymem` assay
-  (EXPERIMENT, block 4) will show what of this is visible after an open; it has no series yet, and
-  external memory acquisition remains unmeasured
-  ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
+  on Windows they stay until the memory is reused.
+- What of the stretch is visible after an open is measured only by the stretch target of the
+  `keymem` assay (cae1ad0, EXPERIMENT, block 4):
+  - under all the password, the H0 block, the HMAC states and the output W are found in none of the
+    30 processes per endpoint on both suites; the upper bound of the share is 0.114 per endpoint,
+    not zero;
+  - the list without secret leaves W on c25519 in 30 of 30 in the resident pages, 0 of 30 in the
+    exported heap objects, and the H0 block with the password in at
+    most 3 of 30, and on GOST nothing was found under it. The fallback list
+    `offheap,lock,dontdump,zero` is therefore weaker than all on c25519;
+  - secret without zero, that is without the forced collection, leaves in 30 of 30 W on c25519 and
+    the password, the HMAC states and W on GOST;
+  - bounds: two views of the memory of the own process after Open returned, exact contiguous bytes
+    only. The Argon2id matrix, the PBKDF2 blocks, k_s and the identity key were not searched, swap
+    was not observed, and external memory acquisition remains unmeasured
+    ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
 - The measure secret rests on the experimental runtime/secret: the client and jimichi vault are
   built with GOEXPERIMENT=runtimesecret on Go 1.27.5, the package is outside the Go 1 compatibility
   promise and erases only on linux/amd64 and linux/arm64. A build without the experiment refuses

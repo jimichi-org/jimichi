@@ -66,6 +66,9 @@ type Config struct {
 	// zero picks the default for each
 	DialTimeout      time.Duration
 	HandshakeTimeout time.Duration
+	// the KEM of the entry link, which must match the one of the nodes; zero
+	// takes the one of the suite
+	LinkKEM link.KEM
 }
 
 const (
@@ -115,11 +118,12 @@ func Dial(cfg Config) (*Client, error) {
 	if len(cfg.Chain) == 0 {
 		return nil, errors.New("client: empty chain")
 	}
-	// link.Dial reads an empty entry key as an anonymous link, so a missing key
-	// must stop here and not quietly drop the entry's authentication
 	size, err := wire.PublicKeySize(cfg.Provider)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.LinkKEM, err = cfg.LinkKEM.Resolve(cfg.Provider); err != nil {
+		return nil, fmt.Errorf("client: %w: %w", link.ErrHandshake, err)
 	}
 	for _, node := range cfg.Chain {
 		if len(node.StaticPub) != size || len(node.linkKey()) != size {
@@ -175,7 +179,9 @@ func Dial(cfg Config) (*Client, error) {
 		_ = raw.Close()
 		return nil, err
 	}
-	conn, err := link.Dial(raw, cfg.Provider, cfg.Chain[0].linkKey(), cfg.Chain[0].Identity)
+	conn, err := link.DialWithConfig(raw, cfg.Provider, link.DialConfig{
+		Peer: link.Peer{LinkPub: cfg.Chain[0].linkKey(), Identity: cfg.Chain[0].Identity}, KEM: cfg.LinkKEM,
+	})
 	if err != nil {
 		circuit.Close()
 		release()

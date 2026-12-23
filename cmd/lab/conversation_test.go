@@ -120,12 +120,12 @@ func TestSealLagKnownAnswer(t *testing.T) {
 	}
 }
 
-// need = 2K x 96 KiB + Hops x 2K x 6 pages; at K = 2, 3 hops and 4 KiB pages
-// 393216 + 294912 = 688128 bytes
+// need = 2K x 104 KiB + Hops x 2K x 6 pages; at K = 2, 3 hops and 4 KiB pages
+// 425984 + 294912 = 720896 bytes
 func TestConversationMemlock(t *testing.T) {
 	need := memlockNeed(2, 3)
-	if page := os.Getpagesize(); page == 4096 && need != 688128 {
-		t.Errorf("need %d, want 688128", need)
+	if page := os.Getpagesize(); page == 4096 && need != 720896 {
+		t.Errorf("need %d, want 720896", need)
 	}
 	if err := conversationMemlock(2, 3, need-1, nil); err == nil || !strings.Contains(err.Error(), "2 conversations need") {
 		t.Errorf("a budget below the need: %v", err)
@@ -180,6 +180,28 @@ func syntheticConversationRow(traffic string, repeat int, auc float64) conversat
 		SessionsReady: true, Pairs: 4, AUC: &auc, RankCounts: []float64{1, 1},
 		ClientClosed: make([]bool, 4),
 		scores:       []metrics.Score{{Entry: 0, Exit: 0, Value: auc, True: true}, {Entry: 0, Exit: 1, Value: 0.1}},
+	}
+}
+
+// the ask counters of a run reach its row under their own names and set no
+// run class
+func TestAskCountersReachTheRow(t *testing.T) {
+	run := &lab.Run{
+		Config: lab.Config{Flows: 1, Hops: 3, Duration: time.Second, Conversation: &lab.ConversationConfig{ARate: 200 * time.Millisecond, BRate: 200 * time.Millisecond}},
+		Conversation: &lab.ConversationRun{
+			A: []*lab.Trace{{}}, ABack: []*lab.Trace{{}}, B: []*lab.Trace{{}}, BBack: []*lab.Trace{{}},
+			Asks: 3, Answers: 1, AsksReceived: 7,
+		},
+	}
+	row, _ := analyseConversation(run, conversationLevel{traffic: "nocover"}, 10*time.Millisecond)
+	raw := encode(t, row)
+	for _, field := range []string{`"asks":3`, `"answers":1`, `"asks_received":7`} {
+		if !strings.Contains(raw, field) {
+			t.Errorf("want %s in %s", field, raw)
+		}
+	}
+	if !row.eligible() {
+		t.Errorf("the counters made the run broken, limited or unready: %s", raw)
 	}
 }
 
@@ -334,8 +356,8 @@ func TestEchoReportsNameTheirTopology(t *testing.T) {
 		v    any
 		want string
 	}{
-		{result{}, "traffic bin repeat base_seed seed suite mode rate cover_every relay_period relay_delay jitter send_mean_gap payload_bytes duration flows hops rev goos num_cpu gomaxprocs loadavg_before loadavg_after cells messages bandwidth_multiplier entry_back_multiplier relay_link_multiplier relay_link_back_multiplier auc auc_ci_low auc_ci_high auc_ci_method tpr_at_fpr_0.01 top1_accuracy undefined_pairs ci_degenerate drop_rate relay_dropped_cells relay_delayed_cells relay_delay_held_cells latency_samples unanswered latency_p50 latency_p95 latency_p99 relay_broken_circuits broken_flows flow_closed flow_closed_after relay_timed_out relay_expired relay_refused true_rank rank_counts order_index kernel auc_zero_offset auc_node_offset"},
-		{summary{}, "suite net_netns net_profile net_delay net_jitter net_loss traffic bin runs broken_runs limited_runs net_mismatch_runs net_setup_failed_runs clean_runs auc_median auc_min auc_max top1_median bandwidth_multiplier_median relay_link_multiplier_median ci_degenerate_runs latency_p50_ms_median tcp_retrans_ratio_median auc_zero_offset_median auc_node_offset_median true_rank_median rank_anonymity rank_anonymity_corrected pooled_tpr_at_fpr_0.01 pooled_negatives precision_at_1_over_f base_rate precision_at_base_rate load load_flagged_runs load_unchecked_runs load_native_runs unflagged load_note"},
+		{result{}, "traffic bin repeat base_seed seed suite link_kem mode rate cover_every relay_period relay_delay jitter send_mean_gap payload_bytes duration flows hops rev goos num_cpu gomaxprocs loadavg_before loadavg_after cells messages bandwidth_multiplier entry_back_multiplier relay_link_multiplier relay_link_back_multiplier auc auc_ci_low auc_ci_high auc_ci_method tpr_at_fpr_0.01 top1_accuracy undefined_pairs ci_degenerate drop_rate relay_dropped_cells relay_delayed_cells relay_delay_held_cells latency_samples unanswered latency_p50 latency_p95 latency_p99 relay_broken_circuits broken_flows flow_closed flow_closed_after relay_timed_out relay_expired relay_refused true_rank rank_counts order_index kernel auc_zero_offset auc_node_offset"},
+		{summary{}, "suite link_kem net_netns net_profile net_delay net_jitter net_loss traffic bin runs broken_runs limited_runs net_mismatch_runs net_setup_failed_runs clean_runs auc_median auc_min auc_max top1_median bandwidth_multiplier_median relay_link_multiplier_median ci_degenerate_runs latency_p50_ms_median tcp_retrans_ratio_median auc_zero_offset_median auc_node_offset_median true_rank_median rank_anonymity rank_anonymity_corrected pooled_tpr_at_fpr_0.01 pooled_negatives precision_at_1_over_f base_rate precision_at_base_rate load load_flagged_runs load_unchecked_runs load_native_runs unflagged load_note"},
 		{detail{}, "traffic bin entry exit scores"},
 	} {
 		got := jsonKeys(c.v)

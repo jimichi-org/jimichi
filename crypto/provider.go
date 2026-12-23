@@ -32,7 +32,9 @@ var (
 	ErrBadPublicKey = errors.New("crypto: bad public key")
 	// only the GOST sampling of DerivePair: every candidate was out of range,
 	// which happens with probability below 2^-128; memory errors stay apart
-	ErrNoScalar = errors.New("crypto: no scalar in range")
+	ErrNoScalar      = errors.New("crypto: no scalar in range")
+	ErrNoKEM         = errors.New("crypto: the suite has no KEM")
+	ErrBadCiphertext = errors.New("crypto: bad KEM ciphertext size")
 )
 
 // secrets cross this boundary as secmem buffers, never as plain slices, so a
@@ -42,6 +44,19 @@ type CryptoProvider interface {
 	HandshakeInfo() HandshakeInfo
 	NoiseDH(priv *secmem.Buffer, peerPub []byte) (*secmem.Buffer, error)
 	NoiseKDF2(ck, input *secmem.Buffer) (first, second *secmem.Buffer, err error)
+
+	// the zero value where the suite has no KEM; every operation then fails with
+	// ErrNoKEM
+	KEMInfo() KEMInfo
+	GenerateKEM() (priv *secmem.Buffer, pub []byte, err error)
+
+	// the secret is raw, as that of NoiseDH: an input of NoiseKDF2 or MixKey, not
+	// a key. The caller binds it to the transcript
+	Encapsulate(peerPub []byte) (secret *secmem.Buffer, ciphertext []byte, err error)
+
+	// a foreign or damaged ciphertext of the right size is no error but another
+	// secret, so only a tag under a key made from it tells
+	Decapsulate(priv *secmem.Buffer, ciphertext []byte) (*secmem.Buffer, error)
 
 	GenerateEphemeral() (priv *secmem.Buffer, pub []byte, err error)
 
@@ -88,18 +103,36 @@ type HandshakeInfo struct {
 
 func (h HandshakeInfo) Valid() bool {
 	for _, name := range []string{h.DHName, h.CipherName, h.HashName} {
-		if len(name) == 0 || len(name) > 64 {
+		if !noiseName(name) {
 			return false
-		}
-		for i := range name {
-			c := name[i]
-			if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
-				return false
-			}
 		}
 	}
 	return (h.PublicKeySize == 32 || h.PublicKeySize == 64) && h.DHSize == 32 && h.HashSize == 32 && h.KeySize == 32 &&
 		(h.NonceSize == 12 || h.NonceSize == 16 || h.NonceSize == 24) && h.TagSize == 16
+}
+
+// what goes into a Noise protocol name
+func noiseName(name string) bool {
+	if len(name) == 0 || len(name) > 64 {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+type KEMInfo struct {
+	Name                          string
+	PrivateKeySize, PublicKeySize int
+	CiphertextSize, SecretSize    int
+}
+
+func (k KEMInfo) Valid() bool {
+	return noiseName(k.Name) && k.PrivateKeySize > 0 && k.PublicKeySize > 0 && k.CiphertextSize > 0 && k.SecretSize == 32
 }
 
 // nonce management belongs to the caller: wire assigns one per cell and never

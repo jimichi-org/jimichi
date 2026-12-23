@@ -1,5 +1,10 @@
 package lab
 
+import (
+	"math/rand"
+	"slices"
+)
+
 // streams that must not share values, each derived from the run seed
 const (
 	streamPhases uint64 = iota + 1
@@ -36,6 +41,11 @@ const (
 	StreamConvLevels
 	// the order of the network profiles inside a block of cmd/lab
 	StreamNetOrder
+	// the silent flows of a run, the partition the flow distinguisher scores
+	// as its null, and in cmd/lab the order of levels in a repeat of a plan
+	StreamSilent
+	StreamSilentNull
+	StreamLevelOrder
 )
 
 // Derive mixes the parts into the seed with splitmix64, so neighbouring seeds,
@@ -54,4 +64,13 @@ func splitmix64(x uint64) uint64 {
 	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
 	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
 	return x ^ (x >> 31)
+}
+
+// k of flows drawn from a stream of the seed, in increasing order; the draw
+// does not depend on the traffic, so a partition of the flows by it is one of
+// the C(flows, k) alike
+func PickFlows(seed int64, stream uint64, flows, k int) []int {
+	out := rand.New(rand.NewSource(Derive(seed, stream))).Perm(flows)[:k]
+	slices.Sort(out)
+	return out
 }

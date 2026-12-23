@@ -25,6 +25,7 @@ import (
 	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/internal/fetch"
 	"github.com/jimichi-org/jimichi/internal/verify"
+	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/pki"
 )
@@ -34,12 +35,14 @@ const (
 
 	// a client at its peak locks about 19 pages, 20 on GOST, whose MixKey
 	// holds its seed and its output at once: the circuit and its link about 9,
-	// the identity and F 2, a handshake up to 5, the ratchet up to 3. With
+	// the identity and F 2, a handshake up to 5, the ratchet up to 3;
+	// about 22 on c25519 while a hybrid entry link is rebuilt. With
 	// -vault a draft not yet written adds its key and buffer, and a write while
 	// the session runs the key and the buffer of its read back: 23 at most, 24
-	// on GOST, since the first write comes before the pairing. An unlock or an
-	// init holds at most 17 before any circuit
-	minPeerMemlock = 96 << 10
+	// on GOST, since the first write comes before the pairing. The hybrid link
+	// handshake of a rebuild at that point adds 3 on c25519: 26, a sum of peaks.
+	// An unlock or an init holds at most 17 before any circuit
+	minPeerMemlock = 104 << 10
 
 	// how often one process may draw new middle hops after the first chain;
 	// past this it dials its last chain again however often that fails
@@ -77,9 +80,11 @@ var (
 
 type peerFlags struct {
 	nodes, mailbox, admin, infoPort string
-	suite, keymem, ca, mode         string
+	suite, linkKEM, keymem          string
+	ca, mode                        string
 	message, vault                  string
 	hops, count, missing            int
+	drainEvery                      int
 	fixed, auth, consistency        bool
 	harden                          bool
 	coverPuts, respond              bool
@@ -90,6 +95,7 @@ type peerFlags struct {
 // what every start of -peer settles before the identity
 type peerSetup struct {
 	p     jcrypto.CryptoProvider
+	kem   link.KEM
 	addrs []string
 	exit  int
 	trust pki.Policy
@@ -131,7 +137,7 @@ func runPeer(f peerFlags, logger *log.Logger, stop <-chan os.Signal) int {
 		logger.Printf("refusing to build the circuit: %s", peerCause(err))
 		return 1
 	}
-	logger.Printf("circuit of %d hops among %d listed nodes to the mailbox, request period %v", f.hops, len(set.addrs), f.rate)
+	logger.Printf("circuit of %d hops among %d listed nodes to the mailbox, request period %v, link_kem=%s", f.hops, len(set.addrs), f.rate, set.kem)
 
 	conv, err := startConversation(p, f, logger, id, capability, first, r.rebuild)
 	if err != nil {
@@ -213,6 +219,10 @@ func prelude(f peerFlags, logger *log.Logger) (*peerSetup, int) {
 		logger.Print(err)
 		return nil, 1
 	}
+	kem, code := chooseLinkKEM(p, f.linkKEM, logger)
+	if code != 0 {
+		return nil, code
+	}
 	addrs, exit, err := checkPeer(p, f)
 	if err != nil {
 		logger.Print(err)
@@ -226,7 +236,7 @@ func prelude(f peerFlags, logger *log.Logger) (*peerSetup, int) {
 	if !f.auth {
 		logger.Print("WARNING: -auth=false, node keys are taken unverified from whoever answers the descriptor request")
 	}
-	return &peerSetup{p: p, addrs: addrs, exit: exit, trust: trust}, 0
+	return &peerSetup{p: p, kem: kem, addrs: addrs, exit: exit, trust: trust}, 0
 }
 
 func peerRoute(set *peerSetup, f peerFlags, logger *log.Logger) *route {
@@ -239,7 +249,7 @@ func peerRoute(set *peerSetup, f peerFlags, logger *log.Logger) *route {
 			rnd: rand.Reader, now: time.Now,
 		},
 		dial: func(chain []client.Node) (conversation.Circuit, error) {
-			c, err := client.Dial(client.Config{Provider: set.p, Chain: chain, Jitter: f.jitter})
+			c, err := client.Dial(client.Config{Provider: set.p, Chain: chain, Jitter: f.jitter, LinkKEM: set.kem})
 			if err != nil {
 				return nil, err
 			}
@@ -258,6 +268,7 @@ func startConversation(p jcrypto.CryptoProvider, f peerFlags, logger *log.Logger
 		Dial:       dial,
 		Rate:       f.rate,
 		CoverPuts:  f.coverPuts,
+		DrainEvery: f.drainEvery,
 		Keepalive:  keepalive,
 		StaleAfter: staleAfter,
 		RebuildFor: rebuildFor,
@@ -363,6 +374,10 @@ func checkPeer(p jcrypto.CryptoProvider, f peerFlags) (addrs []string, exit int,
 		return nil, 0, fmt.Errorf("-missing %d: must not be negative", f.missing)
 	case f.handshakeTimeout <= 0:
 		return nil, 0, fmt.Errorf("-handshake-timeout %v: must be positive", f.handshakeTimeout)
+	case f.drainEvery != 0 && f.drainEvery != 4 && f.drainEvery != 8 && f.drainEvery != 16:
+		return nil, 0, fmt.Errorf("-drain-every %d: want 0, 4, 8 or 16", f.drainEvery)
+	case f.drainEvery != 0 && !f.coverPuts:
+		return nil, 0, fmt.Errorf("-drain-every %d: only with -cover-puts", f.drainEvery)
 	case f.mailbox == "":
 		return nil, 0, errors.New("-peer needs -mailbox, the node that keeps the queues of the conversation")
 	}

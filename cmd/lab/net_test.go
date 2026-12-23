@@ -377,7 +377,7 @@ func TestNetFlagRefusals(t *testing.T) {
 	// off linux the node part stops before the rule of -net
 	node := "runs only with -perf-parts latency"
 	if runtime.GOOS != "linux" {
-		node = "node part needs linux"
+		node = "node and middle parts need linux"
 	}
 	for _, c := range []struct {
 		args []string
