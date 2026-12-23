@@ -83,6 +83,10 @@ type Config struct {
 	// authentication
 	Peers          func(addr string) (Peer, bool)
 	AllowAnonymous bool
+
+	// the KEM of its links in both directions, which every node and client of a
+	// network must set alike; zero takes the one of the suite
+	LinkKEM link.KEM
 }
 
 type Peer = link.Peer
@@ -220,6 +224,9 @@ func New(cfg Config) (*Relay, error) {
 	}
 	if cfg.Peers != nil && !pki.ValidAddr(cfg.Addr) {
 		return nil, errors.New("relay: authenticated links need the local roster address")
+	}
+	if cfg.LinkKEM, err = cfg.LinkKEM.Resolve(cfg.Provider); err != nil {
+		return nil, fmt.Errorf("relay: %w: %w", link.ErrHandshake, err)
 	}
 	cfg.StaticPub = bytes.Clone(cfg.StaticPub)
 	cfg.Identity = bytes.Clone(cfg.Identity)
@@ -401,7 +408,7 @@ func (r *Relay) handle(conn net.Conn, src netip.Addr) {
 	}
 	lc, err := link.AcceptWithConfig(conn, r.cfg.Provider, link.AcceptConfig{
 		Local: link.Local{StaticPriv: r.cfg.StaticPriv, StaticPub: r.cfg.StaticPub, Identity: r.cfg.Identity, Addr: r.cfg.Addr},
-		Peers: r.cfg.Peers, AllowAnonymous: r.cfg.AllowAnonymous,
+		Peers: r.cfg.Peers, AllowAnonymous: r.cfg.AllowAnonymous, KEM: r.cfg.LinkKEM,
 	})
 	r.handshakeDone(src)
 	if err != nil {
@@ -784,8 +791,6 @@ func (r *Relay) extend(c *circuit, layer *wire.SetupLayer, index int) error {
 	var peer Peer
 	if r.cfg.Peers != nil {
 		known, ok := r.cfg.Peers(layer.NextAddr)
-		// link.Dial reads a missing key as an anonymous link, so an empty one
-		// counts as unknown
 		if !ok || len(known.LinkPub) == 0 {
 			r.stats.add(&r.stats.RefusedExtend)
 			return errNotPeer
@@ -813,14 +818,13 @@ func (r *Relay) extend(c *circuit, layer *wire.SetupLayer, index int) error {
 	}
 	// KK binds both roster identities and static keys before the setup leaves;
 	// the explicit baseline has no peer roster and uses NN
-	var conn *link.Conn
+	dial := link.DialConfig{Anonymous: true, KEM: r.cfg.LinkKEM}
 	if r.cfg.Peers != nil {
-		conn, err = link.DialPeer(raw, r.cfg.Provider, link.Local{
+		dial = link.DialConfig{Local: &link.Local{
 			StaticPriv: r.cfg.StaticPriv, StaticPub: r.cfg.StaticPub, Identity: r.cfg.Identity, Addr: r.cfg.Addr,
-		}, peer)
-	} else {
-		conn, err = link.Dial(raw, r.cfg.Provider, nil, nil)
+		}, Peer: peer, KEM: r.cfg.LinkKEM}
 	}
+	conn, err := link.DialWithConfig(raw, r.cfg.Provider, dial)
 	if err != nil {
 		if errors.Is(err, link.ErrHandshake) {
 			r.stats.add(&r.stats.FailedExtend)

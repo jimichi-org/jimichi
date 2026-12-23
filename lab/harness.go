@@ -13,6 +13,7 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/relay"
 )
 
@@ -426,6 +427,7 @@ func Execute(cfg Config) (*Run, error) {
 			Rate:      cfg.Rate,
 			CoverRate: cfg.CoverEvery,
 			Jitter:    cfg.Jitter,
+			LinkKEM:   LinkKEM,
 			Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				var d net.Dialer
 				conn, err := d.DialContext(ctx, network, addr)
@@ -912,6 +914,10 @@ func startRelayAt(host string, provider jcrypto.CryptoProvider, period time.Dura
 	return startRelayWith(host, provider, nodeTiming{period: period}, deliver, observed, dial, nil)
 }
 
+// LinkKEM of every node and client of the harness: the recorded series ran over
+// the classical link, and rows stay comparable with them only on the same one
+const LinkKEM = link.KEMNone
+
 type nodeTiming struct{ period, delay time.Duration }
 
 func startRelayWith(host string, provider jcrypto.CryptoProvider, timing nodeTiming, deliver relay.Deliver, observed bool, dial func(context.Context, string, string) (net.Conn, error), wrap func(net.Listener) net.Listener) (*node, error) {
@@ -921,6 +927,7 @@ func startRelayWith(host string, provider jcrypto.CryptoProvider, timing nodeTim
 	}
 	cfg := relay.Config{
 		AllowAnonymous: true,
+		LinkKEM:        LinkKEM,
 		Provider:       provider,
 		StaticPriv:     priv,
 		StaticPub:      pub,

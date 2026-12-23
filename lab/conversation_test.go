@@ -49,7 +49,7 @@ func probeRate(t *testing.T, s jcrypto.Suite) time.Duration {
 		defer stopNode(n)
 		chain = append([]client.Node{{Addr: n.addr, StaticPub: n.pub}}, chain...)
 	}
-	cl, err := client.Dial(client.Config{Provider: p, Chain: chain})
+	cl, err := client.Dial(client.Config{Provider: p, Chain: chain, LinkKEM: LinkKEM})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,7 +6,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/jimichi-org/jimichi/link"
 )
+
+// the classical link of the recorded series: the assay looks for cell keys only
+const linkKEM = link.KEMNone
 
 type Protection struct {
 	RequestedPolicy            string `json:"requested_policy"`

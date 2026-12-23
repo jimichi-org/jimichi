@@ -112,7 +112,7 @@ func TestClassicalLinkGolden(t *testing.T) {
 				wa, wb := &written{Conn: a}, &written{Conn: b}
 				accepted := make(chan *Conn, 1)
 				go func() {
-					c, err := AcceptWithConfig(wb, &fixedProvider{base, t, k.ER, k.EPubR}, AcceptConfig{Local: r, AllowAnonymous: true,
+					c, err := AcceptWithConfig(wb, &fixedProvider{base, t, k.ER, k.EPubR}, AcceptConfig{Local: r, AllowAnonymous: true, KEM: KEMNone,
 						Peers: func(string) (Peer, bool) { return Peer{LinkPub: i.StaticPub, Identity: i.Identity}, true }})
 					if err != nil {
 						t.Error(err)
@@ -124,11 +124,11 @@ func TestClassicalLinkGolden(t *testing.T) {
 				var c *Conn
 				switch mode {
 				case modeAnonymous:
-					c, err = Dial(wa, p, nil, nil)
+					c, err = DialWithConfig(wa, p, DialConfig{Anonymous: true, KEM: KEMNone})
 				case modeClient:
-					c, err = Dial(wa, p, r.StaticPub, r.Identity)
+					c, err = DialWithConfig(wa, p, DialConfig{Peer: Peer{LinkPub: r.StaticPub, Identity: r.Identity}, KEM: KEMNone})
 				default:
-					c, err = DialPeer(wa, p, i, Peer{LinkPub: r.StaticPub, Identity: r.Identity})
+					c, err = DialWithConfig(wa, p, DialConfig{Local: &i, Peer: Peer{LinkPub: r.StaticPub, Identity: r.Identity}, KEM: KEMNone})
 				}
 				if err != nil {
 					t.Fatal(err)

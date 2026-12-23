@@ -16,11 +16,9 @@ import (
 )
 
 const (
-	handshakeVersion = 4
-	handshakeSize    = 528
-	modeAnonymous    = 0
-	modeClient       = 1
-	modePeer         = 2
+	modeAnonymous = 0
+	modeClient    = 1
+	modePeer      = 2
 )
 
 var (
@@ -28,6 +26,8 @@ var (
 	ErrFrame     = errors.New("link: frame did not open")
 
 	errIdentityWithoutKey = errors.New("link: an identity needs the link key it goes with")
+	errNoLinkKey          = errors.New("link: no link key of the peer, and the dial is not anonymous")
+	errAnonymousWithKeys  = errors.New("link: an anonymous dial takes no keys")
 )
 
 type Peer struct {
@@ -46,6 +46,16 @@ type AcceptConfig struct {
 	Local          Local
 	Peers          func(string) (Peer, bool)
 	AllowAnonymous bool
+	KEM            KEM
+}
+
+type DialConfig struct {
+	// nil outside KK
+	Local *Local
+	Peer  Peer
+	// without it a missing link key of the peer is an error
+	Anonymous bool
+	KEM       KEM
 }
 
 type borrowedStatic struct {
@@ -65,24 +75,32 @@ func (k borrowedStatic) NoiseDH(remote []byte) (*secmem.Buffer, error) {
 }
 
 func Dial(raw net.Conn, p jcrypto.CryptoProvider, peerStatic, peerIdentity []byte) (*Conn, error) {
-	if peerStatic == nil && len(peerIdentity) > 0 {
-		if raw != nil {
-			_ = raw.Close()
-		}
-		return nil, handshakeError(errIdentityWithoutKey)
-	}
-	mode := byte(modeAnonymous)
-	if peerStatic != nil {
-		mode = modeClient
-	}
-	return dial(raw, p, mode, Local{}, Peer{LinkPub: peerStatic, Identity: peerIdentity})
+	return DialWithConfig(raw, p, DialConfig{
+		Peer: Peer{LinkPub: peerStatic, Identity: peerIdentity}, Anonymous: peerStatic == nil,
+	})
 }
 
 func DialPeer(raw net.Conn, p jcrypto.CryptoProvider, local Local, peer Peer) (*Conn, error) {
-	return dial(raw, p, modePeer, local, peer)
+	return DialWithConfig(raw, p, DialConfig{Local: &local, Peer: peer})
 }
 
-func dial(raw net.Conn, p jcrypto.CryptoProvider, mode byte, local Local, peer Peer) (result *Conn, resultErr error) {
+func (cfg DialConfig) mode() (byte, error) {
+	switch {
+	case len(cfg.Peer.LinkPub) == 0 && len(cfg.Peer.Identity) > 0:
+		return 0, errIdentityWithoutKey
+	case cfg.Anonymous && (cfg.Local != nil || len(cfg.Peer.LinkPub) > 0):
+		return 0, errAnonymousWithKeys
+	case cfg.Anonymous:
+		return modeAnonymous, nil
+	case len(cfg.Peer.LinkPub) == 0:
+		return 0, errNoLinkKey
+	case cfg.Local != nil:
+		return modePeer, nil
+	}
+	return modeClient, nil
+}
+
+func DialWithConfig(raw net.Conn, p jcrypto.CryptoProvider, cfg DialConfig) (result *Conn, resultErr error) {
 	defer func() {
 		if result == nil && raw != nil {
 			_ = raw.Close()
@@ -91,43 +109,47 @@ func dial(raw net.Conn, p jcrypto.CryptoProvider, mode byte, local Local, peer P
 	if raw == nil {
 		return nil, ErrHandshake
 	}
-	local, peer = snapshotLocal(local), snapshotPeer(peer)
-	n, tag, err := handshakeSizes(p)
+	mode, err := cfg.mode()
 	if err != nil {
 		return nil, handshakeError(err)
 	}
-	if mode != modeAnonymous && !validPeer(peer, n) {
+	var local Local
+	if cfg.Local != nil {
+		local = snapshotLocal(*cfg.Local)
+	}
+	peer := snapshotPeer(cfg.Peer)
+	f, err := formatOf(p, cfg.KEM)
+	if err != nil {
+		return nil, handshakeError(err)
+	}
+	if mode != modeAnonymous && !validPeer(peer, f.pub) {
 		return nil, handshakeError(jcrypto.ErrBadPublicKey)
 	}
 	selector := ""
 	if mode == modePeer {
-		if !validLocal(local, n) || !pki.ValidAddr(local.Addr) {
+		if !validLocal(local, f.pub) || !pki.ValidAddr(local.Addr) {
 			return nil, ErrHandshake
 		}
 		selector = local.Addr
 	}
-	header := append([]byte{handshakeVersion, mode, byte(len(selector))}, selector...)
-	firstTag := tag
-	if mode == modeAnonymous {
-		firstTag = 0
-	}
-	hs, err := newHandshake(p, mode, true, local, peer, header, handshakeSize-n-tag)
+	header := append([]byte{f.version, mode, byte(len(selector))}, selector...)
+	hs, err := newHandshake(p, f, mode, true, local, peer, header)
 	if err != nil {
 		return nil, handshakeError(err)
 	}
 	defer hs.Close()
-	message, err := hs.WriteMessage(make([]byte, handshakeSize-len(header)-n-firstTag))
+	message, err := hs.WriteMessage(make([]byte, f.firstPayload(mode, len(header))))
 	if err != nil {
 		return nil, handshakeError(err)
 	}
 	flight := append(header, message...)
-	if len(flight) != handshakeSize {
+	if len(flight) != f.size {
 		return nil, ErrHandshake
 	}
 	if err := writeFull(raw, flight); err != nil {
 		return nil, handshakeError(err)
 	}
-	answer, err := readFlight(raw)
+	answer, err := readFlight(raw, f.size)
 	if err != nil {
 		return nil, handshakeError(err)
 	}
@@ -153,11 +175,11 @@ func AcceptWithConfig(raw net.Conn, p jcrypto.CryptoProvider, cfg AcceptConfig) 
 		return nil, ErrHandshake
 	}
 	cfg.Local = snapshotLocal(cfg.Local)
-	n, tag, err := handshakeSizes(p)
+	f, err := formatOf(p, cfg.KEM)
 	if err != nil {
 		return nil, handshakeError(err)
 	}
-	flight, err := readFirstFlight(raw)
+	flight, err := readFirstFlight(raw, f)
 	if err != nil {
 		return nil, handshakeError(err)
 	}
@@ -170,11 +192,11 @@ func AcceptWithConfig(raw net.Conn, p jcrypto.CryptoProvider, cfg AcceptConfig) 
 		}
 		local = Local{}
 	case modeClient:
-		if !validLocal(local, n) {
+		if !validLocal(local, f.pub) {
 			return nil, ErrHandshake
 		}
 	case modePeer:
-		if !validLocal(local, n) || cfg.Peers == nil || selectorSize == 0 {
+		if !validLocal(local, f.pub) || cfg.Peers == nil || selectorSize == 0 {
 			return nil, ErrHandshake
 		}
 	default:
@@ -190,15 +212,11 @@ func AcceptWithConfig(raw net.Conn, p jcrypto.CryptoProvider, cfg AcceptConfig) 
 		var ok bool
 		peer, ok = cfg.Peers(selector)
 		peer = snapshotPeer(peer)
-		if !ok || !validPeer(peer, n) {
+		if !ok || !validPeer(peer, f.pub) {
 			return nil, ErrHandshake
 		}
 	}
-	firstTag := tag
-	if mode == modeAnonymous {
-		firstTag = 0
-	}
-	hs, err := newHandshake(p, mode, false, local, peer, header, handshakeSize-len(header)-n-firstTag)
+	hs, err := newHandshake(p, f, mode, false, local, peer, header)
 	if err != nil {
 		return nil, handshakeError(err)
 	}
@@ -206,28 +224,17 @@ func AcceptWithConfig(raw net.Conn, p jcrypto.CryptoProvider, cfg AcceptConfig) 
 	if _, err := hs.ReadMessage(flight[len(header):]); err != nil {
 		return nil, handshakeError(err)
 	}
-	answer, err := hs.WriteMessage(make([]byte, handshakeSize-n-tag))
+	answer, err := hs.WriteMessage(make([]byte, f.secondPayload()))
 	if err != nil {
 		return nil, handshakeError(err)
 	}
-	if len(answer) != handshakeSize {
+	if len(answer) != f.size {
 		return nil, ErrHandshake
 	}
 	if err := writeFull(raw, answer); err != nil {
 		return nil, handshakeError(err)
 	}
 	return finish(raw, p, hs, false)
-}
-
-func handshakeSizes(p jcrypto.CryptoProvider) (int, int, error) {
-	info, err := handshakeInfo(p)
-	if err != nil {
-		return 0, 0, err
-	}
-	if 3+wire.AddrSize+info.PublicKeySize+info.TagSize >= handshakeSize {
-		return 0, 0, ErrHandshake
-	}
-	return info.PublicKeySize, info.TagSize, nil
 }
 
 func snapshotPeer(peer Peer) Peer {
@@ -239,22 +246,27 @@ func snapshotLocal(local Local) Local {
 	return local
 }
 
-func readFlight(r io.Reader) ([]byte, error) {
-	flight := make([]byte, handshakeSize)
+func readFlight(r io.Reader, size int) ([]byte, error) {
+	flight := make([]byte, size)
 	if _, err := io.ReadFull(r, flight); err != nil {
 		return nil, err
 	}
 	return flight, nil
 }
-func readFirstFlight(r io.Reader) ([]byte, error) {
-	flight := make([]byte, handshakeSize)
-	if _, err := io.ReadFull(r, flight[:3]); err != nil {
+
+// the buffer of the whole message waits for a header worth it, so a silent or a
+// foreign connection costs three bytes
+func readFirstFlight(r io.Reader, f format) ([]byte, error) {
+	head := make([]byte, 3)
+	if _, err := io.ReadFull(r, head); err != nil {
 		return nil, err
 	}
-	mode, n := flight[1], int(flight[2])
-	if flight[0] != handshakeVersion || mode > modePeer || n > wire.AddrSize || mode != modePeer && n != 0 || mode == modePeer && n == 0 {
+	mode, n := head[1], int(head[2])
+	if head[0] != f.version || mode > modePeer || n > wire.AddrSize || mode != modePeer && n != 0 || mode == modePeer && n == 0 {
 		return nil, ErrHandshake
 	}
+	flight := make([]byte, f.size)
+	copy(flight, head)
 	if _, err := io.ReadFull(r, flight[3:]); err != nil {
 		return nil, err
 	}
@@ -285,8 +297,11 @@ func handshakePrologue(p jcrypto.CryptoProvider, mode byte, header, initiator, r
 	return out
 }
 
-func newHandshake(p jcrypto.CryptoProvider, mode byte, initiator bool, local Local, peer Peer, header []byte, payloadSize int) (*noise.HandshakeState, error) {
-	patterns := []noise.Pattern{noise.NN, noise.NK, noise.KK}
+func newHandshake(p jcrypto.CryptoProvider, f format, mode byte, initiator bool, local Local, peer Peer, header []byte) (*noise.HandshakeState, error) {
+	payloadSize := f.firstPayload(mode, len(header))
+	if initiator {
+		payloadSize = f.secondPayload()
+	}
 	var localStatic noise.DHStatic
 	var remote, initiatorIdentity, responderIdentity []byte
 	if mode != modeAnonymous {
@@ -308,7 +323,7 @@ func newHandshake(p jcrypto.CryptoProvider, mode byte, initiator bool, local Loc
 		}
 	}
 	return noise.NewNoise(noise.NoiseConfig{
-		Provider: p, Pattern: patterns[mode],
+		Provider: p, Pattern: f.patterns[mode],
 		Initiator: initiator, Local: localStatic, RemoteStatic: remote,
 		Prologue: handshakePrologue(p, mode, header, initiatorIdentity, responderIdentity),
 		AcceptPayload: func(payload []byte) bool {
@@ -326,6 +341,10 @@ func newHandshake(p jcrypto.CryptoProvider, mode byte, initiator bool, local Loc
 }
 
 func finish(raw net.Conn, p jcrypto.CryptoProvider, hs *noise.HandshakeState, initiator bool) (*Conn, error) {
+	frame, err := FrameSize(p)
+	if err != nil {
+		return nil, handshakeError(err)
+	}
 	i2r, r2i, _, err := hs.SplitTransport()
 	if err != nil {
 		return nil, handshakeError(err)
@@ -334,7 +353,7 @@ func finish(raw net.Conn, p jcrypto.CryptoProvider, hs *noise.HandshakeState, in
 	if !initiator {
 		send, recv = r2i, i2r
 	}
-	return &Conn{raw: raw, send: send, recv: recv, frame: handshakeSize, buf: make([]byte, handshakeSize), confirmed: initiator}, nil
+	return &Conn{raw: raw, send: send, recv: recv, frame: frame, buf: make([]byte, frame), confirmed: initiator}, nil
 }
 
 func writeFull(w io.Writer, b []byte) error {
