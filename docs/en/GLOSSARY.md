@@ -13,6 +13,9 @@ English | [Русский](../ru/GLOSSARY.md)
 | Rogue node | a node the adversary holds: a compromised one or one inserted with a valid certificate |
 | Fixed chain | the first nodes of the list in the listed order instead of a random choice, for measurements that need a known path |
 | Ephemeral key | a key that lives for one session; its buffer is zeroed afterwards, while the copies the libraries made stay on the heap until that memory is reused (CRYPTO, "Known gaps") |
+| KEM | key encapsulation mechanism: from the public key of the recipient the sender makes a secret and a ciphertext, and the recipient gets the same secret out of the ciphertext with the private key (CRYPTO, "KEM") |
+| ML-KEM | the lattice KEM of FIPS 203; ML-KEM-1024 in the c25519 suite, the GOST suite has no KEM |
+| Hybrid | an exchange whose key is derived from two secrets, a classical agreement and a KEM, so that exposing the key takes breaking both halves |
 | UKM | the VKO factor binding an agreed secret to a session; in the GOST suite it is the first 8 bytes of the transcript hash |
 | Transcript | the public data of one key exchange in an unambiguous layout: the version, the parameters of the exchange, the public keys of both sides and, when nodes are authenticated, the identity key of the node (CRYPTO, "Key derivation") |
 | Key context | the transcript hash together with the suite (Context); it enters every agreement and every key derivation, and the provider derives no key without it |
