@@ -705,6 +705,29 @@ func jsonNumber(v any) string {
 	return string(b)
 }
 
+// a latency run whose setup the profile failed stays in the line of its hops: 1
+// run, broken by its setup, none clean
+func TestPerfFailedSetupStaysInItsLine(t *testing.T) {
+	s := &standIn{failRun: 1}
+	s.install(t)
+	plan := testPlan([]string{"latency"}, []string{"heap"}, nil, nil, nil, 1)
+	plan.quiet, plan.duration, plan.net = time.Millisecond, time.Second, netCtx{profile: netProfile(t, "wan30"), explicit: true}
+	cell := plan.cells()[1]
+	row, err := runPerfCell(plan, perfEnv{}, cell, 0, nil)
+	if err != nil || !row.NetSetupFailed {
+		t.Fatalf("row %s, err %v", encode(t, row), err)
+	}
+	for i, l := range summarisePerf([]perfRow{row}, plan).Lines {
+		want := 0
+		if i == 1 {
+			want = 1
+		}
+		if l.Runs != want || l.BrokenRuns != want || l.NetSetupFailedRuns != want || l.CleanRuns != 0 {
+			t.Errorf("line %d: %s, want %d failed runs", i, encode(t, l), want)
+		}
+	}
+}
+
 // the third run, order 1 of repeat 0 after the warmup and order 0, fails in
 // its last snapshot: the abort names that run, the report keeps the two rows
 // before it and the summary carries the failure

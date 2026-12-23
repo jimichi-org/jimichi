@@ -560,11 +560,15 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		defer restore(p.allowed)
 		row.GOMAXPROCS = runtime.GOMAXPROCS(0)
 	}
+	// the step is in the row before the run, so a run that failed under its
+	// profile is counted in the line of its own cell
 	switch c.part {
 	case "latency":
+		row.Hops, row.Flows = intp(c.hops), intp(p.flows)
 		cfg.Flows, cfg.SendEvery, cfg.KeyMem = p.flows, p.send, keymem
 		warmup = 0
 	case "chain":
+		row.Hops, row.Flows, row.Inflight = intp(c.hops), intp(c.flows), intp(p.inflight)
 		cfg.Flows, cfg.Window, cfg.FullPayload, cfg.KeyMem = c.flows, p.inflight, true, keymem
 	case "node", "middle":
 		nodeCPUs = p.topo.Node[:c.cores]
@@ -683,7 +687,6 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	window := to - from
 	switch c.part {
 	case "latency":
-		row.Hops, row.Flows = intp(c.hops), intp(p.flows)
 		l := &perfLatency{SendMeanGap: p.send.String(), Duration: p.duration.String(), LatencySamples: len(run.Latency)}
 		for q, dst := range map[float64]**float64{0.5: &l.P50, 0.95: &l.P95, 0.99: &l.P99} {
 			if v, ok := metrics.TailPercentile(run.Latency, q); ok {
@@ -692,7 +695,6 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		}
 		row.perfLatency = l
 	case "chain":
-		row.Hops, row.Flows, row.Inflight = intp(3), intp(c.flows), intp(p.inflight)
 		counts := metrics.CountsWithin(run.Completed, run.EchoFlow, c.flows, from, to)
 		echoes := 0
 		for _, n := range counts {
