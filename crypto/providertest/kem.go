@@ -2,6 +2,7 @@ package providertest
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"testing"
 
@@ -182,6 +183,68 @@ func testKEMBadInput(t *testing.T, p jcrypto.CryptoProvider) {
 			t.Fatalf("a public key %s: %v, want %v", name, err, jcrypto.ErrBadPublicKey)
 		}
 	}
+}
+
+// the link chains the raw secret as MixKey(K) = NoiseKDF2(ck, K): both sides of
+// an exchange get one pair of outputs, and each input alone changes it
+func testKEMFeedsNoise(t *testing.T, p jcrypto.CryptoProvider) {
+	if !p.KEMInfo().Valid() {
+		t.Skip("the suite has no KEM")
+	}
+	mix := func(ck, in *secmem.Buffer) (next, key []byte) {
+		t.Helper()
+		a, b, err := p.NoiseKDF2(ck, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Release()
+		defer b.Release()
+		return bytes.Clone(a.Bytes()), bytes.Clone(b.Bytes())
+	}
+	priv, pub := mustKEM(t, p)
+	defer priv.Release()
+	sent, ct := mustEncapsulate(t, p, pub)
+	defer sent.Release()
+	got := mustDecapsulate(t, p, priv, ct)
+	defer got.Release()
+	other, _ := mustEncapsulate(t, p, pub)
+	defer other.Release()
+	ck, otherCK := fixedSecret(t, 1, 32), fixedSecret(t, 33, 32)
+	defer ck.Release()
+	defer otherCK.Release()
+
+	next, key := mix(ck, sent)
+	if n, k := mix(ck, got); !bytes.Equal(n, next) || !bytes.Equal(k, key) {
+		t.Fatal("the two sides of a KEM chain to different keys")
+	}
+	for name, in := range map[string][2]*secmem.Buffer{"another secret": {ck, other}, "another chain key": {otherCK, sent}} {
+		if n, k := mix(in[0], in[1]); bytes.Equal(n, next) || bytes.Equal(k, key) {
+			t.Fatalf("%s left an output as it was", name)
+		}
+	}
+
+	// the step ekem1 of the KK handshake with both identities in
+	// noise/testdata/hybrid.json: ck after ee, K and ck after ekem1
+	chain, secret := hexSecret(t, "b66163d2b4cf0b13c296efe3f776f879a1d3bda2d77edf794eac9575a6a0cec9"),
+		hexSecret(t, "490d409cef6b825f9f09ea373335e88a690309e96bd50d611b0f821214c5aa63")
+	defer chain.Release()
+	defer secret.Release()
+	if n, _ := mix(chain, secret); hex.EncodeToString(n) != "f1ad09a735b75663c043e95daac00c7909f4f2b5bf71958f1ae7ed438a3a60f9" {
+		t.Fatalf("the chain key after ekem1 is %x", n)
+	}
+}
+
+func hexSecret(t *testing.T, s string) *secmem.Buffer {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := secmem.NewFrom(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // refused before any argument is looked at, and without an allocation

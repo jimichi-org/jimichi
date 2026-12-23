@@ -358,7 +358,8 @@ Setup: the client and the node build the same `ctx = NewContext(p, "setup", ...)
 A node holding two onion keys builds a context for each of them: a
 layer built for the key of one epoch does not open under the key of another.
 
-The link delegates every agreement, hash operation and Split to the shared noise machine:
+The link delegates every agreement, hash operation and Split to the shared noise machine. The
+classical patterns, on GOST and on c25519 with the KEM of the link off:
 
 | Pattern | First message | Second message |
 |---|---|---|
@@ -371,6 +372,7 @@ uses `NoiseKDF2(ck, nil)` and creates both direction AEADs transactionally. Tran
 nonce 0 with zero prefix and LE64 counter. The responder cannot send before authenticating the
 initiator's first transport frame, including padding. Its early write returns `ErrUnconfirmed`.
 The second handshake flight confirms the responder to the initiator. No extra flight is added.
+The hybrid patterns, the default on c25519, add the KEM tokens: "Hybrid link handshake".
 
 The key pair check, exchange `relay/keycheck`: the node generates a one-time pair and, under a
 context made of the public key being checked and the one-time public key, agrees a secret from
@@ -397,8 +399,8 @@ or PasswordKey, and the source checks of noise, e2e and conversation hold this.
 - The scheme version (now `v2`) changes with any change to the transcript layout, to the
   formulas, or to the name or size of an existing purpose. Versions are not compatible with each
   other, and there is no version negotiation: nodes and clients are updated together. KDF
-  version v2 is separate from link handshake version 0x04; the cell version byte (wire.Version)
-  does not change with the handshake.
+  version v2 is separate from the link handshake version (0x04 classical, 0x05 hybrid); the cell
+  version byte (wire.Version) does not change with the handshake.
 - A new purpose does not change the version: it adds a row to the label table and a golden
   vector in crypto/providertest.
 - Golden vectors in crypto/providertest pin Agree, MixKey, DeriveKey and transcripts on fixed
@@ -448,8 +450,8 @@ The KEM operations have arguments and errors of their own, listed under "KEM".
 ## KEM
 
 Only c25519 has a key encapsulation mechanism: ML-KEM-1024 of FIPS 203 from crypto/mlkem of the
-standard library. No protocol of the system calls it now: the link handshake stays classical, a
-hybrid one is planned ([#75](https://github.com/jimichi-org/jimichi/issues/75)).
+standard library. The link handshake calls it ("Hybrid link handshake"); circuit setup, the
+end-to-end layer and the signatures stay classical.
 
 | KEMInfo | c25519 | GOST |
 |---|---|---|
@@ -712,13 +714,114 @@ allows 65519 plaintext transport bytes. Oversize input fails before processing o
 It is shared by actual links, handshake cipher operations and tagged standard-vector transport.
 Both split methods commit only after complete success and release handshake secrets. Statics
 remain borrowed. Patterns and persistent public state are copied; only canonical NN/NK/KK are
-accepted. Production rejects external MixHash and Bound calls.
+accepted, and their hfs variants where the suite has a KEM. Production rejects external MixHash and
+Bound calls.
 
 The `noisevectors` adapter changes only fixed ephemeral inputs, AEAD to standard ChaChaPoly,
 and cipher metadata. Public `NewNoise` and `SplitTransport` run the same production transitions
 for Cacophony NN/NK/KK ciphertexts, final hash and transport vectors. Independent fixtures use
 both production providers directly. These composition checks do not independently prove the
 primitives, and standard vectors do not validate GOST.
+
+### Hybrid link handshake
+
+On c25519 the link handshake is hybrid by default: one ML-KEM-1024 exchange on an ephemeral key joins
+the X25519 agreements. The construction is the Hybrid Forward Secrecy extension
+([noise_hfs_spec](https://github.com/noiseprotocol/noise_hfs_spec), revision 1, sections 4 and 5; its
+status is unofficial/unstable): the tokens e1 and ekem1 in the same patterns. The measure is switched
+by the KEM of the link (the flag -link-kem: suite, mlkem1024, none); GOST has no KEM and its link stays
+as it was.
+
+| Pattern | Pre-messages | First message | Second message |
+|---|---|---|---|
+| NNhfs | none | e, e1 | e, ee, ekem1 |
+| NKhfs | <- s | e, es, e1 | e, ee, ekem1 |
+| KKhfs | -> s, <- s | e, es, e1, ss | e, ee, ekem1, se |
+
+| Token | Sender | Receiver |
+|---|---|---|
+| e1 | (seed, ek) = GenerateKEM; send EncryptAndHash(ek) | ek = DecryptAndHash |
+| ekem1 | (K, ct) = Encapsulate(ek); send EncryptAndHash(ct); then MixKey(K) | ct = DecryptAndHash; K = Decapsulate(seed, ct); MixKey(K) |
+
+The name is `Noise_<NN|NK|KK>hfs_25519+MLKEM1024_JimichiXChaChaPoly_SHA256`. MixKey(K) is the same
+`NoiseKDF2(ck, K)` the agreements use; there is no combiner of our own.
+
+h and ck step by step, H = SHA-256, Enc(n, x) = the AEAD under the current k, number n and AD = h:
+
+| Step | ck, k | h |
+|---|---|---|
+| start | ck = h = H(name) | H(h, prologue); NK: H(h, S_R); KK: H(h, S_I), H(h, S_R) |
+| e | | H(h, e_I) |
+| es (NK, KK) | NoiseKDF2(ck, DH), n = 0 | |
+| e1 | | c1 = Enc(0, ek), H(h, c1); NN has no key yet: H(h, ek) |
+| ss (KK) | NoiseKDF2(ck, DH), n = 0 | |
+| payload 1 | | c2 = Enc(n, zeros), n = 1 in NK and 0 in KK, H(h, c2); in NN the zeros are clear |
+| e | | H(h, e_R) |
+| ee | NoiseKDF2(ck, DH), n = 0 | |
+| ekem1 | after sending, NoiseKDF2(ck, K), n = 0 | c3 = Enc(0, ct) under the key from ee, H(h, c3) |
+| se (KK) | NoiseKDF2(ck, DH), n = 0 | |
+| payload 2 | | c4 = Enc(0, zeros), H(h, c4) |
+| Split | i2r, r2i = NoiseKDF2(ck, nil) | SID = h |
+
+- The KK order follows the text of section 5: e1 goes after the first token that gives a key, "so that
+  the public key will be encrypted". The IKhfs row of the table in that section agrees; its KKhfs row
+  (e, e1, es, ss) does not, and under it ek would travel in the clear. The word "hfs" where the text
+  means e1 is a misprint. The order of the table gives the same Split keys and another h, so the tests
+  compare h and the messages, not the keys alone.
+- Section 4 does not state the order inside ekem1. It is derived: the receiver needs ct before MixKey,
+  so ct opens under the earlier key, and the sender encrypts it before MixKey.
+- ek and ct enter h and do not enter ck. K itself depends on ek (FIPS 203, algorithm 17). A substituted
+  ek or ct is caught by the tag c4 before the initiator gets a link.
+- The initiator does not confirm the SID of the responder: the first frame opens with empty associated
+  data and confirms ck only. The SID of a responder must not serve as a channel binding; link drops it.
+- One attempt per seed. When the initiator of a hybrid handshake does not take the second message, for
+  whatever reason, the state is closed: seed, e, ck and k are released, and a retry returns ErrState. An
+  ephemeral pair serves one execution (SP 800-227, 4.2). This is the exception to the rule that a
+  refusal changes nothing; the classical patterns and the end-to-end layer allow a retry as before.
+- The modulus of ek is checked in Encapsulate, when the answer is written. In NK and KK garbage never
+  reaches the KEM: a tag fails first. The first NN message has no tag, and any message with a valid ek
+  costs the responder one encapsulation.
+
+Lifetimes: the seed lives in secmem from the writing of the first message to the reading of the second,
+K only until MixKey; both are released on completion, on an error and on Close. Copies inside the
+library remain ("Known gaps").
+
+The security argument, with C the ck before ekem1; the step NoiseKDF2(C, K) starts with PRK = HMAC(C, K):
+
+| | The curve falls, ML-KEM holds | ML-KEM falls, X25519 holds |
+|---|---|---|
+| The adversary knows | the recording, every agreement, C, ek, ct | the recording and K |
+| Step 1 | K is indistinguishable from random: IND-CCA2 (FIPS 203, 3.2) | C is pseudorandom after ee, the assumption Noise already makes |
+| Step 2 | the secret is the HMAC message, the key C is known and always 32 bytes: HMAC as a swap-PRF ([eprint 2023/861](https://eprint.iacr.org/2023/861), theorem 11) | the secret is the HMAC key: an ordinary PRF (the same paper, theorem 10) |
+| Step 3 | se, Split and the frame keys: a PRF on a secret ck | the same |
+| Result | the frame keys stay closed | no worse than the classical link |
+
+A combiner over the ciphertexts (SP 800-227, 4.6.3) is not needed: no hybrid KEM is offered outside, an
+ML-KEM pair serves one handshake, and a changed ek or ct breaks h. No "NIST-approved combiner" is
+claimed: Noise extracts the secrets along a chain, not all at once (SP 800-227, 4.6.2). The nearest
+published results are the nested combiner N ([eprint 2018/903](https://eprint.iacr.org/2018/903), 3.3)
+and PQNoise ([eprint 2022/539](https://eprint.iacr.org/2022/539)); neither covers these patterns
+literally.
+
+Assumptions:
+- no proof of NKhfs and KKhfs themselves with X25519 and ML-KEM was found; the argument above is a
+  composition;
+- HMAC-SHA-256 is a PRF both by its key and by its message, against a quantum adversary as well;
+- XChaCha20-Poly1305 stands in for a Noise cipher, as in the classical profile;
+- HFS is not a standard; the KK order and the order inside ekem1 are chosen as stated above;
+- the generator of the OS is sound: GenerateKEM and Encapsulate draw from crypto/rand, and the strength
+  of at least 256 bits FIPS 203 (3.3) requires for ML-KEM-1024 is not checked;
+- static keys are not hidden from an adversary who broke the curve: ek is encrypted under the key from
+  es, so the tag c1 tests a candidate node key. This reveals nothing new: the KK address is clear in the
+  header and the address of a node is visible as its IP;
+- the authentication of a node stays on X25519 and Ed25519. The measure does not stop an adversary who
+  breaks the curve during the handshake: that takes post-quantum signatures
+  ([#259](https://github.com/jimichi-org/jimichi/issues/259)) and a static KEM in NK and KK.
+
+Known answers: the full messages, h and ck after every token and the Split keys of the three patterns
+were computed by a separate Python implementation (FIPS 203 from the text of the standard, X25519 and
+ChaCha20-Poly1305 of the cryptography package) and are kept in noise/testdata/hybrid.json; the link
+tests pin the same handshakes under the real prologue.
 
 ### KK handshake
 
@@ -1078,7 +1181,9 @@ multiplication. The cost is the same as for a check by the tag of a region: one 
   allows, four more that it gives back right before it makes the next key: one for the key,
   three for its key pair check. It takes them at start, after the pair checks of its keys, after
   each rotation and, if there was no room then, again once the replaced key is released. It does
-  not take a new onion key whose page is not locked.
+  not take a new onion key whose page is not locked. The limit is sized for one setup at a time: a
+  foreign handshake running along with a circuit extension is outside it, with the KEM of the link and
+  without it.
 - Every measure is switched by configuration, so its contribution can be measured:
 
 | Flag | What it turns on |

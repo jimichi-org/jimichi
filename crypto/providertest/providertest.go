@@ -21,6 +21,7 @@ func Run(t *testing.T, newProvider func() jcrypto.CryptoProvider) {
 	t.Run("KEM", func(t *testing.T) { testKEM(t, newProvider()) })
 	t.Run("KEMImplicitRejection", func(t *testing.T) { testKEMImplicitRejection(t, newProvider()) })
 	t.Run("KEMRejectsBadInput", func(t *testing.T) { testKEMBadInput(t, newProvider()) })
+	t.Run("KEMSecretFeedsTheNoiseChain", func(t *testing.T) { testKEMFeedsNoise(t, newProvider()) })
 
 	t.Run("AgreeMatches", func(t *testing.T) { testAgreeMatches(t, newProvider()) })
 	t.Run("AgreeContextSeparates", func(t *testing.T) { testAgreeContext(t, newProvider()) })
