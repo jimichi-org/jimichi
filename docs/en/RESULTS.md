@@ -60,9 +60,11 @@ Topology: echo, 8a7b140.
 
 - Cover on top of real messages kept AUC at 1.000 and top-1 at 100% at the five-run medians
   across both windows and the three tested cover rates. The +2x rate used x2.99 bandwidth between relays.
-- At a constant client rate, the 10 ms AUC medians were 0.932-0.987 across the tested periods.
+- At a constant client rate, the 10 ms AUC medians were 0.932-0.987 across the tested periods of
+  `rates` and 0.922-0.988 over the three sets, the lowest in `main` at 50 ms.
   With 100 ms windows, the median was 0.500 at client periods of 25, 50 and 100 ms, where the
-  observation window contains whole periods and scores tie. The other medians were 0.767-0.947.
+  observation window contains whole periods and scores tie. The other medians were 0.767-0.947 in
+  `rates` and 0.767-0.967 over the three sets, the highest in `paced` at 35 ms.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../img/window-en-dark.png">
