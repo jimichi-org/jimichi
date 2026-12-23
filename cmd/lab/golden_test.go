@@ -60,9 +60,8 @@ func tagKeys(t reflect.Type, prefix string, seen map[reflect.Type]bool) []string
 }
 
 // the summary of the modes plan as a function of its rows, in the bytes of the
-// published reports, for the rows of TestCoverSummaryKnownAnswer. Go may fuse a
-// multiply and an add on other architectures, so the bytes are held on amd64
-// only
+// report, for the rows of TestCoverSummaryKnownAnswer. Go may fuse a multiply
+// and an add on other architectures, so the bytes are held on amd64 only
 func TestModesPlanSummaryBytes(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
 		t.Skip("the bytes are those of amd64")
@@ -76,7 +75,7 @@ func TestModesPlanSummaryBytes(t *testing.T) {
 		hash string
 		size int
 	}{
-		{"json", reportBytes(t, sum), "712549ea6258a793c67c961936ea1dce8d9077c16aa90831b5e3bb7f91112898", 9142},
+		{"json", reportBytes(t, sum), "322ff3ab13443e3a9ef537e8259f98f93748629b0c60acff00f47b7bfb67d0ad", 10002},
 		{"print", printed.Bytes(), "1ffa985b6bccf8b72e63828b938ca5734a5c5ade5dc3ca26b26ae55a47f5858b", 1725},
 	} {
 		if got := sha(c.b); got != c.hash || len(c.b) != c.size {
@@ -85,14 +84,14 @@ func TestModesPlanSummaryBytes(t *testing.T) {
 	}
 }
 
-// the tags of the published cover reports, and plan, omitted under modes: a tag
+// the tags of the cover reports, and plan, omitted under modes: a tag
 // added to a row would change the bytes of every report without a word
 var coverKeys = map[string]string{
 	"coverRow": `role traffic repeat base_seed seed suite mode rate cover_every relay_period jitter send_mean_gap
 payload_bytes duration flows hops rev goos num_cpu gomaxprocs loadavg_before,omitempty
 loadavg_after,omitempty clock_step messages dropped cells bandwidth_multiplier payload_labels
 label_mismatch payload_cells cover_cells undefined_cells lda_auc lda_auc_ci_low lda_auc_ci_high
-lda_auc_ci_method feature_auc feature_auc.g_prev feature_auc.g_next feature_auc.dev
+lda_auc_ci_method ci_degenerate feature_auc feature_auc.g_prev feature_auc.g_next feature_auc.dev
 feature_auc.r_next feature_auc.r_idx unused_features degenerate ks_distance ks_null ks_permuted tv
 tv_null tv_permuted relay_dropped_cells relay_broken_circuits broken_flows flow_closed
 flow_closed_after relay_timed_out relay_expired relay_refused order_index kernel net_profile
@@ -112,18 +111,20 @@ load_flagged_by load_checked`,
 levels.cover_every levels.equivalence_claim levels.training_runs levels.training_runs_used
 levels.no_direction levels.unused_features levels.runs levels.broken_runs levels.limited_runs
 levels.label_mismatch_runs levels.net_mismatch_runs levels.net_setup_failed_runs levels.clean_runs
-levels.degenerate_runs levels.lda_auc_runs levels.ks_runs levels.lda_auc levels.lda_auc.median
-levels.lda_auc.low levels.lda_auc.high levels.lda_auc_min levels.lda_auc_max levels.auc_corridor_low
+levels.degenerate_runs levels.ci_degenerate_runs levels.lda_auc_runs levels.ks_runs levels.lda_auc
+levels.lda_auc.median levels.lda_auc.low levels.lda_auc.high levels.lda_auc_min levels.lda_auc_max levels.auc_corridor_low
 levels.auc_corridor_high levels.auc_corridor levels.feature_auc_median
 levels.feature_auc_median.g_prev levels.feature_auc_median.g_next levels.feature_auc_median.dev
-levels.feature_auc_median.r_next levels.feature_auc_median.r_idx levels.ks_distance
+levels.feature_auc_median.r_next levels.feature_auc_median.r_idx levels.feature_auc_runs
+levels.feature_auc_runs.g_prev levels.feature_auc_runs.g_next levels.feature_auc_runs.dev
+levels.feature_auc_runs.r_next levels.feature_auc_runs.r_idx levels.ks_distance
 levels.ks_distance.median levels.ks_distance.low levels.ks_distance.high levels.ks_null
 levels.ks_null.median levels.ks_null.low levels.ks_null.high levels.tv levels.tv.median
 levels.tv.low levels.tv.high levels.tv_null levels.tv_null.median levels.tv_null.low
 levels.tv_null.high levels.payload_cells levels.cover_cells levels.cell_tpr_at_fpr_0.01
 levels.cell_negatives levels.cell_base_rate levels.cell_precision levels.bandwidth_multiplier_median
-levels.load_flagged_runs levels.load_unchecked_runs levels.load_native_runs
-levels.training_runs_flagged levels.unflagged,omitempty levels.load_note tests tests.family
+levels.bandwidth_multiplier_runs levels.load_flagged_runs levels.load_unchecked_runs
+levels.load_native_runs levels.training_runs_flagged levels.unflagged,omitempty levels.load_note tests tests.family
 tests.name tests.pairs tests.dropped_pairs tests.statistic tests.p tests.effect tests.magnitude
 tests.method tests.holm_p net_profile net_delay net_jitter net_loss net_host net_lo_mtu net_netns
 net_offsets net_offsets.exit net_offsets.exit_back net_offsets.entry_back load load.limits
