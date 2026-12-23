@@ -1207,7 +1207,19 @@ end up in a core dump. Locking all process memory is planned
 
 The target `-target stretch` of the same assay (EXPERIMENT, block 4) searches for the password,
 the BLAKE2b block H0, the HMAC-Streebog blocks with ipad and opad and the stretch output W after
-vault.Open in two representations; it has no series yet.
+vault.Open in two representations. The series cae1ad0, 30 processes per endpoint:
+
+| Policy | c25519 | GOST |
+|---|---|---|
+| none | the password and W 30 of 30, H0 22 to 29 of 30 | the password, ipad, opad and W 30 of 30 |
+| offheap,lock,dontdump,zero | W 30 of 30, H0 at most 3 of 30 | not found |
+| offheap,lock,dontdump,secret | W 30 of 30 | the password, ipad, opad and W 30 of 30 |
+| all | not found | not found |
+
+The table is the view of resident private pages; not found means 0 of 30 at every endpoint, upper
+bound 0.114. These are two views of the own process and exact contiguous bytes only: the Argon2id
+matrix, the U blocks and T_1, k_s and the identity key were not searched, swap was not observed, and
+there was no external memory acquisition.
 
 The cooperative `lab -set keymem` assay (EXPERIMENT, block 4) counts only exact representations
 of three client circuit cell keys in parsed Object payloads of a voluntary Go 1.27.5 export.
