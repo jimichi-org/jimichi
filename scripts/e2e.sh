@@ -20,6 +20,13 @@ PROBE_IMAGE="busybox:1.37.0"
 # an index whose other platforms were never pulled
 PROBE_DIGEST="sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4"
 
+# with a trap of its own a signal waits for the command in the foreground, so
+# a pod still being created exists by the time it is deleted; a second signal
+# does not cut the cleanup short
+trap 'trap "" HUP INT TERM; stop_forwards; stop_hand_started || true' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 net_rule || exit 1
 deployment_barrier
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
@@ -169,10 +176,11 @@ overrides=$(cat <<JSON
   "apiVersion": "v1",
   "spec": {
     "securityContext": {"runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532, "seccompProfile": {"type": "RuntimeDefault"}},
+    "dnsConfig": {"options": [{"name": "ndots", "value": "1"}]},
     "containers": [{
       "name": "badca",
       "image": "jimichi/client:dev",
-      "imagePullPolicy": "IfNotPresent",
+      "imagePullPolicy": "Never",
       "args": ["-nodes", "$nodes", "-suite", "$SUITE", "-link-kem", "$LINK_KEM", "-ca", "$foreign", "-count", "1"],
       "securityContext": {"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": {"drop": ["ALL"]}}
     }]
@@ -180,21 +188,20 @@ overrides=$(cat <<JSON
 }
 JSON
 )
+hand_started+=(badca)
 kubectl -n "$NAMESPACE" run badca --image=jimichi/client:dev --restart=Never --overrides="$overrides" >/dev/null
 if ! kubectl -n "$NAMESPACE" wait pod/badca --for=jsonpath='{.status.phase}'=Failed --timeout=120s >/dev/null; then
   echo "a client with a foreign anchor did not fail" >&2
   kubectl -n "$NAMESPACE" logs pod/badca >&2 || true
-  kubectl -n "$NAMESPACE" delete pod badca --ignore-not-found >/dev/null
   exit 1
 fi
 refusal=$(kubectl -n "$NAMESPACE" logs pod/badca | grep "refusing to build the circuit" | grep "certificate from an unknown CA" || true)
 if [ -z "$refusal" ]; then
   echo "a client with a foreign anchor failed without refusing the chain for its unknown CA" >&2
   kubectl -n "$NAMESPACE" logs pod/badca >&2 || true
-  kubectl -n "$NAMESPACE" delete pod badca --ignore-not-found >/dev/null
   exit 1
 fi
-kubectl -n "$NAMESPACE" delete pod badca --ignore-not-found >/dev/null
+stop_hand_started || exit 1
 echo "foreign anchor: $refusal"
 
 # the refused client ran once and asked one relay as well, and no relay
@@ -227,7 +234,6 @@ echo "consistency: every relay cross-read its peers, none refused"
 
 # only a new introduction, which restarts both clients, brings the
 # conversation back after the refusal
-trap stop_forwards EXIT
 refuse_other_cards || exit 1
 JIMICHI="$jimichi" bash scripts/introduce.sh || exit 1
 net_apply || exit 1
@@ -248,7 +254,7 @@ isolation() {
     script="$script nc -z -w 3 $host 9100 || exit 2;"
     script="$script if nc -z -w 3 $host 9000; then exit 1; fi;"
   done
-  kubectl -n "$NAMESPACE" delete pod isolation-probe --ignore-not-found --wait=true >/dev/null
+  hand_started+=(isolation-probe)
   kubectl apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Pod
@@ -258,6 +264,7 @@ metadata:
   labels: {app: probe}
 spec:
   restartPolicy: Never
+  dnsConfig: {options: [{name: ndots, value: "1"}]}
   securityContext:
     runAsNonRoot: true
     runAsUser: 65532
@@ -283,7 +290,7 @@ EOF
     [ -n "$code" ] && break
     sleep 2
   done
-  kubectl -n "$NAMESPACE" delete pod isolation-probe --ignore-not-found --wait=true --timeout=180s >/dev/null
+  stop_hand_started || return 1
   case "$code" in
     0) echo "isolation: the cell ports of $relay_count relays closed to other pods, info ports open"; return 0 ;;
     1) echo "isolation: NOT ENFORCED, a pod that is neither a client nor a relay reached a cell port; the network plugin of this cluster ignores the policy (kindnet needs nftables queue support in the kernel, which WSL2 lacks)" >&2 ;;

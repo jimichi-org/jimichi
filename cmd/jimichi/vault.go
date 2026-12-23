@@ -46,16 +46,36 @@ func runVault(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	return fmt.Errorf("unknown command %q, want init or show", args[0])
 }
 
-type cardList []e2e.Card
+type cardList struct {
+	cards []e2e.Card
+	// the places of -contact -, whose cards come on stdin
+	pending []int
+}
 
 func (c *cardList) String() string { return "" }
 
 func (c *cardList) Set(s string) error {
+	if s == "-" {
+		c.pending = append(c.pending, len(c.cards))
+		c.cards = append(c.cards, e2e.Card{})
+		return nil
+	}
 	card, err := e2e.ParseCard(s)
 	if err != nil {
 		return err
 	}
-	*c = append(*c, card)
+	c.cards = append(c.cards, card)
+	return nil
+}
+
+func (c *cardList) read(stdin io.Reader) error {
+	for _, i := range c.pending {
+		card, err := readCard(stdin)
+		if err != nil {
+			return fmt.Errorf("-contact %d on stdin: %w", i+1, err)
+		}
+		c.cards[i] = card
+	}
 	return nil
 }
 
@@ -64,8 +84,8 @@ func runVaultInit(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 	fs.SetOutput(stderr)
 	suiteName := fs.String("suite", suite.Default.String(), "primitive suite: gost or c25519")
 	mailboxAddr := fs.String("mailbox", "", "host:port of the mailbox the client and its contacts use")
-	var contacts cardList
-	fs.Var(&contacts, "contact", "card <suite>:<base64> of the contact of one volume; once or twice, a volume each")
+	var given cardList
+	fs.Var(&given, "contact", "card <suite>:<base64> of the contact of one volume, or - to read it from a line of stdin, before any password; once or twice, a volume each")
 	fromStdin := fs.Bool("stdin", false, "read the passwords from stdin, one a line in the order of -contact, instead of generating them")
 	keymem, harden := keyMemoryFlags(fs)
 	if err := fs.Parse(args); err != nil {
@@ -85,6 +105,13 @@ func runVaultInit(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 	if !pki.ValidAddr(*mailboxAddr) {
 		return fmt.Errorf("-mailbox %q: want host:port in printable ASCII, lower case", *mailboxAddr)
 	}
+	if err := protectVaultMemory(*keymem, *harden, stderr); err != nil {
+		return err
+	}
+	if err := given.read(stdin); err != nil {
+		return err
+	}
+	contacts := given.cards
 	if err := checkContacts(contacts, chosen, *mailboxAddr); err != nil {
 		return err
 	}
@@ -93,9 +120,6 @@ func runVaultInit(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 	}
 	p, err := newProvider(chosen)
 	if err != nil {
-		return err
-	}
-	if err := protectVaultMemory(*keymem, *harden, stderr); err != nil {
 		return err
 	}
 
@@ -128,16 +152,23 @@ func runVaultInit(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 		return removeLinked(path, err)
 	}
 	if !*fromStdin {
-		for _, pw := range passwords {
-			if _, err := stdout.Write(pw.Bytes()); err != nil {
-				return err
-			}
-			if _, err := io.WriteString(stdout, "\n"); err != nil {
-				return err
-			}
+		if err := printPasswords(stdout, passwords); err != nil {
+			return dropContainer(path, fmt.Errorf("printing the passwords: %w", err))
 		}
 	}
 	fmt.Fprintln(stderr, "created")
+	return nil
+}
+
+func printPasswords(stdout io.Writer, passwords []*secmem.Buffer) error {
+	for _, pw := range passwords {
+		if _, err := stdout.Write(pw.Bytes()); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(stdout, "\n"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -164,12 +195,16 @@ func checkContacts(contacts []e2e.Card, s jcrypto.Suite, addr string) error {
 	return nil
 }
 
-// a creation that failed after its link leaves a container whose passwords
-// were never printed; it goes, so an error leaves no file
 func removeLinked(path string, err error) error {
 	if !errors.Is(err, vault.ErrWritten) {
 		return err
 	}
+	return dropContainer(path, err)
+}
+
+// a container whose passwords did not all reach stdout; it goes, so an error
+// leaves no file
+func dropContainer(path string, err error) error {
 	// a tmp whose removal failed after the link is a second name of the file
 	rerr := os.Remove(path)
 	if cerr := vault.Clean(path); rerr == nil {

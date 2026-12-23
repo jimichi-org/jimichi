@@ -190,7 +190,12 @@ func runEnroll(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(stdout, anchor.String())
+	if _, err := fmt.Fprintln(stdout, anchor.String()); err != nil {
+		// the relays hold their certificates until they restart, and the anchor
+		// is public
+		fmt.Fprintf(stderr, "anchor %s\n", anchor)
+		return fmt.Errorf("the relays are enrolled, the anchor above did not reach stdout: %w", err)
+	}
 	return nil
 }
 

@@ -704,6 +704,14 @@ English | [Русский](../ru/LIMITATIONS.md)
   kind does not verify the kubelet certificate, so whoever controls the host or its docker network
   can substitute both during issuance and impersonate a node. That is the runtime administrator
   of the threat model.
+- While a port-forward to an admin port is open, every local process of the operator's machine
+  reaches that port. The scripts of the testbed keep contact cards off command lines and ask the
+  port without a proxy, and close the forwards when they end; the operator's machine itself is
+  trusted.
+- The names of the relays stay inside the cluster only where the cluster was created with the empty
+  networking.dnsSearch of deploy/kind. A cluster created earlier or in another way keeps the search
+  domain of its host, and a name that does not resolve as written is then tried with that domain;
+  make down and make up recreate the cluster.
 - The integrity of the anchor equals write access to ConfigMap jimichi-ca and to the client pod
   spec: whoever can change them decides which nodes the client trusts.
 - A certificate is installed once per node process, and re-enrollment, including after the

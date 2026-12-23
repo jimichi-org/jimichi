@@ -390,6 +390,121 @@ func TestVaultInitFailureAfterLink(t *testing.T) {
 	noVault(t, path)
 }
 
+var errFull = errors.New("no space left on device")
+
+// takes the given number of bytes, then fails as a full disk does
+type fullDisk struct{ room int }
+
+func (f *fullDisk) Write(p []byte) (int, error) {
+	n := min(len(p), f.room)
+	f.room -= n
+	if n < len(p) {
+		return n, errFull
+	}
+	return n, nil
+}
+
+// passwords that did not reach stdout open nothing for anyone, so the
+// container goes and init can run again: with no byte written, and with the
+// first line of 26 characters and its newline written and the second not
+func TestVaultInitRemovesAContainerItsPasswordsDidNotReach(t *testing.T) {
+	useCheap(t)
+	s := jcrypto.SuiteC25519
+	a, b := newContact(t, s, addrOf("relay-5")), newContact(t, s, addrOf("relay-5"))
+	for _, room := range []int{0, 26, 27} {
+		path := vaultAt(t)
+		var errOut bytes.Buffer
+		err := runVault(initArgs(s, path, nil, a, b), strings.NewReader(""), &fullDisk{room: room}, &errOut)
+		if !errors.Is(err, errFull) || !strings.Contains(err.Error(), "the file is removed") || strings.Contains(errOut.String(), "created") {
+			t.Fatalf("stdout full after %d bytes: %v, stderr %q", room, err, errOut.String())
+		}
+		noVault(t, path)
+		mustInit(t, "", initArgs(s, path, nil, a, b))
+	}
+}
+
+// -contact - takes the card from a line of stdin, the lines of all cards
+// before those of the passwords
+func TestVaultInitTakesCardsFromStdin(t *testing.T) {
+	stretches := useCheap(t)
+	s := jcrypto.SuiteC25519
+	a, b := newContact(t, s, addrOf("relay-5")), newContact(t, s, addrOf("relay-5"))
+	base := append([]string{"init", "-suite", s.String(), "-mailbox", addrOf("relay-5")}, unprotected...)
+	for _, c := range []struct {
+		name, stdin string
+		args        []string
+	}{
+		{"both cards", a.card.String() + "\n" + b.card.String() + "\r\nfirst\nsecond\n", []string{"-contact", "-", "-contact", "-"}},
+		{"the second card", b.card.String() + "\nfirst\nsecond\n", []string{"-contact", a.card.String(), "-contact", "-"}},
+	} {
+		path := vaultAt(t)
+		mustInit(t, c.stdin, append(append(append([]string{}, base...), c.args...), "-stdin", path))
+		if mustShow(t, s, path, "first\n").contactHash != a.hash || mustShow(t, s, path, "second\n").contactHash != b.hash {
+			t.Fatalf("%s: the passwords do not open the volumes in the order of -contact", c.name)
+		}
+	}
+	for name, stdin := range map[string]string{"nothing": "", "an empty line": "\n", "no card": "hello\n", "a line past any card": strings.Repeat("x", 4096) + "\n"} {
+		path := vaultAt(t)
+		stretches.Store(0)
+		if _, _, err := vaultCmd(stdin, append(append([]string{}, base...), "-contact", "-", path)); err == nil || !strings.Contains(err.Error(), "-contact 1") || stretches.Load() != 0 {
+			t.Fatalf("%s on stdin: %v after %d stretches", name, err, stretches.Load())
+		}
+		noVault(t, path)
+	}
+}
+
+// keeps the memory every read went to and the policy of the first read
+type watched struct {
+	io.Reader
+	reads  [][]byte
+	policy secmem.Policy
+}
+
+func (w *watched) Read(p []byte) (int, error) {
+	if len(w.reads) == 0 {
+		w.policy = secmem.CurrentPolicy()
+	}
+	w.reads = append(w.reads, p)
+	return w.Reader.Read(p)
+}
+
+// a password typed where the card belongs is treated as one: the measures of
+// -keymem are on before stdin is read, and the refused line is zeroed and not
+// shown
+func TestVaultInitHoldsTheCardLineAsAPassword(t *testing.T) {
+	useCheap(t)
+	prev := secmem.CurrentPolicy()
+	t.Cleanup(func() { _ = secmem.SetPolicy(prev) })
+	if err := secmem.SetPolicy(secmem.Baseline); err != nil {
+		t.Fatal(err)
+	}
+	want, err := secmem.ParsePolicy("zero")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const typed = "correct horse"
+	path := vaultAt(t)
+	stdin := &watched{Reader: strings.NewReader(typed + "\n")}
+	var out, errOut bytes.Buffer
+	args := append([]string{"init", "-mailbox", addrOf("relay-5")}, unprotected...)
+	err = runVault(append(args, "-contact", "-", "-stdin", path), stdin, &out, &errOut)
+	if !errors.Is(err, e2e.ErrCard) || strings.Contains(err.Error()+out.String()+errOut.String(), typed) {
+		t.Fatalf("a password for a card: %v, stdout %q, stderr %q", err, out.String(), errOut.String())
+	}
+	if stdin.policy != want {
+		t.Fatalf("stdin read under %v, want %v", stdin.policy, want)
+	}
+	if len(stdin.reads) != len(typed)+1 {
+		t.Fatalf("%d reads of a line of %d bytes", len(stdin.reads), len(typed)+1)
+	}
+	for i, b := range stdin.reads {
+		if !bytes.Equal(b, make([]byte, len(b))) {
+			t.Fatalf("byte %d of the refused line is still in memory", i)
+		}
+	}
+	noVault(t, path)
+}
+
 // a key the agreement refuses passes the formal checks; the volume refuses it
 // after its stretch, and no file is written
 func TestVaultInitRefusesKey(t *testing.T) {

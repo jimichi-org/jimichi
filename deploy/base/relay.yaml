@@ -21,6 +21,8 @@ spec:
     metadata:
       labels: {app: relay, hop: "1"}
     spec:
+      # full names: the cluster DNS gets them as they are written, no search domain first
+      dnsConfig: {options: [{name: ndots, value: "1"}]}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -29,7 +31,7 @@ spec:
       containers:
         - name: relay
           image: jimichi/relay:dev
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Never
           env:
             - name: JIMICHI_SUITE
               valueFrom:
@@ -49,7 +51,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              add: ["IPC_LOCK"]
           readinessProbe:
             httpGet: {path: /healthz, port: info}
           resources:
@@ -82,6 +83,7 @@ spec:
     metadata:
       labels: {app: relay, hop: "2"}
     spec:
+      dnsConfig: {options: [{name: ndots, value: "1"}]}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -90,7 +92,7 @@ spec:
       containers:
         - name: relay
           image: jimichi/relay:dev
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Never
           env:
             - name: JIMICHI_SUITE
               valueFrom:
@@ -108,7 +110,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              add: ["IPC_LOCK"]
           readinessProbe:
             httpGet: {path: /healthz, port: info}
           resources:
@@ -141,6 +142,7 @@ spec:
     metadata:
       labels: {app: relay, hop: "3"}
     spec:
+      dnsConfig: {options: [{name: ndots, value: "1"}]}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -149,7 +151,7 @@ spec:
       containers:
         - name: relay
           image: jimichi/relay:dev
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Never
           env:
             - name: JIMICHI_SUITE
               valueFrom:
@@ -167,7 +169,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              add: ["IPC_LOCK"]
           readinessProbe:
             httpGet: {path: /healthz, port: info}
           resources:
@@ -200,6 +201,7 @@ spec:
     metadata:
       labels: {app: relay, hop: "4"}
     spec:
+      dnsConfig: {options: [{name: ndots, value: "1"}]}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -208,7 +210,7 @@ spec:
       containers:
         - name: relay
           image: jimichi/relay:dev
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Never
           env:
             - name: JIMICHI_SUITE
               valueFrom:
@@ -226,7 +228,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              add: ["IPC_LOCK"]
           readinessProbe:
             httpGet: {path: /healthz, port: info}
           resources:
@@ -259,6 +260,7 @@ spec:
     metadata:
       labels: {app: relay, hop: "5"}
     spec:
+      dnsConfig: {options: [{name: ndots, value: "1"}]}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -267,7 +269,7 @@ spec:
       containers:
         - name: relay
           image: jimichi/relay:dev
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Never
           env:
             - name: JIMICHI_SUITE
               valueFrom:
@@ -285,7 +287,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              add: ["IPC_LOCK"]
           readinessProbe:
             httpGet: {path: /healthz, port: info}
           resources:

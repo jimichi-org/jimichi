@@ -138,13 +138,17 @@ func runStretchTrial(ctx context.Context, t StretchTrial, p jcrypto.CryptoProvid
 	}
 	path := filepath.Join(dir, strconv.FormatUint(t.ID, 10)+".vault")
 	kept := &keptStretch{CryptoProvider: p}
+	defer func() {
+		if kept.w != nil {
+			kept.w.Release()
+		}
+	}()
 	one := func(_ *vault.Identity, buf []byte) (int, error) { buf[0] = 1; return 1, nil }
 	if e = vault.Create(kept, path, vault.Contents{Password: pw, Fill: one}); e != nil || kept.w == nil {
 		t.fail("fixture_failed")
 		return t
 	}
 	defer os.Remove(path)
-	defer kept.w.Release()
 
 	var pats viewPatterns
 	defer pats.release()

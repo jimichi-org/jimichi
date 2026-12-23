@@ -89,7 +89,7 @@ pinned() {
 # PUT /contact through the forward; the card goes on standard input, not on a
 # command line
 put_card() {
-  printf '%s' "$2" | curl -sS -w '\n%{http_code}' -X PUT --data-binary @- "http://127.0.0.1:$1/contact" | tail -n 1
+  printf '%s' "$2" | curl -q --noproxy '*' -sS --max-time 10 -w '\n%{http_code}' -X PUT --data-binary @- "http://127.0.0.1:$1/contact" | tail -n 1
 }
 
 attempt() {
@@ -120,7 +120,7 @@ attempt() {
   for i in 0 1; do
     card=""
     for _ in $(seq 1 10); do
-      card=$(curl -fsS "http://127.0.0.1:${ports[$i]}/card" 2>/dev/null) && break
+      card=$(curl -q --noproxy '*' -fsS --max-time 10 "http://127.0.0.1:${ports[$i]}/card" 2>/dev/null) && break
       card=""
       sleep "$INTRODUCE_PAUSE"
     done
@@ -132,7 +132,7 @@ attempt() {
       echo "${CLIENTS[$i]}: card does not identify suite=$SUITE" >&2
       return 1
     fi
-    got=$("$jimichi" card-hash "$card") || return 1
+    got=$(printf '%s' "$card" | "$jimichi" card-hash) || return 1
     if [ "$got" != "${hashes[$i]}" ]; then
       echo "${CLIENTS[$i]}: the card on its admin port hashes to $got, its log says ${hashes[$i]}" >&2
       return 1

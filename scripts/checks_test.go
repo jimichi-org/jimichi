@@ -317,7 +317,7 @@ refuse_other_cards || exit 1`)
 				"jimichi keygen-card -suite c25519 -mailbox relay-5.jimichi.svc.cluster.local:9000",
 				"port-forward --address 127.0.0.1 pod/client-a-1 19411:9201",
 				"port-forward --address 127.0.0.1 pod/client-b-1 19412:9201",
-				`curl -sS -w \n%{http_code} -X PUT --data-binary @- http://127.0.0.1:19412/contact`,
+				`curl -q --noproxy * -sS --max-time 10 -w \n%{http_code} -X PUT --data-binary @- http://127.0.0.1:19412/contact`,
 			} {
 				if !strings.Contains(calls, want) {
 					t.Fatalf("no %q in:\n%s", want, calls)

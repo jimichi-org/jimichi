@@ -11,11 +11,19 @@ import (
 
 const tmpSuffix = ".tmp"
 
+// replaced in tests to refuse as a read-only drive does
+var removeTmp = os.Remove
+
 // removes <path>.tmp, which a creation killed before its link leaves behind;
 // one creation per path at a time is assumed, and the blocks of the removed
 // file stay on the device
 func Clean(path string) error {
-	if err := os.Remove(path + tmpSuffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	tmp := path + tmpSuffix
+	// a read-only mount refuses the removal of a name that is not there too
+	if _, err := os.Lstat(tmp); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err := removeTmp(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("vault: clean: %w", err)
 	}
 	return nil

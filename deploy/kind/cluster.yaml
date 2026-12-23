@@ -6,6 +6,9 @@ networking:
   # below the dynamic range 49152-65535: after a restart Windows reserves blocks
   # of it for WinNAT, and a port kind drew there keeps the control plane down
   apiServerPort: 16443
+  # the nodes and their pods take no search domain from the host; read when the
+  # cluster is created
+  dnsSearch: []
 nodes:
   - role: control-plane
   - role: worker

@@ -25,7 +25,8 @@ var (
 	argsLine    = regexp.MustCompile(`(?m)^\s+args:[ \t]*`)
 	argItem     = regexp.MustCompile(`^\s+- (.*)$`)
 	recreate    = regexp.MustCompile(`strategy:\s*(\{\s*type:\s*Recreate\s*\}|\n\s+type:\s*Recreate\b)`)
-	ipcLock     = regexp.MustCompile(`add:\s*\[\s*"?IPC_LOCK"?\s*\]`)
+	oneDot      = regexp.MustCompile(`(?m)^      dnsConfig: \{options: \[\{name: ndots, value: "1"\}\]\}$`)
+	pullNever   = regexp.MustCompile(`image: jimichi/(?:relay|client):dev\s+imagePullPolicy: Never\s`)
 	dropAll     = regexp.MustCompile(`drop:\s*\[\s*"?ALL"?\s*\]`)
 	mailboxFlag = regexp.MustCompile(`(?m)^MAILBOX_RELAY="\$\{MAILBOX_RELAY:-(\S+)\}"$`)
 )
@@ -88,9 +89,9 @@ func flagValue(args []string, flag string) string {
 	return args[i+1]
 }
 
-// what every pod of the testbed keeps: a new pod for every rollout, key pages
-// it can lock and nothing else of the capabilities, a read-only root and no
-// volume to write a key to
+// what every pod of the testbed keeps: a new pod for every rollout, no
+// capability at all, a read-only root, no volume to write a key to, an image
+// that only the operator loads and names asked as they are written
 func hardened(t *testing.T, m manifest) {
 	t.Helper()
 	confined(t, m, append(confinement(m), want{"no volume", !strings.Contains(m.text, "volumes:") && !strings.Contains(m.text, "volumeMounts:")}))
@@ -105,8 +106,10 @@ type want struct {
 func confinement(m manifest) []want {
 	return []want{
 		{"strategy Recreate", recreate.MatchString(m.text)},
-		{"IPC_LOCK added", ipcLock.MatchString(m.text)},
-		{"every other capability dropped", dropAll.MatchString(m.text)},
+		{"no capability added: IPC_LOCK does nothing for a user other than root", !strings.Contains(m.text, "add:") && !strings.Contains(m.text, "IPC_LOCK")},
+		{"every capability dropped", dropAll.MatchString(m.text)},
+		{"an image the node never pulls", strings.Count(m.text, "image: ") == 1 && pullNever.MatchString(m.text)},
+		{"a full name resolved before any search domain (ndots:1)", oneDot.MatchString(m.text)},
 		{"a read-only root", strings.Contains(m.text, "readOnlyRootFilesystem: true")},
 		{"no privilege escalation", strings.Contains(m.text, "allowPrivilegeEscalation: false")},
 		{"a user other than root", strings.Contains(m.text, "runAsNonRoot: true")},
@@ -263,6 +266,41 @@ func TestKindClusterKeepsTheAPIServerOnLoopback(t *testing.T) {
 	}
 	if p, err := strconv.Atoi(string(port[1])); err != nil || p < 1024 || p >= 49152 {
 		t.Errorf("apiServerPort %s, want 1024 to 49151", port[1])
+	}
+}
+
+// a node takes the search domain of the host unless the cluster says
+// otherwise, and hands it to its pods
+func TestKindNodesHaveNoSearchDomain(t *testing.T) {
+	for _, name := range []string{"cluster.yaml", "ci.yaml"} {
+		raw, err := os.ReadFile(filepath.Join("..", "deploy", "kind", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !regexp.MustCompile(`(?m)^networking:\n(?:  .*\n)*  dnsSearch: \[\]$`).MatchString(strings.ReplaceAll(string(raw), "\r\n", "\n")) {
+			t.Errorf("%s: want networking.dnsSearch: []", name)
+		}
+	}
+}
+
+// the pods e2e.sh starts by hand take their images and resolve names as those
+// of the manifests do
+func TestHandStartedPodsFollowTheManifests(t *testing.T) {
+	raw, err := os.ReadFile(script(t, "e2e.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, want := range []string{
+		`"imagePullPolicy": "Never"`, `"dnsConfig": {"options": [{"name": "ndots", "value": "1"}]}`,
+		"imagePullPolicy: Never", `dnsConfig: {options: [{name: ndots, value: "1"}]}`,
+	} {
+		if strings.Count(text, want) != 1 {
+			t.Errorf("e2e.sh: want %s once", want)
+		}
+	}
+	if strings.Contains(text, "IfNotPresent") {
+		t.Error("e2e.sh lets a node pull an image")
 	}
 }
 
@@ -533,6 +571,33 @@ func TestDockerfileBuildsFromCachedImages(t *testing.T) {
 		if !pinned.MatchString(image) {
 			t.Errorf("Dockerfile: FROM %s is not pinned by digest", image)
 		}
+	}
+}
+
+// a cache mount is one directory for every build of the machine, whatever the
+// project: an image is built from its own layers alone, and the modules are
+// held to go.sum in the step that compiles them
+func TestDockerfileSharesNoCacheWithOtherBuilds(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := regexp.MustCompile(`\\\r?\n\s*`).ReplaceAllString(string(raw), "")
+	if strings.Contains(text, "--mount") {
+		t.Error("Dockerfile: a mount brings in what is not in its layers")
+	}
+	builds := 0
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.Contains(line, "go build") {
+			continue
+		}
+		builds++
+		if !regexp.MustCompile(`^RUN go mod verify && .*\bgo build `).MatchString(line) {
+			t.Errorf("Dockerfile: %q does not verify the modules right before the build", line)
+		}
+	}
+	if builds != 1 {
+		t.Errorf("Dockerfile: %d build steps, want one", builds)
 	}
 }
 
