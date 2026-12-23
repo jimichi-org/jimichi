@@ -22,6 +22,11 @@ next to its key, and a client on another suite refuses to start.
 
 Different nonce sizes and overheads are visible through the interface: wire hardcodes no sizes.
 
+The ephemeral pair, the key agreement, the signature and the public half of a pair from a secret
+rest on one 256-bit elliptic curve per suite; the KDF, the AEAD, the hash and the key from a
+password do not. Neither suite is post-quantum. What fails with the curve at each layer and what is
+planned: THREAT_MODEL, "What rests on the elliptic curves".
+
 ## Interface
 
 ```go

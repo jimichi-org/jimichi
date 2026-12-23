@@ -82,6 +82,23 @@ English | [Русский](../ru/LIMITATIONS.md)
   HTTP with its name. The NN/NK/KK mode and KK initiator address are clear in the header. Hiding
   the suite and role in the first message is planned
   ([#57](https://github.com/jimichi-org/jimichi/issues/57)).
+- Neither suite is post-quantum: all key agreement and all signatures rest on one 256-bit elliptic
+  curve per suite. If it fails later, traffic recorded now opens in spite of the ephemeral keys, the
+  rotation of the onion key and the ratchet: one link recorded from its handshake on, together with
+  the descriptors of that time, which any node serves to anyone, gives its cells and the route from
+  that link on, and for a client without -peer the messages. For -peer clients it gives F and the
+  queues without any contact card, so recordings of the entry links of both clients show who talks
+  to whom, and F still takes records off the queue while that identity is in use. Only the content
+  of end-to-end records also needs both contact cards. The AEAD, the hashes, the password stretch
+  and the container file do not depend on the curves (THREAT_MODEL, "What rests on the elliptic
+  curves"). Hybrid key exchange and signatures are planned
+  ([#75](https://github.com/jimichi-org/jimichi/issues/75),
+  [#77](https://github.com/jimichi-org/jimichi/issues/77),
+  [#258](https://github.com/jimichi-org/jimichi/issues/258),
+  [#259](https://github.com/jimichi-org/jimichi/issues/259); the order is in
+  [#261](https://github.com/jimichi-org/jimichi/issues/261)) for the c25519 suite only. The GOST
+  suite stays classical at every layer; for it only a pre-shared secret per contact pair is under
+  evaluation ([#260](https://github.com/jimichi-org/jimichi/issues/260)).
 - A key from a password is cheaper to guess offline in the GOST suite than in c25519. The GOST
   suite stretches a password with PBKDF2 and HMAC-Streebog-512, which needs no memory, since the
   TC26 recommendations have no memory-hard function; c25519 uses Argon2id with 64 MiB. c = 2600
@@ -531,7 +548,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   36 min: -descriptor-ttl is at least 16 min and -onion-rotate is not shorter, so the rotation
   period is 16 min + 2 min = 18 min and the window 18 min + 16 min + 2 min. Node memory taken
   after the release does not open the cell. A wire capture cannot be read without the links'
-  ephemeral keys.
+  ephemeral keys while the elliptic curves hold (the item on the suites not being post-quantum).
 - The window is counted on two clocks, the wall clock and the running time of the host, and each
   of its two steps, the rotation and the release, happens as soon as either clock says so. The
   node reads them once a second, so each step can come up to a second late. A host that sleeps
