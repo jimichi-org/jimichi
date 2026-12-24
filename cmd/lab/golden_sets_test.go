@@ -182,7 +182,9 @@ func TestSetSummaryBytes(t *testing.T) {
 	}{
 		{"perf", reportBytes(t, perf), "b07ff9b3c8f00b0dfdfa484d5d7d6d7cad13ba2faf45ea5315ba8feee30e5920", 174212},
 		{"perf print", printed(func(w io.Writer) { printPerf(w, perf) }), "4c032a7c5e9ca744e40cf784deb4c15ba56b69ab640eac5e164af13fc440c1dd", 12507},
-		{"main", reportBytes(t, lines), "78eeb32a8c16885c3b781bafe5009068d5ab3b75aa268a6a7bf1c4862c3ba95a", 11172},
+		{"main", reportBytes(t, lines), "eee2afbb2aea666313a3b298d311fe649fe9c76ba8152aff39f114679234d358", 12540},
+		// the bytes of the report before the fields
+		{"main without the timing attacks", timingLines.ReplaceAll(reportBytes(t, lines), nil), "78eeb32a8c16885c3b781bafe5009068d5ab3b75aa268a6a7bf1c4862c3ba95a", 11172},
 		{"main print", printed(func(w io.Writer) { printSummary(w, lines, true) }), "f465f40534b80c12957bdcbc67f9b5d6b9cc9b3119f7296802c576853e8c436d", 1363},
 		{"compare", reportBytes(t, compare(mainRows)), "f79ff01362c7cc0d6af25561d042e2e974fcfb8974aaa75154ea4fe4c68c7f69", 1146},
 		{"silent", reportBytes(t, silent), "89d982478c3bc7528a7c289559b25f73fa40e85bec812e2886f9c0deb7c0e5c7", 6695},

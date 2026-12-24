@@ -49,6 +49,7 @@ func TestStreamsKeepTheirValues(t *testing.T) {
 		{"silent", StreamSilent, 30}, {"silent null", StreamSilentNull, 31}, {"level order", StreamLevelOrder, 32},
 		{"arrivals", StreamArrivals, 33},
 		{"events", StreamEvents, 34}, {"event view", StreamEventView, 35}, {"event linger", StreamEventLinger, 36},
+		{"flow permute", StreamFlowPermute, 37}, {"flow names", StreamFlowNames, 38},
 	} {
 		if c.got != c.want {
 			t.Errorf("stream %s is %d, want %d", c.name, c.got, c.want)

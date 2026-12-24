@@ -254,6 +254,10 @@ func TestSweepLoadRefusals(t *testing.T) {
 	if run := r.calls[index(r.calls, func(c string) bool { return strings.HasPrefix(c, "run ") })]; r.status != 0 || strings.Contains(run, "-host-") || !has(r.calls, "powershell ") {
 		t.Errorf("perf: status %d, calls %v", r.status, r.calls)
 	}
+	r = runLoadSweep(t, false, host, sys, []string{"SWEEP_SETTLE=0"}, "-set", "trace")
+	if run := r.calls[index(r.calls, func(c string) bool { return strings.HasPrefix(c, "run ") })]; r.status != 0 || !strings.Contains(run, " -host-load /out/") {
+		t.Errorf("trace: status %d, calls %v", r.status, r.calls)
+	}
 	r = runLoadSweep(t, false, host, sys, []string{"SWEEP_SETTLE=0", "HOSTLOAD=off"}, "-set", "main")
 	if r.status != 0 || has(r.calls, "powershell ") || has(r.calls, "info ") || strings.Contains(r.stdout, "clock after") {
 		t.Errorf("HOSTLOAD=off: status %d, calls %v", r.status, r.calls)

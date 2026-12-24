@@ -156,7 +156,8 @@ type tcpSnap struct {
 	ok           bool
 }
 
-func tcpNow() tcpSnap {
+// the counters are those of the whole network namespace; tests stand in for it
+var tcpNow = func() tcpSnap {
 	out, retrans, ok := lab.TCPCounters()
 	return tcpSnap{out, retrans, ok}
 }

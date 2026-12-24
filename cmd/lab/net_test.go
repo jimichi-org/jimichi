@@ -304,8 +304,14 @@ type standIn struct {
 
 func (s *standIn) install(t *testing.T) {
 	t.Helper()
-	exec, probe, sleep := execute, probeRTT, loadSleep
-	t.Cleanup(func() { execute, probeRTT, loadSleep = exec, probe, sleep })
+	exec, probe, sleep, tcp := execute, probeRTT, loadSleep, tcpNow
+	t.Cleanup(func() { execute, probeRTT, loadSleep, tcpNow = exec, probe, sleep, tcp })
+	// 100 segments sent and one of them again in every run
+	var segs uint64
+	tcpNow = func() tcpSnap {
+		segs++
+		return tcpSnap{out: 100 * segs, retrans: segs, ok: true}
+	}
 	// a run of the stand-in takes no time, nor do the quiet windows around it
 	loadSleep = func(time.Duration) {}
 	execute = func(cfg lab.Config) (*lab.Run, error) {
