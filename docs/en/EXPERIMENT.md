@@ -23,7 +23,10 @@ seed through a stream of their own, and the shift and the permutation of the lab
 level from streams of their own of the run's seed. The silent flows of the silent set and its null
 split come from streams of their own of the run's seed (30 and 31), the order of the levels in a
 repeat of the clock plan of the cover set and of the main set with `-order shuffled` from the base seed
-and the repeat number (stream 32). The phases of node clocks and the draws of the node delay come from
+and the repeat number (stream 32). The events set takes the arrivals, the target and the moment of the event, the order of the
+links for the detectors and the delays of the linger model from streams 34, 35 and 36 of the seed of a
+block; the arrivals with `-arrivals` are stream 33, the order of the conditions in a block stream 32. The
+phases of node clocks and the draws of the node delay come from
 the node's own generator, not from the seed, as in a real deployment. Every
 report row records the configuration, the seeds, the code revision, the run window, loadavg before
 and after and the load mark (section "Host load") for these traffic sets.
@@ -284,8 +287,8 @@ Fields:
 | order_index, kernel | the run's place in the invocation, the kernel |
 
 Sets: main, rates and paced take several profiles, cover and perf one (perf other than lan only
-with the latency part); mark, keymem, vault, paths, deny, bench, conversation and the nodeview sets
-refuse an explicit `-net`.
+with the latency part); mark, events, keymem, vault, paths, deny, bench, conversation and the nodeview
+sets refuse an explicit `-net`.
 
 ### Recorded series over the profiles
 
@@ -344,6 +347,7 @@ runs stands next to it.
 | cover | yes, on the series runs and on the training runs; the direction of the distinguisher is not trained again, the number of marked training runs is written |
 | conversation | yes |
 | silent | yes, on every run |
+| events | yes, on every run |
 | mark | no: the mark-v1 format is frozen, and the published series was taken without the rule |
 | compromise, collude, mailbox | no: the json shape is frozen, the outcome is structural |
 | keymem, vault, paths, deny, bench | no: the outcome is not timing, or there are no runs in time |
@@ -624,20 +628,22 @@ The outcome, the limits and the distribution of H_peak are written here before t
 
 ### Summaries and the README
 
-- The summary of a line (a cover or silent level, a conversation line): load_flagged_runs,
-  load_unchecked_runs, load_native_runs over the clean runs; unflagged, the same summary without
+- The summary of a line (a cover or silent level, a conversation line, a detector of the events set):
+  load_flagged_runs, load_unchecked_runs, load_native_runs over the clean runs; unflagged, the same summary without
   the marked rows; load_note. The load object: the limits, the host record file, its CPUs and
   period, the clock offset, clock_after, virtualized, the guest's CPUs, the bad lines of the record,
   guest_tail_cores, first_run_guest_cores and outcome.
 - The median without the marked runs checks the sensitivity of a line; levels are not compared by
   it.
 - outcome: PooledRankCorrelation of a measure (G with guest ok, H_peak with host ok or gap) and the
-  outcome (the AUC; for main, rates and paced also the median latency, for silent D) over the lines, the clean
-  rows, marked or not, together. rows counts line rows, not runs: a main run enters once per bin.
+  outcome (the AUC; for main, rates and paced also the median latency, for silent D, for events whether
+  D2 was right) over the lines, the clean rows, marked or not, together. rows counts line rows, not runs:
+  a main run enters once per bin.
 - Printing: a `load:` line before the table, flg, unc and the AUC median without the marked runs
   with its minimum and maximum in each line; for cover and conversation the median without the
   marked runs with its 95% interval and the corridor verdict; for silent the median of D without the
-  marked runs with its 95% interval, no corridor; a `load outcome rho` line at the end.
+  marked runs with its 95% interval, no corridor; for events how many of
+  the runs without a mark named the target; a `load outcome rho` line at the end.
 
 The README rule, which covers [RESULTS](RESULTS.md) as well. The code computes the first three rows; the last is applied at review from
 load_unchecked_runs, virtualized and clock_after of the summary and from the `.clock` file, whose
@@ -651,7 +657,8 @@ verdict comes only after lab exits:
 | call | load_unchecked_runs > 0 on a virtual host, `.clock` not ok, clock_after without the file | the series does not go to the README |
 
 - A verdict that becomes undefined is not a footnote: the rule of the number covers it.
-- After withhold the set is measured again once, whole, on a quiet host; every attempt is written.
+- After withhold the set is measured again once, whole, on a quiet host; every attempt is written. Which
+  verdict of the events set then stands is in its own rule.
 - Tables of new series carry the line "marked by load: k of n clean runs", earlier ones "load mark
   not measured (series before the rule)".
 - No causal claim: a marked run is not necessarily spoilt.
@@ -723,7 +730,7 @@ no recorded series; their future rows carry link_kem as well.
 
 ## The end-to-end layer of the testbed
 
-The -peer clients of the harness (the conversation set, `lab/nodeview`, the e2e target of keymem, the cards
+The -peer clients of the harness (the conversation set, the events set, `lab/nodeview`, the e2e target of keymem, the cards
 of the vault set) run the
 classical end-to-end handshake (KEM none) on both suites, although a client defaults to the hybrid one on
 c25519, for the same reason as the link. KEM none is necessary for comparing with the recorded -peer rows
@@ -736,6 +743,7 @@ part.
 - The conversation report carries the field `e2e_kem` in its rows, lines and summary, always `none` now; an
   earlier report without the field reads as `none`. Rows with different e2e_kem never share a line, and
   with a KEM the print and the names of the summary's tests carry `e2e_kem=mlkem1024`.
+- The events report carries `e2e_kem` in its rows and summary, always `none`.
 - The deny set is no measurement and runs both handshakes: four rows on c25519, `none` and `mlkem1024` with
   the recipient in both roles, and two on GOST; `e2e_kem` is in every row.
 - The `lab/nodeview` report, the e2e target of keymem and the vault set have no such field: the plan of the
@@ -1235,6 +1243,160 @@ not isolated load effects on timing or latency. Detector replay uses retained co
 timestamps; ordinary per-call histories and entry/backward raw timestamps were not retained.
 Stored latency samples and counters can be recalculated, but their raw event origins cannot all
 be reconstructed. Conditional echo latency does not establish unconditional service performance.
+
+#### Connection events
+
+Status: the recording and the baseline correlation of openings are implemented in the sets main,
+rates and paced with `-arrivals`; no series is recorded
+([#43](https://github.com/jimichi-org/jimichi/issues/43)). Cuts of a link and the detectors of
+closings: the events set below.
+
+Each circuit has links of its own, so a link opens when the circuit is built and closes when it
+ends, at both ends of the chain almost at once. This signal does not pass through the cells and is
+not in `auc`, nor in the timing mark series above.
+
+| What | How |
+|---|---|
+| Opening | the moment the dial returns on the dialling side, for every link from the client to the exit |
+| Closing | the first of three on the same side: its own close, the end of the stream, a read error; a deadline that ran out is not an event on the wire, the close after it is |
+| Arrival of clients | each client dials at a uniform moment of a span of 10 s (`-arrivals 10s`), drawn from the seed and independent of the others. Without the flag a client dials only after the link of the one before reached the exit; the attack would then link by construction, so the lag is not scored |
+| Truth | setups may cross, so the order of links does not name the flow: every node after the entry listens on one address per flow, and the harness knows the flow by the address dialled. The attack receives the moments only |
+| Score over connections | 1/(1 + lag in seconds) from the opening of the client's link to the opening of the link into the exit; a pair whose exit link opened first is ruled out and ranks last |
+| Score over both | the mean of the two midranks of a pair among the N pairs of the run, each divided by N; the rule is fixed before the series |
+| Row fields | arrivals; links, per flow and link opened_ns and closed_ns from the start of the run, null for a link that did not close before the run was read; auc_connections and auc_cells_and_connections with 95% intervals over flows |
+| Summary fields | the median, minimum and maximum of both over the clean runs, next to auc_median |
+
+- Example of the score over both: two flows, cells 0.9 and 0.3 for the true pairs, 0.2 and 0.4 for
+  the false ones, AUC 3/4. The clients' links open at 0 and 100 ms, the exit links at 2 and 103 ms,
+  AUC 1. The rank sums of the true pairs are 8 and 5 of 8, of the false ones 3 and 4: AUC 1.
+- The mean of ranks is not the strongest way to join two signals: where the cells say little it
+  dilutes the connections and can fall below them. Read it next to both: an adversary is free to
+  use the connections alone.
+- In rows with node measures the cells enter by `auc`, without the shift of auc_node_offset.
+- Closings are recorded and not scored in these sets: in a clean run no circuit ends before the
+  harness stops it, and a run where one did is broken and left out of the medians.
+- Without `-arrivals` the rows, the summary and the course of a run are those of the published
+  series. The set mark neither records these events nor changes.
+- Limits: one process on loopback with one clock, one circuit per client and no rebuilding; every
+  client is new within the span, so the figure does not describe a network where circuits open
+  rarely or many at a time.
+
+```sh
+go run ./cmd/lab -set main -arrivals 10s -repeats 5 -bins 10ms,100ms -rev <verified-commit> -out artifacts
+```
+
+#### The events set
+
+Status: the set and its detectors are implemented, the series is planned
+([#43](https://github.com/jimichi-org/jimichi/issues/43),
+[#66](https://github.com/jimichi-org/jimichi/issues/66)), there are no numbers. The rule for the claim
+and the number of runs below are written before the series.
+
+The question: does breaking one connection name the circuit at its other end. A3 cuts one link and
+looks which link ended on the other side.
+
+| What | How |
+|---|---|
+| Testbed | one process, loopback; a chain of 3 authenticated nodes (KK between nodes, NK from the client), node period 190 ms; 6 -peer clients (three conversations, a dummy record in every request), request period 200 ms, one circuit each; circuit lifetime 1 h |
+| Level | off: the node as it is, every circuit has links of its own. Levels with a measure ([#65](https://github.com/jimichi-org/jimichi/issues/65), [#66](https://github.com/jimichi-org/jimichi/issues/66)) come with it |
+| Run | clients arrive at uniform moments of 10 s; the event comes 8 s and U(0, 10 s) later, that is at 18-28 s; 15 s of observation follow. The target is random |
+| Conditions | sham: nothing is done at the moment of the event; cut-client: the target's client-entry link is cut; cut-exit: the link into the exit that carries the target is cut. The place of the second cut is taken from the truth: the worst case, an adversary would have to guess it |
+| Cut | a TCP reset on the dialling side, no goodbye to either end |
+| Block | the three conditions once each in random order; the three runs of a block share a seed, so their arrivals, target and moment of the event are the same |
+| Truth | as above: one address per flow at every node after the entry |
+| Readiness | by 13 s every client has one link per hop with frames on it, no link closed before the event, and the nodes show no broken circuit, expired deadline or refusal. Otherwise the run is not valid |
+
+The detectors get the links of one end that are open at the event, in a random order and without
+labels. The answer is one link or "nobody"; a wrong link and "nobody" both mean the target is not
+named.
+
+| Detector | Input | Answer |
+|---|---|---|
+| D1, openings | the opening of the target's client link and the openings of links into the exit within 5 s after it | the single best by 1/(1 + lag in seconds), otherwise "nobody" |
+| D2, closings | the moment of the event and the ends of the links of the other side after it: 5 s after a cut at the client, 15 s after a cut between nodes. The end of a link is its close or a silence longer than 3 periods of its sender, whichever comes first | the single best by the same score, otherwise "nobody" |
+| D3, frames | the widest gap between frames towards the exit in the 5 s before the event and in the 5 s after it, on every link | the link where it grew the most; the choice is forced and the random order settles a tie. Without an event it guesses right in 1/6 of the cases |
+
+- Example of D1: clients open at 0, 10 and 20 s, links into the exit at 0.004, 10.004 and 20.004 s.
+  Within 5 s of each client only its own link opened: 3 of 3. Without openings, three answers "nobody".
+- Example of D2: the cut at 10.000 s, closes at 10.003 s, none and 14.000 s. The scores are 1/1.003,
+  undefined and 1/5, the first is named. With closes at 10.003 and 10.003 s the answer is "nobody".
+
+The model of a delayed close (linger). The measure in the text of #66, where a node holds the link for
+a random time after its circuit ended, is not built but computed from the recorded closes; its lines
+are marked "model".
+
+- U(0, L) is added to every recorded close of the other end, L = 10 and 60 s, and the observer waits
+  the window of D2 plus L. Silence is left out: a node with this measure would go on sending padding.
+  The model knows no close after the end of the run, and no other circuit ends in a run.
+- Hence the closed form next to it. Of M circuits each other one closes in the window independently
+  with probability q, and the observer takes one of the closes at random: the share of right answers is
+  the mean of 1/(1 + K) over a binomial K, (1 - (1 - q)^M) / (M q). For M = 2 and q = 1/2 it is
+  1/2 + 1/2 x 1/2 = 3/4, for M = 3 it is 1/4 + 1/2 x 1/2 + 1/4 x 1/3 = 7/12.
+- D2 takes the soonest close. The target closes at a uniform moment x of (0, L) and is the soonest when
+  no other did before it, (1 - x/T)^(M - 1) for a circuit lifetime T; the mean over x is the same form
+  with q = L/T. The window past L does not enter, so the share is the same for both cuts. The summary
+  gives it for M = 6, 100 and 1000 and T = 24 h.
+- The shares of the "model" lines over the runs are 1 by construction whenever the close was recorded, so
+  they have no interval.
+
+The rule, set before the series:
+
+| What | Rule |
+|---|---|
+| Configuration | as in the table above: 6 clients, 3 hops; suite c25519, `-seed 1`, one known revision, that is a committed one: a revision marked `-dirty` is not. Any other gets no verdict |
+| Size | 40 blocks, 120 runs of 33-43 s, about an hour and a half; no stopping on the result and no added runs |
+| Primary value | the target is named by D2 at the other end, yes or no |
+| Control of the record, level off | cut-client and cut-exit: the target's link at the other end, known from the truth, has an end between the cut and the end of the run in at least 38 runs of 40 each. The answer of the detector does not enter |
+| Negative control | sham: D2 answers "nobody" in at least 38 runs of 40 at each end |
+| A run that is not valid | counts as a miss in a control, takes its block out of the pair, and is not run again. A run that returned an error is such a run: its row holds the error, and the series goes on |
+| Comparisons | cut-client against sham at the exit end and cut-exit against sham at the client end, pairs by block, McNemar's exact test, Holm over the two |
+| The claim "one cut names the circuit at its other end" | for its own cut, when all four controls hold, the adjusted p is at most 0.05, the target is named more often with the cut, and the share is above a guess: the lower bound of its Wilson interval at level 1 - 0.05/2 (two cuts) is above 1/6; otherwise "not supported", and that is published. The bound stands next to the verdict |
+| A control does not hold | the series is void and has no verdict; its counts and the reason are published. The cause is found, the rule does not change, and the whole series is run again |
+| Number of series | published with the result: every series started, the void and the interrupted ones included |
+| Shares | over the valid runs, with a 95% Wilson interval; the number of valid runs and of all runs stands next to each |
+| Host load | every run has the load mark (section "Host load"). The controls, the comparisons and the verdict rest on all runs; the answers without the marked runs stand next to them |
+| load_note withhold on any line of a series with a verdict | the whole series is measured again once, as the general rule says. The verdict of the second series stands, whatever it is and whatever its own load_note. Both series go to RESULTS with their counts, verdicts and load_note, an exception to the general rule; the share of a line with withhold does not go to the README. A second series that is void is run again under the row on controls |
+| Descriptive only | D1 over the sham runs, D3, the lags, the linger model: no test |
+
+- The record control fails when the harness did not see the end that the cut makes. A detector that names
+  another link or nobody while the end is there does not void the series: with 5 of 40 named and none in
+  the sham p is 2/2^5 = 0.0625, and the claim is not supported.
+- This control belongs to level off, where a break closes the whole chain. A measure that keeps the far
+  link open removes that end by design, so its success would read as a void series. A level with a
+  measure gets another check of the record before its series: the cut link itself has a recorded end,
+  and the level off runs of the same series hold the control above.
+- Why a guess enters the rule: in the sham D2 has nothing to name, so the sham share is 0 and not 1/6. A
+  detector that sees only that something ended and picks one of the 6 links blindly has 6 or more right
+  of 40 with probability 0.68, and 6 can beat the sham. The bound asks for 12 of 40 (from 16.8%; 11 of 40
+  gives 14.9%), and for 12 with 38 or 39 valid runs too; for one cut a blind choice gets there in at most
+  2.6% of series, for at least one of the two in at most 5.2%.
+- Why 40: 40 of 40 gives the share a Wilson interval from 91.2%, 38 of 40 from 83.5 to 98.6%, 0 of 40
+  leaves up to 8.8%. The test alone would need seven pairs, 2/2^7 = 0.0156 against Holm's first
+  threshold 0.025, or six when the other cut has the smaller p, 2/2^6 = 0.03125 against 0.05; the
+  bound above a guess asks for more than either.
+- 0 of 40 does not mean "no better than guessing": no equivalence is claimed here.
+- Once a measure exists, the same blocks get its levels: the link mesh (mesh), and the mesh with a
+  client link that outlives the circuit (keep). The Holm family is then of four: D1 in sham, keep
+  against off; D2 in cut-client, keep against off; D2 in cut-exit, keep against off and keep against
+  mesh. Level off is run again in the same series. mesh against off is descriptive; mesh is expected to
+  lose in cut-exit just as off does, and that is published as a result. A cut of a free mesh link is
+  added, whose right answer is "nobody". This is a plan: the code has no such levels.
+
+| File | Contents |
+|---|---|
+| links-events-*.json | a row per run: level, condition, block, seeds, configuration, revision and environment, loadavg and the load mark; error of a run that returned one; target, event_ns, read_at_ns, ready, the counters of the nodes before the event, rebuilds; open_lag_ns and close_lag_ns of the target, far_end_ns from the cut to the end of its link at the other side; the answers openings, closings_exit, closings_client, frames_exit, frames_client (target, other, nobody; null on the side of the cut) and linger_model |
+| detail-events-*.jsonl | a line per run, written as the run ends: its row and the links of every hop with their flow, opened_ns, closed_ns and frames_ns, from which the answers can be recomputed. The host load is joined after the last run, so load_host_status is pending here and the mark is only in links-events. The file is created before the first run: a series that was interrupted leaves it without the other two |
+| summary-events-*.json | the configuration, seed and revision; the shares of the answers with intervals, all runs and without the marked ones, the linger model and its closed form, the controls, the comparisons, the verdicts with share_low (the bound of the rule) and guess (1/6), the load object |
+
+- Limits: one process with one clock, 6 circuits that arrive within 10 s, and no other circuit ends by
+  itself. In a network where circuits end often a close links worse without any measure; the closed form
+  with M and q says by how much. The lag of the testbed is the time of its loopback, not of a network.
+- A busy host can hold a frame for longer than 3 periods and make a false end: the negative control
+  shows it, and the answers without the marked runs show whether the result rests on loaded runs.
+
+```sh
+go run ./cmd/lab -set events -repeats 40 -rev <verified-commit> -out artifacts
+```
 
 ### Block 3. Node compromise, adversary A4
 
@@ -3207,6 +3369,11 @@ Procedures:
   most 100, otherwise
   z = max(|W - n'(n'+1)/4| - 0.5, 0) / sqrt(n'(n'+1)(2n'+1)/24 - S/48), with S the same sum over
   groups of equal absolute values, and p = 2(1 - F(z)).
+- McNemar's test, two yes-or-no answers on the same blocks. b pairs say yes in the first condition
+  only, c in the second only, n' = b + c; pairs that agree do not enter p. The two-sided exact
+  p = min(1, 2 (C(n', 0) + ... + C(n', min(b, c))) / 2^n'), the effect size is the difference of shares
+  (b - c)/n over all n pairs. Example: b = 8 and c = 1 give 2 x (1 + 9)/512 = 0.0390625. At n' = 0 p is
+  1, and the comparison stays in the family, whose size is set beforehand.
 - Effect size, from -1 to 1. For Mann-Whitney it is Cliff's delta: (pairs with x > y minus pairs
   with x < y) / (nm), that is 2U/(nm) - 1. For Wilcoxon the matched-pairs rank-biserial
   correlation (Kerby, 2014): (W - W') / (W + W'), where W' is the rank sum of the negative
@@ -3336,6 +3503,7 @@ Rules:
 | 1, conversation topology, series planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | clean run | the AUC of a claim (cover, nocover, nocover-fetch-2x) at every bin against the corridor [0.45, 0.55]; the AUC of the leak control against 0.55; leak-x against x descriptively; the fetch schedule is compared as a claim at its own level, not by a rejection against a baseline | equivalence by the bounds of the s- and (1 - s)-quantiles at level 1 - 0.05/m; detects of the control by the lower bound of the median at the same level; Wilcoxon by repeat number, rank-biserial correlation, Holm over the nondegenerate ones | there is no baseline without the constant tick, so the contribution of a measure is claimed by equivalence at its level, and a claim stands only with a control that sees the leak at the same bin |
 | 1, full series of the echo topology ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | clean run | attack AUC at each level of a factor against the baseline configuration of the same set | Wilcoxon by repeat number with the rank-biserial correlation, Holm over the levels of one factor; between sets with different seeds Mann-Whitney with Cliff's delta | repeat r of every level of a set is derived from one seed, so these are pairs |
 | 2 | repeat block, all executed attempts retained | correct declaration with responsive survival per executed planned attempt; each positive relay period against zero within each client mode | matched Wilcoxon, fixed ten-comparison Holm family; degenerate p=1, unavailable null; only complete forty-block series inferential | exhaustive balanced-code global no-mark test within each run; contemporaneous decoys and separate sham arm; no resistance-threshold or equivalence claim |
+| 2, events set, series planned ([#43](https://github.com/jimichi-org/jimichi/issues/43), [#66](https://github.com/jimichi-org/jimichi/issues/66)) | run; a pair is the cut and the sham of one block | the target named by the closings of the other end, each of the two cuts against sham | exact McNemar, a Holm family of two; 40 blocks; a verdict only in the registered configuration and when the controls hold; the lower Wilson bound at level 0.975 also above a guess, 1/6 | shares with a 95% Wilson interval; no equivalence claimed |
 | 3 ([#117](https://github.com/jimichi-org/jimichi/issues/117)) | planned initial echo chain and -peer side process (its first chain), retaining refusals and unavailable outcomes, for shares and the mean R; clean run for AUC, the request feature and the mean R with circuits set up at once | shares of chains and the mean share of the route recovered against the model; residual linking AUC from the vantage point of the rogue nodes against the A1 AUC on the same runs; scenarios of the block against each other | shares: Wilson interval, mean R: normal interval; agreement by equivalence with a margin set before the series at level 1 - 0.05/m, for the mean R only where linking is exact by construction; deviation in SE of the model as a consistency check; AUC: Wilcoxon for a claimed difference, "not lower" only as non-inferiority by an interval of the paired differences with a margin set before the series; Holm over non-degenerate comparisons | the model proportion is known exactly, so the question is agreement, not rejection; both attacks watch the same links of one run |
 | 5, series recorded at 28e5ca4 ([#214](https://github.com/jimichi-org/jimichi/issues/214)) | container of the sample, M of each class | the AUC of every feature of variants A2 and A1 against 0.5 | BCa interval over containers, 10000 resamples, at level 1 - 0.05/3; a variant distinguishes when any interval excludes 0.5, in either direction; only when K1 and K2 pass | three features give one verdict; an AUC near 0.5 refutes only these features, and indistinguishability rests on the reasoning of CRYPTO ("Container") |
 | 6, series recorded at 7435107 | clean run of `-set perf`; a repeat is a block with its cells in random order; a pair is the two levels of one repeat (sharing the message gaps in the latency part, with no common random numbers in the throughput parts); for the benchmarks the k-th complete go test call | GOST against X25519; the increment per hop; the number of CPUs; with memory locking and without; the link with the KEM against the classical one, series planned | suites, hops, CPUs, the handshake and the setup with the KEM: the median of paired ratios or differences with the order-statistic interval at 0.95, throughput only when both sides saturate; mlock and the cell path after a hybrid handshake (the latency at three hops, the capacity of a node at n = 1): equivalence of the interval of the median ratio at level 1 - 0.05/m within the corridor 1 ± δ, δ set before the series, the size by resampling the pilot with the same interval, for the KEM series 30 repeats set in advance; no Holm family, no comparison of the block is a rejection | a multiple difference is described by its size; no secmem buffer is on the path of a cell, so the claim about the cost of locking is an equivalence, and a non-significant p would show nothing |

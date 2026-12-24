@@ -211,7 +211,7 @@ if [ -n "$sampler" ]; then
 		echo "warning: the clock probe found no offset of the VM, -host-clock is not passed and the host measure is not checked" >&2
 	fi
 	case "$set_name" in
-		main | rates | paced | cover | conversation | silent)
+		main | rates | paced | cover | conversation | silent | events)
 			load_args=(-host-load "/out/hostload-$load_stamp.log")
 			if [ -n "$lo" ]; then load_args+=(-host-clock "$lo,$hi"); fi
 			;;

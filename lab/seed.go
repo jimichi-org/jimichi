@@ -46,6 +46,13 @@ const (
 	StreamSilent
 	StreamSilentNull
 	StreamLevelOrder
+	// the moments clients arrive at, with Config.Arrivals
+	StreamArrivals
+	// the events set: the arrivals, the target and the moment of a run, the
+	// order its links are shown to the detectors in, and the modelled lingers
+	StreamEvents
+	StreamEventView
+	StreamEventLinger
 )
 
 // Derive mixes the parts into the seed with splitmix64, so neighbouring seeds,

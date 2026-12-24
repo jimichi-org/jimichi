@@ -32,7 +32,7 @@ Encryption covers what you say. jimichi works on what is left, who talks to whom
   <img src="docs/img/readme/facts-en-light.svg" width="100%" alt="Three cards. Timing marks traced to the right flow: 40 of 40 without relay clocks, 0 of 40 with them. Processes where a memory search still found the password: 30 of 30 without the measures, 0 of 30 with all of them. Median round trip through three relays without delays: 120.6 microseconds">
 </picture></p>
 
-<sub>One host, a Linux container, no real network. The round trip is to an echo service, its revision is not the one of the table below. Each number belongs to [its own revision](docs/en/RESULTS.md), none is a result of the current release. First card: at 75 ms the circuits closed, and the 66.5 ms of the table below was not tested against marks. Second card: the search does not look into the locked buffers, so part of the drop is what it cannot see; it is about the password only, copies of cell keys [were still found](docs/en/RESULTS.md#cooperative-key-memory-results). Tables: [timing mark](docs/en/RESULTS.md#timing-mark-results), [password](docs/en/RESULTS.md#password-stretch-results), [round trip](docs/en/RESULTS.md#performance-results).</sub>
+<sub>One host, a Linux container, no real network. The round trip is to an echo service, its revision is not the one of the table below. Each number belongs to [its own revision](docs/en/RESULTS.md), none is a result of the current release. First card: at 75 ms the circuits closed, and the 66.5 ms of the table below was not tested against marks. Second card: the search does not look into the locked buffers, so part of the drop is what it cannot see; it is about the password only, copies of cell keys [were still found](docs/en/RESULTS.md#cooperative-key-memory-results). Tables: [timing mark](docs/en/RESULTS.md#timing-mark-results), [password](docs/en/RESULTS.md#password-stretch-results), [round trip](docs/en/RESULTS.md#performance-results). The attack of the first card looks at cells only. Connections opening and closing also link the ends of a circuit, see [LIMITATIONS](docs/en/LIMITATIONS.md).</sub>
 
 <a id="system"></a>
 
@@ -84,6 +84,8 @@ An observer counts frames where a flow enters the chain and on the last link bet
 | cover on top of messages, +2x | 1.000 | x2.99 | 0.115 |
 | constant rate at the client, 70 ms | 0.943 | x2.85 | 48 |
 | relay clocks, 66.5 ms | 0.531 | x3.00 | 178 |
+
+These attacks look at cells only. Connections opening and closing also link the ends of a circuit, see [LIMITATIONS](docs/en/LIMITATIONS.md).
 
 <sub>Medians of five 30 s runs, 10 ms window, loopback, classical link, revision 8a7b140. Load mark not measured (series before the rule). Echo topology: a conversation through the mailbox is not in these numbers. Descriptive: single runs with relay clocks at 66.5 ms ranged 0.263-0.641. The attack is a baseline, without a time shift or a learned model. The client-rate points come from one set, over all three sets the medians were 0.922-0.988; the chart leaves out the 200 ms rate, AUC 0.987 and a 914 ms round trip. Under [emulated delay and loss](docs/en/RESULTS.md#network-profile-results), a separate series: 1.000 without protection, 0.426-0.573 with relay clocks alone, both windows. Tables and bounds: [RESULTS](docs/en/RESULTS.md#results).</sub>
 
