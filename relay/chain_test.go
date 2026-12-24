@@ -2412,20 +2412,35 @@ func echoesInTurn(cl *client.Client, from, to int, limit time.Duration) error {
 // counts a cell after its write, so the counter trails the client by one cell
 // until the relays close. Nothing but the stages takes time on the fake clock,
 // so the run lasts the sum of 1000 draws of mean 5 ms: 5 s with an sd of
-// 5 ms x sqrt(1000) = 158 ms, held to 5 sd = 791 ms
+// 5 ms x sqrt(1000) = 158 ms, held to 5 sd = 791 ms.
+// A wait of exactly the mean would meet that sum, so the spread is held too. In
+// units of the mean a round trip is a sum of five Exp(1) draws: variance 5,
+// excess kurtosis 6/5. The sample variance of 200 trips then has an sd of
+// 5 x sqrt(1.2/200 + 2/199) = 0.633, and 5 - 5 sd = 1.83; a constant wait gives 0
 func TestDelayedChainDeliversAndReplies(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		cl, nodes := delayedChain(t, relay.Config{Delay: 5 * time.Millisecond})
-		const messages = 200
+		const mean, messages = 5 * time.Millisecond, 200
+		cl, nodes := delayedChain(t, relay.Config{Delay: mean})
+		var trips [messages]float64
 		start := time.Now()
 		for i := 0; i < messages; i++ {
+			sent := time.Now()
 			if err := cl.Send([]byte(strconv.Itoa(i))); err != nil {
 				t.Fatalf("Send %d: %v", i, err)
 			}
 			expectEchoes(t, cl, i, i+1, 3*time.Second)
+			trips[i] = float64(time.Since(sent)) / float64(mean)
 		}
-		if took := time.Since(start); (took - 5*time.Second).Abs() > 791*time.Millisecond {
+		took := time.Since(start)
+		if (took - 5*time.Second).Abs() > 791*time.Millisecond {
 			t.Fatalf("1000 delays took %v, want 5s within 791ms", took)
+		}
+		average, squares := float64(took)/float64(mean)/messages, 0.0
+		for _, trip := range trips {
+			squares += (trip - average) * (trip - average)
+		}
+		if v := squares / (messages - 1); v < 1.83 {
+			t.Fatalf("round trips have variance %.2f in units of the mean delay, want at least 1.83 of an expected 5", v)
 		}
 		if s := closedCounters(nodes); s.Delayed != 5*messages || s.Broken != 0 {
 			t.Fatalf("delayed %d cells and closed %d circuits, want %d and 0", s.Delayed, s.Broken, 5*messages)
