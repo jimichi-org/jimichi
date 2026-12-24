@@ -339,6 +339,9 @@ func TestE2ERunsEveryCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	order := []string{
+		`deployment_context || exit 1`,
+		`check_no_checkpoints || exit 1`,
+		`deployment_barrier`,
 		`writes_0=$(relay_writes) || exit 1`,
 		`check_none_refused "$stats" "before the clients started" || exit 1`,
 		`check_mailboxes "$stats" || exit 1`,
@@ -346,10 +349,13 @@ func TestE2ERunsEveryCheck(t *testing.T) {
 		`put_share || exit 1`,
 		`check_every_relay_crossed "$cross_0" "$cross_2" || exit 1`,
 		`check_none_refused "$stats" "while the clients ran" || exit 1`,
+		`check_paced "$stats_0" "$stats" || exit 1`,
 		`refuse_other_cards || exit 1`,
 		`JIMICHI="$jimichi" bash scripts/introduce.sh || exit 1`,
 		`await_round_trip || exit 1`,
 		`check_confined "$writes_0" || exit 1`,
+		`check_hardened || exit 1`,
+		`check_info_ports || exit 1`,
 		`isolation`,
 	}
 	at := 0

@@ -203,8 +203,16 @@ if [ "$pod" = relay-3-pod ]; then
 fi
 cat <<END
 wrote $wrote
+owner 0 65532
+memory 1266736 8420 0
+swap 0
+core-limit 0 0
+core-pattern core
+traceback 
 thread $first
+caps 0 0 0 0 0
 thread $thread
+caps 0 0 0 0 0
 fd 0 0100000 character /dev/null
 fd 1 01 fifo pipe:[101]
 fd 3 02100000 regular /sys/fs/cgroup/kubelet.slice/cpu.max

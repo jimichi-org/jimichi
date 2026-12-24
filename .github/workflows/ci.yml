@@ -326,6 +326,17 @@ jobs:
           cat "$log"
           if grep -Fq -- '--- SKIP' "$log"; then exit 1; fi
           test "$(grep -c -- '--- PASS' "$log")" -eq 3
+      # e2e.sh reads the pods with this script; root runs the test, since the
+      # process it reads belongs to another user
+      - name: what a node says about a process
+        run: |
+          sudo prlimit --pid "$$" --memlock=unlimited:unlimited
+          log="$RUNNER_TEMP/facts.log"
+          go test -c -o "$RUNNER_TEMP/scripts.test" ./scripts
+          (cd scripts && sudo "$RUNNER_TEMP/scripts.test" -test.count=1 -test.v -test.run '^TestProcessFactsOfARealProcess$') > "$log" || { cat "$log"; exit 1; }
+          cat "$log"
+          if grep -Fq -- '--- SKIP' "$log"; then exit 1; fi
+          test "$(grep -c -- '--- PASS' "$log")" -eq 4
       # the threat model cites these as the check of key memory: the log must show
       # both as passed, and a rename that leaves the pattern matching nothing fails
       - name: key memory flags
@@ -461,6 +472,12 @@ jobs:
       - name: deploy, enroll and wait for a round trip
         env:
           CERT_TTL: 1h
+        run: bash scripts/e2e.sh
+      # every check of the script again, on the second suite
+      - name: the same on GOST
+        env:
+          CERT_TTL: 1h
+          SUITE: gost
         run: bash scripts/e2e.sh
 
   # optional until a runner passes the probe: without sch_netem in the

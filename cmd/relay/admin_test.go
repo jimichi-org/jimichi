@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -621,4 +626,66 @@ func TestAuthFlags(t *testing.T) {
 			t.Errorf("%s: checkAuthFlags = %v, want ok %v", c.name, err, c.ok)
 		}
 	}
+}
+
+// the info port is open to the namespace, so a route of it is a decision and
+// not a side effect. A mux does not list its routes: they are read from the
+// source, and any other use of the mux there fails, since it could add one
+// unseen
+func TestInfoMuxServesItsPathsAlone(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "admin.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body *ast.BlockStmt
+	for _, d := range file.Decls {
+		if f, ok := d.(*ast.FuncDecl); ok && f.Name.Name == "infoMux" {
+			body = f.Body
+		}
+	}
+	if body == nil {
+		t.Fatal("admin.go has no infoMux")
+	}
+	var routes []string
+	uses, known := 0, 0
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Ident:
+			if n.Name == "mux" {
+				uses++
+			}
+		case *ast.CallExpr:
+			sel, ok := n.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "HandleFunc" {
+				return true
+			}
+			if x, ok := sel.X.(*ast.Ident); !ok || x.Name != "mux" {
+				return true
+			}
+			lit, ok := n.Args[0].(*ast.BasicLit)
+			if !ok {
+				t.Fatal("infoMux registers a route whose pattern is not a literal")
+			}
+			pattern, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			routes = append(routes, pattern)
+			known++
+		}
+		return true
+	})
+	if want := []string{"/healthz", "GET /descriptor", "GET /descriptors", "GET /descriptors/peer"}; !slices.Equal(routes, want) {
+		t.Errorf("the info port serves %q, the documents and check_info_ports of scripts/checks.sh name %q", routes, want)
+	}
+	first, ok := body.List[0].(*ast.AssignStmt)
+	last, isReturn := body.List[len(body.List)-1].(*ast.ReturnStmt)
+	if !ok || !isReturn || !isIdent(first.Lhs[0], "mux") || !isIdent(last.Results[0], "mux") || uses != known+2 {
+		t.Errorf("infoMux uses its mux %d times, want it made, %d routes added and the mux itself returned", uses, known)
+	}
+}
+
+func isIdent(e ast.Expr, name string) bool {
+	id, ok := e.(*ast.Ident)
+	return ok && id.Name == name
 }

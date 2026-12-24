@@ -901,6 +901,10 @@ English | [Русский](../ru/LIMITATIONS.md)
   networking.dnsSearch of deploy/kind. A cluster created earlier or in another way keeps the search
   domain of its host, and a name that does not resolve as written is then tried with that domain;
   make down and make up recreate the cluster.
+- The checks of scripts/e2e.sh in /proc (ARCHITECTURE, "Deployment") show the state of the processes when
+  they are read, not between the readings and not for a pod that starts later. The gate
+  ContainerCheckpoint closes the request to the kubelet alone: root on the node and whoever controls
+  containerd go around it.
 - The integrity of the anchor equals write access to ConfigMap jimichi-ca and to the client pod
   spec: whoever can change them decides which nodes the client trusts.
 - A certificate is installed once per node process, and re-enrollment, including after the
