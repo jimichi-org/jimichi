@@ -498,6 +498,7 @@ Numbers end at 2^32 - 2; after that the initiator starts a new handshake. No num
 | Side | State | Event | Next |
 |---|---|---|---|
 | initiator | handshaking | puts kk1 until it is stored | waits for kk2 for 60 s, then a new kk1 with a fresh E_I |
+| initiator | handshaking | 7.5 min since it wrote kk1, stored or not | a new kk1 with a fresh E_I; the old key pair is erased |
 | initiator | handshaking | kk2 opened | established: puts a data record at once, a dummy if there is no message |
 | responder | none, unconfirmed or stale | a new kk1 opened | established, not confirmed: puts kk2 until it is stored or a data record came; may send dummies, each with flags 3 |
 | responder | not confirmed | a data record opened | confirmed: may send messages |
@@ -513,11 +514,15 @@ the end of the circuit before the reply, leaves the outcome unknown. What the pe
 
 | Record | Is put |
 |---|---|
-| kk1, kk2 | with the same bytes until stored, on the next circuits too |
+| kk1, kk2 | before any other record, with the same bytes until stored, on the next circuits too; kk2 no longer once a data record of the initiator opened |
 | the first data record of the initiator, a message or a dummy | with the same bytes until stored |
 | a data record the mailbox had no room for | the message is sealed again under a new number; while the mailbox goes on refusing, one record is put with the same bytes until it is stored |
 | a data record of unknown outcome | by a client that puts a record in every request: the message is sealed again under a new number. By one that does not: with the same bytes until stored, at most 30 s from the last sealed record |
 
+- 7.5 min is the lifetime of a record at the mailbox, 30 s until the mailbox has swept it out and two waits
+  for kk2: a kk1 that found the queue full can still be stored and answered. It is counted by the wall clock
+  and by the running time of the host, whichever comes first, so that the key pair does not outlive a host
+  that sleeps.
 - Records put again with the same bytes go one at a time in the order of their numbers: the peer refuses a
   number below one it has taken.
 - A silent circuit is one whose requests get no reply for 10 s. The mailbox may have handed the record out

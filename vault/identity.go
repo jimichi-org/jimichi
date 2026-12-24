@@ -48,7 +48,8 @@ func deriveIdentity(p jcrypto.CryptoProvider, k *secmem.Buffer, salt []byte, s i
 
 func (id *Identity) Public() []byte { return bytes.Clone(id.pub) }
 
-// with Public it satisfies noise.Static, which vault does not import
+// with Public and NoiseDH it satisfies noise.Static and noise.DHStatic, which
+// vault does not import
 func (id *Identity) Agree(remote []byte, ctx jcrypto.Context) (*secmem.Buffer, error) {
 	id.mu.RLock()
 	defer id.mu.RUnlock()
@@ -58,6 +59,15 @@ func (id *Identity) Agree(remote []byte, ctx jcrypto.Context) (*secmem.Buffer, e
 	return id.p.Agree(id.priv, remote, ctx)
 }
 
+func (id *Identity) NoiseDH(remote []byte) (*secmem.Buffer, error) {
+	id.mu.RLock()
+	defer id.mu.RUnlock()
+	if id.priv == nil {
+		return nil, errTaken
+	}
+	return id.p.NoiseDH(id.priv, remote)
+}
+
 // borrowed: valid until Take or Close
 func (id *Identity) Fetch() *secmem.Buffer {
 	id.mu.RLock()
@@ -65,7 +75,8 @@ func (id *Identity) Fetch() *secmem.Buffer {
 	return id.fetch
 }
 
-// moves the keys to the caller; after it Agree refuses and only Public answers
+// moves the keys to the caller; after it Agree and NoiseDH refuse and only
+// Public answers
 func (id *Identity) Take() (priv *secmem.Buffer, pub []byte, fetch *secmem.Buffer) {
 	id.mu.Lock()
 	defer id.mu.Unlock()

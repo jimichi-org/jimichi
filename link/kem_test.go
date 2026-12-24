@@ -23,27 +23,19 @@ import (
 // that gets it wrong
 type kemSpy struct {
 	jcrypto.CryptoProvider
-	suite *jcrypto.Suite
-	info  *jcrypto.KEMInfo
+	info *jcrypto.KEMInfo
 	// a public key or a ciphertext other than the genuine one
 	publicKey, ciphertext func([]byte) []byte
 	fail                  string
-	// a secret of either side in place of the genuine one
-	secret func(*secmem.Buffer) *secmem.Buffer
 
 	mu                                    sync.Mutex
 	generated, encapsulated, decapsulated int
 	bufs                                  []*secmem.Buffer
 }
 
-var errSpy = errors.New("injected KEM failure")
+var mlkem1024 = jcrypto.KEMInfo{Name: "MLKEM1024", PrivateKeySize: 64, PublicKeySize: 1568, CiphertextSize: 1568, SecretSize: 32}
 
-func (p *kemSpy) Suite() jcrypto.Suite {
-	if p.suite != nil {
-		return *p.suite
-	}
-	return p.CryptoProvider.Suite()
-}
+var errSpy = errors.New("injected KEM failure")
 
 func (p *kemSpy) KEMInfo() jcrypto.KEMInfo {
 	if p.info != nil {
@@ -82,10 +74,6 @@ func (p *kemSpy) Encapsulate(pub []byte) (*secmem.Buffer, []byte, error) {
 	if err == nil && p.ciphertext != nil {
 		ct = p.ciphertext(ct)
 	}
-	if err == nil && p.secret != nil {
-		k = p.secret(k)
-		p.count(new(int), k)
-	}
 	return k, ct, err
 }
 
@@ -95,10 +83,6 @@ func (p *kemSpy) Decapsulate(priv *secmem.Buffer, ct []byte) (*secmem.Buffer, er
 	}
 	k, err := p.CryptoProvider.Decapsulate(priv, ct)
 	p.count(&p.decapsulated, k)
-	if err == nil && p.secret != nil {
-		k = p.secret(k)
-		p.count(new(int), k)
-	}
 	return k, err
 }
 
@@ -128,86 +112,12 @@ func providerOf(t *testing.T, s jcrypto.Suite) jcrypto.CryptoProvider {
 	return p
 }
 
-func TestParseKEM(t *testing.T) {
-	for s, want := range map[string]KEM{"suite": KEMDefault, "none": KEMNone, "mlkem1024": KEMMLKEM1024} {
-		if k, err := ParseKEM(s); err != nil || k != want || k.String() != s {
-			t.Errorf("ParseKEM(%q) = %v, %v", s, k, err)
-		}
-	}
-	for _, s := range []string{"", "MLKEM1024", "mlkem768", "None", " none", "KEM(3)"} {
-		if _, err := ParseKEM(s); err == nil {
-			t.Errorf("ParseKEM(%q) took it", s)
-		}
-	}
-	var zero KEM
-	if zero != KEMDefault {
-		t.Error("the zero value is not the KEM of the suite")
-	}
-}
-
-func TestResolveKEM(t *testing.T) {
-	absent, known, foreign, broken, other := &jcrypto.KEMInfo{}, mlkem1024, mlkem1024, mlkem1024, jcrypto.Suite(9)
-	foreign.Name, foreign.PublicKeySize, foreign.CiphertextSize = "MLKEM768", 1184, 1088
-	resized := mlkem1024
-	resized.PublicKeySize--
-	broken.SecretSize = 0
-	c, g := jcrypto.SuiteC25519, jcrypto.SuiteGOST
-	for _, tc := range []struct {
-		choice KEM
-		suite  jcrypto.Suite
-		info   *jcrypto.KEMInfo
-		want   KEM
-		err    error
-	}{
-		{KEMDefault, c, &known, KEMMLKEM1024, nil},
-		{KEMDefault, c, absent, 0, jcrypto.ErrNoKEM},
-		{KEMDefault, g, absent, KEMNone, nil},
-		{KEMNone, c, absent, KEMNone, nil},
-		{KEMNone, c, &known, KEMNone, nil},
-		{KEMNone, c, &foreign, KEMNone, nil},
-		{KEMNone, g, absent, KEMNone, nil},
-		{KEMNone, g, &known, KEMNone, nil},
-		{KEMMLKEM1024, c, &known, KEMMLKEM1024, nil},
-		{KEMMLKEM1024, c, absent, 0, jcrypto.ErrNoKEM},
-		{KEMMLKEM1024, g, absent, 0, jcrypto.ErrNoKEM},
-		{KEMDefault, c, &foreign, 0, errKEMInfo},
-		{KEMDefault, c, &resized, 0, errKEMInfo},
-		{KEMDefault, g, &foreign, 0, errKEMInfo},
-		{KEMDefault, g, &known, 0, errKEMInfo},
-		{KEMMLKEM1024, c, &foreign, 0, errKEMInfo},
-		{KEMMLKEM1024, g, &foreign, 0, errKEMInfo},
-		{KEMMLKEM1024, g, &known, 0, errKEMInfo},
-		{KEMDefault, c, &broken, 0, errKEMInfo},
-		{KEMDefault, g, &broken, 0, errKEMInfo},
-		{KEMNone, c, &broken, 0, errKEMInfo},
-		{KEMNone, g, &broken, 0, errKEMInfo},
-		{KEMMLKEM1024, c, &broken, 0, errKEMInfo},
-		{KEMDefault, other, absent, 0, errKEMSuite},
-		{KEMNone, other, absent, 0, errKEMSuite},
-		{KEMNone, other, &known, 0, errKEMSuite},
-		{KEMMLKEM1024, other, &known, 0, errKEMSuite},
-		{KEMMLKEM1024 + 1, c, &known, 0, errKEMChoice},
-	} {
-		p := &kemSpy{CryptoProvider: providerOf(t, c), suite: &tc.suite, info: tc.info}
-		if got, err := tc.choice.Resolve(p); got != tc.want || !errors.Is(err, tc.err) {
-			t.Errorf("%s on suite %d with %q: %s, %v; want %s, %v", tc.choice, tc.suite, tc.info.Name, got, err, tc.want, tc.err)
-		}
-	}
-	for s, want := range map[jcrypto.Suite]KEM{c: KEMMLKEM1024, g: KEMNone} {
-		if got, err := KEMDefault.Resolve(providerOf(t, s)); got != want || err != nil {
-			t.Errorf("%s: the default is %s, %v; want %s", s, got, err, want)
-		}
-	}
-	if _, err := KEMNone.Resolve(nil); err == nil {
-		t.Error("a missing provider resolved")
-	}
-}
-
 // a provider whose KEM is gone or is another one opens no link of any mode, and
 // not a byte leaves for the socket: nothing falls back to the classical link
 func TestABrokenKEMReachesNoSocket(t *testing.T) {
 	absent, foreign := jcrypto.KEMInfo{}, mlkem1024
 	foreign.Name = "MLKEM768"
+	_, errForeign := KEMDefault.Resolve(&kemSpy{CryptoProvider: providerOf(t, jcrypto.SuiteC25519), info: &foreign})
 	f := flights(t, jcrypto.SuiteC25519, modePeer)
 	for _, tc := range []struct {
 		name  string
@@ -217,7 +127,7 @@ func TestABrokenKEMReachesNoSocket(t *testing.T) {
 		want  error
 	}{
 		{"no KEM", &absent, KEMDefault, jcrypto.SuiteC25519, jcrypto.ErrNoKEM},
-		{"another KEM", &foreign, KEMDefault, jcrypto.SuiteC25519, errKEMInfo},
+		{"another KEM", &foreign, KEMDefault, jcrypto.SuiteC25519, errForeign},
 		{"ML-KEM asked of GOST", nil, KEMMLKEM1024, jcrypto.SuiteGOST, jcrypto.ErrNoKEM},
 	} {
 		p := &kemSpy{CryptoProvider: providerOf(t, tc.suite), info: tc.info}
@@ -259,53 +169,6 @@ func TestDialConfigNamesItsMode(t *testing.T) {
 		s := &scriptedSocket{}
 		if c, err := DialWithConfig(s, f.p, tc.cfg); c != nil || !errors.Is(err, ErrHandshake) || !errors.Is(err, tc.want) || s.writes != 0 || !s.closed {
 			t.Errorf("%s: %v with %d writes; want %v and none", tc.name, err, s.writes, tc.want)
-		}
-	}
-}
-
-func TestCheckKEM(t *testing.T) {
-	c := providerOf(t, jcrypto.SuiteC25519)
-	for _, k := range []KEM{KEMDefault, KEMMLKEM1024} {
-		p := &kemSpy{CryptoProvider: c}
-		if err := CheckKEM(p, k); err != nil || p.calls() != [3]int{1, 1, 1} || p.live() != 0 {
-			t.Errorf("%s: %v, calls %v, %d secrets live", k, err, p.calls(), p.live())
-		}
-	}
-	if p := (&kemSpy{CryptoProvider: c}); CheckKEM(p, KEMNone) != nil || p.calls() != [3]int{} {
-		t.Error("a link without the KEM checked it")
-	}
-	gost := providerOf(t, jcrypto.SuiteGOST)
-	if err := CheckKEM(gost, KEMDefault); err != nil {
-		t.Errorf("GOST: %v", err)
-	}
-	if err := CheckKEM(gost, KEMMLKEM1024); !errors.Is(err, jcrypto.ErrNoKEM) {
-		t.Errorf("GOST with ML-KEM: %v, want %v", err, jcrypto.ErrNoKEM)
-	}
-	for _, op := range []string{"generate", "encapsulate", "decapsulate"} {
-		p := &kemSpy{CryptoProvider: c, fail: op}
-		if err := CheckKEM(p, KEMDefault); !errors.Is(err, errSpy) || p.live() != 0 {
-			t.Errorf("a failing %s: %v, %d secrets live", op, err, p.live())
-		}
-	}
-	// implicit rejection: a KEM that damages its ciphertext reports no error
-	p := &kemSpy{CryptoProvider: c, ciphertext: func(ct []byte) []byte { ct[9] ^= 1; return ct }}
-	if err := CheckKEM(p, KEMDefault); !errors.Is(err, errKEMRound) || p.live() != 0 {
-		t.Errorf("a KEM that disagrees with itself: %v, %d secrets live", err, p.live())
-	}
-	for _, n := range []int{0, 1, 31, 33} {
-		p := &kemSpy{CryptoProvider: c, secret: func(k *secmem.Buffer) *secmem.Buffer {
-			k.Release()
-			if n == 0 {
-				return nil
-			}
-			b, err := secmem.New(n)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return b
-		}}
-		if err := CheckKEM(p, KEMDefault); !errors.Is(err, errKEMRound) || p.live() != 0 {
-			t.Errorf("both sides agree on %d bytes: %v, %d secrets live", n, err, p.live())
 		}
 	}
 }

@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,9 +11,32 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 )
 
-// Agree runs under the read lock and Take under the write lock: every Agree
-// either sees the key or refuses, and none reads a released one
-func TestTakeDuringAgree(t *testing.T) {
+// Agree and NoiseDH run under the read lock and Take under the write lock: every
+// call either sees the key or refuses, and none reads a released one
+func TestTakeDuringTheAgreements(t *testing.T) {
+	type agreement struct {
+		own  func(id *Identity, pub []byte, ctx jcrypto.Context) (*secmem.Buffer, error)
+		with func(p *spy, priv *secmem.Buffer, pub []byte, ctx jcrypto.Context) (*secmem.Buffer, error)
+	}
+	for name, a := range map[string]agreement{
+		"Agree": {
+			own: func(id *Identity, pub []byte, ctx jcrypto.Context) (*secmem.Buffer, error) { return id.Agree(pub, ctx) },
+			with: func(p *spy, priv *secmem.Buffer, pub []byte, ctx jcrypto.Context) (*secmem.Buffer, error) {
+				return p.Agree(priv, pub, ctx)
+			},
+		},
+		"NoiseDH": {
+			own: func(id *Identity, pub []byte, _ jcrypto.Context) (*secmem.Buffer, error) { return id.NoiseDH(pub) },
+			with: func(p *spy, priv *secmem.Buffer, pub []byte, _ jcrypto.Context) (*secmem.Buffer, error) {
+				return p.NoiseDH(priv, pub)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) { takeDuring(t, a.own, a.with) })
+	}
+}
+
+func takeDuring(t *testing.T, own func(*Identity, []byte, jcrypto.Context) (*secmem.Buffer, error), with func(*spy, *secmem.Buffer, []byte, jcrypto.Context) (*secmem.Buffer, error)) {
 	eachSuite(t, func(t *testing.T, p *spy) {
 		_, file := mustCreate(t, p, volume(t, "a", []byte("x")))
 		v, _ := mustOpen(t, p, file, password(t, "a"))
@@ -26,7 +50,7 @@ func TestTakeDuringAgree(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, err := p.Agree(peer, id.Public(), ctx)
+		want, err := with(p, peer, id.Public(), ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,13 +65,13 @@ func TestTakeDuringAgree(t *testing.T) {
 				defer wg.Done()
 				<-start
 				for range 20 {
-					got, err := id.Agree(peerPub, ctx)
+					got, err := own(id, peerPub, ctx)
 					if err != nil {
 						refused.Add(1)
 						continue
 					}
 					if !got.Equal(want) {
-						t.Error("Agree gave another secret")
+						t.Error("the agreement gave another secret")
 					}
 					got.Release()
 					agreed.Add(1)
@@ -72,8 +96,8 @@ func TestTakeDuringAgree(t *testing.T) {
 		if !bytes.Equal(pub, id.Public()) || priv == nil || fetch == nil {
 			t.Fatal("Take did not move the keys")
 		}
-		if _, err := id.Agree(peerPub, ctx); err == nil {
-			t.Fatal("Agree after Take")
+		if _, err := own(id, peerPub, ctx); !errors.Is(err, errTaken) {
+			t.Fatalf("an agreement after Take: %v", err)
 		}
 		if id.Fetch() != nil {
 			t.Fatal("Fetch after Take")
@@ -82,7 +106,7 @@ func TestTakeDuringAgree(t *testing.T) {
 		if again != nil || againFetch != nil || !bytes.Equal(againPub, pub) {
 			t.Fatal("a second Take gave keys")
 		}
-		taken, err := p.Agree(priv, peerPub, ctx)
+		taken, err := with(p, priv, peerPub, ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,6 +135,9 @@ func TestCloseReleases(t *testing.T) {
 		}
 		if _, err := v.Identity().Agree(v.Identity().Public(), jcrypto.Context{}); err == nil {
 			t.Fatal("Agree after Close")
+		}
+		if _, err := v.Identity().NoiseDH(v.Identity().Public()); !errors.Is(err, errTaken) {
+			t.Fatalf("NoiseDH after Close: %v", err)
 		}
 		v.Close()
 

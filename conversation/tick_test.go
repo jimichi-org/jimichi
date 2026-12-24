@@ -314,7 +314,7 @@ func TestStallPutsTheProbeAsCopiesAndResumes(t *testing.T) {
 		}
 		a.send(t, bodies...)
 		n.run(20)
-		if !a.c.stall || a.c.sticky == nil || a.c.sticky.handshake {
+		if !a.c.stall || a.c.sticky == nil {
 			t.Fatalf("stall %v, sticky %+v", a.c.stall, a.c.sticky)
 		}
 		puts := a.circ().puts()

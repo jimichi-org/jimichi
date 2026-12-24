@@ -146,8 +146,8 @@ func TestRecordsPastTheTTLAreLost(t *testing.T) {
 
 // the initiator in stall mode goes stale while the peer is away and starts a
 // new handshake: the probe of the old epoch is dropped and its body goes back
-// with the bodies not yet sent, in their order, and kk1 is the next put. When
-// the peer returns every message arrives exactly once
+// with the bodies not yet sent, in their order, and kk1 is the put of the next
+// tick. When the peer returns every message arrives exactly once
 func TestEpochChangeDropsTheStickyRecordAndGivesTheBodiesBack(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		change := func(c *Config) {
@@ -173,12 +173,8 @@ func TestEpochChangeDropsTheStickyRecordAndGivesTheBodiesBack(t *testing.T) {
 		epoch := a.c.epoch
 		n.until("a new epoch", 60, func() bool { return a.c.epoch > epoch })
 
-		if a.c.sticky == nil || !a.c.sticky.handshake {
-			t.Fatalf("the sticky record after the change: %+v", a.c.sticky)
-		}
-		puts := a.circ().puts()
-		if last := puts[len(puts)-1]; last == nil || last[0] != 0x01 {
-			t.Fatal("the first put of the new epoch is not kk1")
+		if a.c.sticky != nil || !a.c.session.Offers(nil) {
+			t.Fatalf("no kk1 after the change, the sticky record is %+v", a.c.sticky)
 		}
 		left := a.outbox()
 		if len(left) == 0 || left[0] != probe {
@@ -193,6 +189,11 @@ func TestEpochChangeDropsTheStickyRecordAndGivesTheBodiesBack(t *testing.T) {
 			if r.put != nil && r.put.body != nil {
 				t.Fatal("a request of the old epoch still holds a body")
 			}
+		}
+		n.step()
+		puts := a.circ().puts()
+		if last := puts[len(puts)-1]; last == nil || last[0] != 0x01 {
+			t.Fatal("the first put of the new epoch is not kk1")
 		}
 
 		b.paused = false

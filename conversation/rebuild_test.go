@@ -153,8 +153,9 @@ func TestTheProbeOutlivesTheCircuit(t *testing.T) {
 	})
 }
 
-// a sticky record survives the end of its circuit and is put on the next
-func TestTheStickyRecordOutlivesTheCircuit(t *testing.T) {
+// the handshake record the session offers survives the end of a circuit and is
+// put on the next
+func TestTheHandshakeRecordOutlivesTheCircuit(t *testing.T) {
 	p := c25519(t)
 	n := newNet(t, p, nil)
 	pi, pr := parties(t, p)
@@ -162,16 +163,16 @@ func TestTheStickyRecordOutlivesTheCircuit(t *testing.T) {
 	b := n.join("b", pr, 1, 1, nil)
 	pair(t, a, b)
 	n.step()
-	kk1 := a.c.sticky
-	if kk1 == nil || !kk1.handshake {
-		t.Fatal("kk1 is not sticky")
+	kk1, ok := a.c.session.Handshake()
+	if !ok {
+		t.Fatal("kk1 is not offered")
 	}
 	a.circ().closed = true
 	a.c.onEnd()
 	n.until("the rebuild", 10, func() bool { return a.c.circ != nil })
 	n.step()
-	if puts := a.circ().puts(); len(puts) == 0 || string(puts[0]) != string(kk1.rec) {
-		t.Fatal("the new circuit does not start with the sticky kk1")
+	if puts := a.circ().puts(); len(puts) == 0 || string(puts[0]) != string(kk1) {
+		t.Fatal("the new circuit does not start with the same kk1")
 	}
 	n.until("the session", 20, func() bool { return confirmed(a, b) })
 }

@@ -15,7 +15,14 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/mailbox"
+	"github.com/jimichi-org/jimichi/noise"
 	"github.com/jimichi-org/jimichi/vault"
+)
+
+// what the KK handshakes of both profiles ask of a static key
+var (
+	_ noise.Static   = (*vault.Identity)(nil)
+	_ noise.DHStatic = (*vault.Identity)(nil)
 )
 
 const testMailbox = "relay-5.jimichi.svc.cluster.local:9000"

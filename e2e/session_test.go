@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -75,11 +76,14 @@ func TestHandshakeRecordUntilStored(t *testing.T) {
 		other := bytes.Clone(kk1)
 		other[100] ^= 1
 		pr.ini.Stored(other)
-		if _, ok := pr.ini.Handshake(); !ok {
+		if _, ok := pr.ini.Handshake(); !ok || !pr.ini.Offers(nil) || !pr.ini.Offers(kk1) {
 			t.Fatal("Stored of another record took kk1 off")
 		}
+		if pr.ini.Offers(other) || pr.resp.Offers(nil) {
+			t.Fatal("a record nobody offers counts as offered")
+		}
 		pr.ini.Stored(kk1)
-		if _, ok := pr.ini.Handshake(); ok {
+		if _, ok := pr.ini.Handshake(); ok || pr.ini.Offers(nil) || pr.ini.Offers(kk1) {
 			t.Fatal("kk1 offered after it was stored")
 		}
 		mustReceive(t, pr.resp, kk1, EventSession)
@@ -90,7 +94,7 @@ func TestHandshakeRecordUntilStored(t *testing.T) {
 		mustReceive(t, pr.ini, kk2, EventSession)
 		// the responder learns that kk2 arrived from the first record under it
 		pr.confirm(t)
-		if _, ok := pr.resp.Handshake(); ok {
+		if _, ok := pr.resp.Handshake(); ok || pr.resp.Offers(nil) || pr.resp.Offers(kk2) {
 			t.Fatal("kk2 offered after the session was confirmed")
 		}
 	})
@@ -311,6 +315,99 @@ func TestRestartAfterTheKK2Timeout(t *testing.T) {
 		mustReceive(t, pr.resp, next, EventSession)
 		mustReceive(t, pr.ini, mustHandshake(t, pr.resp), EventSession)
 		pr.confirm(t)
+	})
+}
+
+// a kk1 lives for HandshakeLife at most, stored or not: at that moment the
+// private half of its key is released and a fresh one takes its place, with a
+// life of its own. A session that stands has no such limit
+func TestAnOldKK1IsWrittenAnew(t *testing.T) {
+	const life = 7*time.Minute + 30*time.Second
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		for _, stored := range []bool{false, true} {
+			pr := newPair(t, p, Options{HandshakeLife: life})
+			first := mustHandshake(t, pr.ini)
+			held := pr.trackI.held()
+			if stored {
+				pr.clock.Add(life - 10*time.Second)
+				pr.ini.Stored(first)
+				pr.clock.Add(9 * time.Second)
+			} else {
+				pr.clock.Add(life - time.Second)
+			}
+			if pr.ini.Tick() {
+				t.Fatalf("stored %v: restart before the limit", stored)
+			}
+			// the identity key and the one of kk1
+			keys := pr.trackI.live("ephemeral")
+			if len(keys) != 2 {
+				t.Fatalf("stored %v: %d private keys", stored, len(keys))
+			}
+			pr.clock.Add(time.Second)
+			if !pr.ini.Tick() || pr.ini.Epoch() != 1 || pr.ini.Offers(first) || !pr.ini.Offers(nil) {
+				t.Fatalf("stored %v: no new kk1 at the limit", stored)
+			}
+			if keys[0].Bytes() == nil || keys[1].Bytes() != nil {
+				t.Fatalf("stored %v: the private key of the old kk1 is still held", stored)
+			}
+			if now := pr.trackI.held(); !maps.Equal(now, held) {
+				t.Fatalf("stored %v: holds %v after the restart, %v before", stored, now, held)
+			}
+			pr.clock.Add(life - time.Second)
+			if pr.ini.Tick() {
+				t.Fatalf("stored %v: the second kk1 inherited the age of the first", stored)
+			}
+			pr.handshake(t)
+			pr.confirm(t)
+			pr.clock.Add(2 * life)
+			if pr.ini.Tick() || pr.resp.Tick() {
+				t.Fatalf("stored %v: the limit reached a session", stored)
+			}
+		}
+	})
+}
+
+// the host sleeps or its clock is set: the limit on a kk1 comes by whichever
+// clock reaches it first, the wait for kk2 by the running time alone
+func TestTheLifeOfAKK1IsCountedOnTwoClocks(t *testing.T) {
+	const life = 7*time.Minute + 30*time.Second
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		for _, c := range []struct {
+			name    string
+			stored  bool
+			wall    time.Duration
+			run     time.Duration
+			restart bool
+		}{
+			{"slept up to the limit", false, life, 0, true},
+			{"slept up to the limit, stored", true, life, 0, true},
+			{"slept for less", false, life - time.Second, 0, false},
+			{"slept past the wait for kk2", true, 2 * DefaultHandshakeTimeout, 0, false},
+			{"sleep and running time add up", false, life - time.Minute, time.Minute, true},
+			{"set back, at the limit", false, -time.Hour, life, true},
+			{"set back, before it", false, -time.Hour, life - time.Second, false},
+		} {
+			at := time.Now()
+			pr := newPair(t, p, Options{HandshakeLife: life, Now: func() time.Time { return at }})
+			first := mustHandshake(t, pr.ini)
+			if c.stored {
+				pr.ini.Stored(first)
+			}
+			keys := pr.trackI.live("ephemeral")
+			if len(keys) != 2 {
+				t.Fatalf("%s: %d private keys", c.name, len(keys))
+			}
+			at = shiftWall(t, at, c.wall).Add(c.run)
+			if got := pr.ini.Tick(); got != c.restart {
+				t.Fatalf("%s: restart %v, want %v", c.name, got, c.restart)
+			}
+			if released := keys[1].Bytes() == nil; released != c.restart {
+				t.Fatalf("%s: private key of the kk1 released %v, want %v", c.name, released, c.restart)
+			}
+			if pr.ini.Tick() {
+				t.Fatalf("%s: a second restart", c.name)
+			}
+		}
 	})
 }
 

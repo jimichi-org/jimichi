@@ -85,7 +85,8 @@ type Config struct {
 	ReplyTimeout time.Duration
 	RebuildFor   time.Duration
 	MaxRefusals  int
-	// a zero StaleFetches becomes StaleAfter / Rate and a nil Now the one below
+	// a zero StaleFetches becomes StaleAfter / Rate, a zero HandshakeLife what
+	// handshakeLife gives and a nil Now the one below
 	Session             e2e.Options
 	Outbox, Hold, Inbox int
 	Now                 func() time.Time
@@ -139,6 +140,8 @@ type counters struct {
 type put struct {
 	rec   []byte
 	epoch uint64
+	// a record the session offers; it alone knows when the offer ends
+	handshake bool
 	// how many records of data had been sealed with this one; zero for a
 	// handshake
 	order uint64
@@ -148,16 +151,14 @@ type put struct {
 	sticky *sticky
 }
 
-// the one record put as copies until the mailbox stores one: a handshake
-// record, the confirming record, an ask, an answer, the probe in stall mode, or
-// one whose outcome is unknown. A handshake record outlives its circuit, for any
-// other see endCircuit
+// the one data record put as copies until the mailbox stores one: the confirming
+// record, an ask, an answer, the probe in stall mode, or one whose outcome is
+// unknown. endCircuit says when it outlives its circuit
 type sticky struct {
-	rec       []byte
-	order     uint64
-	handshake bool
-	ask       bool
-	body      *item
+	rec   []byte
+	order uint64
+	ask   bool
+	body  *item
 }
 
 type request struct {
@@ -322,6 +323,9 @@ func newConversation(cfg Config) (*Conversation, error) {
 	if opts.StaleFetches <= 0 {
 		opts.StaleFetches = max(1, int(cfg.StaleAfter/cfg.Rate))
 	}
+	if opts.HandshakeLife <= 0 {
+		opts.HandshakeLife = handshakeLife(opts.HandshakeTimeout)
+	}
 	if opts.Now == nil {
 		opts.Now = cfg.Now
 	}
@@ -356,6 +360,13 @@ func MinRate(replyTimeout time.Duration) time.Duration {
 // default 90 s to build the next circuit. This holds for the default keepalive
 // and reply timeout only: a caller that sets its own checks the rule itself
 func MaxRate(staleAfter time.Duration) time.Duration { return staleAfter / 30 }
+
+// a kk1 behind records the mailbox had when it was written is stored within the
+// TTL and a sweep, and the wait for kk2 still fits. The exit may run a longer TTL,
+// which the client does not learn
+func handshakeLife(timeout time.Duration) time.Duration {
+	return mailbox.DefaultLimits().TTL + mailbox.SweepEvery + 2*pick(timeout, e2e.DefaultHandshakeTimeout)
+}
 
 func pick[T int | time.Duration](v, def T) T {
 	if v <= 0 {

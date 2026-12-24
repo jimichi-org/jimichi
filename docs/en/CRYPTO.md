@@ -888,7 +888,7 @@ data record), stale. The epoch grows with every change of session.
 | Rule | Initiator | Responder |
 |---|---|---|
 | handshake record | kk1 is offered until the mailbox has stored it | kk2 is offered until the mailbox has stored it or the initiator's first record has arrived |
-| waiting | kk2 is awaited for 60 s from the moment kk1 was stored, otherwise a new handshake with a fresh e_I | none |
+| waiting | kk2 is awaited for 60 s from the moment kk1 was stored and for 7.5 min at most from the moment it was written, stored or not, by the wall clock or the running time of the host, whichever says so first, otherwise a new handshake with a fresh e_I | none |
 | copies | a kk2 equal byte for byte to the accepted one is a copy; any other kk2 is refused without a change of state | a kk1 equal byte for byte to the accepted one is a copy; a kk1 whose E_I is in the ring of the last 64 seen (filled after a successful Open, the oldest pushed out) is a replay |
 | new handshake | after going stale, or when the record numbers ran out | a fresh kk1 that opens replaces the session if there is none, it is unconfirmed or it is stale; otherwise it is refused |
 | first records | right after kk2 a data record (real or dummy): the confirmation for the responder; may answer an opened ask of the responder with a new record | real messages only after the confirmation, dummies at any time; every dummy before the confirmation carries an ask |
@@ -1004,7 +1004,7 @@ inner   = flags (bit 0: dummy, bit 1: ask, the rest 0) | u16be(length) | body | 
 | k_s and the volume buffer of a draft (-vault) | Prepare at init | secmem | until the write of the container, a write that reached the link without ending, or the stop |
 | buffer of the opened volume (-vault) | Open at unlock | secmem | until Parse, which copies the contact card out |
 | one-time key of the card check | GenerateEphemeral | secmem | one agreement when a session is made |
-| e_I | GenerateEphemeral | secmem | until kk2 or a new handshake: the wait for kk1 to be stored plus 60 s |
+| e_I | GenerateEphemeral | secmem | until kk2 or a new handshake: the wait for kk1 to be stored plus 60 s, at most 7.5 min from the writing of kk1 (ARCHITECTURE, subsection "Conversation"), longer only while the client cannot act (LIMITATIONS) |
 | e_R | GenerateEphemeral | secmem | the writing of kk2 only |
 | Agree outputs, ck, handshake message keys | Agree, MixKey, DeriveKey | secmem | one step |
 | nodes of the key tree, 33 slots per direction | Split, DeriveKey | secmem, one buffer of 1056 bytes | a node of level l until a record whose number it covers, so 2^l records at most; the root until the first descent |
