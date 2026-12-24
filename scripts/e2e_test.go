@@ -24,7 +24,7 @@ case "$*" in
   *" run badca "*) hit run; touch "$STAND/badca" ;;
   *"apply -f -"*) cat >/dev/null; hit apply; touch "$STAND/isolation-probe" ;;
   *" wait pod/badca "*) hit badca; [ -z "${RUNS:-}" ] ;;
-  *" logs pod/badca"*) echo "${REFUSAL-refusing to build the circuit: certificate from an unknown CA}" ;;
+  *" logs pod/badca"*) echo "${REFUSAL-refusing to build the circuit: the entry: pki: certificate from an unknown CA}" ;;
   *" get pod isolation-probe "*) hit isolation-probe; printf 0 ;;
   *" delete pod "*)
     for word in "$@"; do
@@ -64,7 +64,7 @@ func TestE2ELeavesNoHandStartedPod(t *testing.T) {
 		}
 	}
 	head := "set -euo pipefail\n. \"$1/lib.sh\"\n. \"$1/checks.sh\"\n" +
-		"relay_list=relay-1 relay_count=1 nodes=n foreign=f SUITE=c25519 LINK_KEM=suite CLUSTER=jimichi\n" +
+		"relay_list=relay-1 relay_count=1 nodes=n mailbox=m foreign=f SUITE=c25519 LINK_KEM=suite CLUSTER=jimichi\n" +
 		"PROBE_IMAGE=busybox PROBE_DIGEST=d REQUIRE_ISOLATION=true\ndocker() { :; }\nkind() { :; }\n" +
 		// a second signal, once the cleanup has begun and before the deletion
 		"if [ -n \"${AGAIN:-}\" ]; then stop_forwards() { kill -TERM $$; }; fi\n" + strings.Join(traps, "\n") + "\n"

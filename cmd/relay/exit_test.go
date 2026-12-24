@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"flag"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -20,15 +22,14 @@ import (
 	"github.com/jimichi-org/jimichi/relay"
 )
 
-// the testbed and CI start relays without -exit and expect the echo
-func TestExitDefaultsToEcho(t *testing.T) {
+func TestExitDefaultsToMailbox(t *testing.T) {
 	fs := flag.NewFlagSet("relay", flag.ContinueOnError)
 	var cfg config
 	registerFlags(fs, &cfg)
 	if err := fs.Parse(nil); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.exit != exitEcho || fs.Lookup("exit").DefValue != exitEcho {
+	if cfg.exit != exitMailbox || fs.Lookup("exit").DefValue != exitMailbox {
 		t.Fatalf("-exit defaults to %q", cfg.exit)
 	}
 	if fs.Lookup("echo") != nil {
@@ -48,12 +49,12 @@ func TestExitDefaultsToEcho(t *testing.T) {
 
 func TestCheckExit(t *testing.T) {
 	def := mailbox.DefaultLimits()
-	for _, exit := range []string{exitEcho, exitMailbox, exitNone} {
+	for _, exit := range []string{exitMailbox, exitNone} {
 		if err := checkExit(exit, def); err != nil {
 			t.Fatalf("-exit %s: %v", exit, err)
 		}
 	}
-	for _, exit := range []string{"", "Echo", "mailboxes", "true"} {
+	for _, exit := range []string{"", "echo", "Mailbox", "mailboxes", "true"} {
 		if err := checkExit(exit, def); err == nil {
 			t.Fatalf("-exit %q accepted", exit)
 		}
@@ -72,14 +73,26 @@ func TestCheckExit(t *testing.T) {
 		if err := checkExit(exitMailbox, lim); err == nil {
 			t.Fatalf("-exit mailbox with limits %+v accepted", lim)
 		}
-		if err := checkExit(exitEcho, lim); err != nil {
-			t.Fatalf("the mailbox limits matter to an echo exit: %v", err)
+		if err := checkExit(exitNone, lim); err != nil {
+			t.Fatalf("the mailbox limits matter to an exit without a mailbox: %v", err)
 		}
 	}
 	raised := def
 	raised.Depth, raised.Records = 256, 256*def.Queues
 	if err := checkExit(exitMailbox, raised); err != nil {
 		t.Fatalf("a depth raised together with the records: %v", err)
+	}
+}
+
+// a node has no echo to turn on: the binary refuses it before any key
+func TestEchoExitEndsTheBinary(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], relayArgs("-exit", "echo")...)
+	cmd.Env = append(os.Environ(), asRelay+"=1")
+	out, _ := cmd.CombinedOutput()
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || strings.Count(string(out), "\n") != 1 || !strings.Contains(string(out), ` -exit "echo": want mailbox or none`) {
+		t.Fatalf("%v, want code 1 and the one line of the refusal:\n%s", cmd.ProcessState, out)
 	}
 }
 
@@ -135,8 +148,16 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-// the binary as each exit: what one request gets back, the start line, the
-// minute line without mailbox counters and /stats with them for a mailbox only
+// a mailbox answers what is no request with a bad reply whose tag is bytes 1
+// and 2 of the payload, so the reply also shows that the payload arrived
+func isAnswerToPing(reply []byte) bool {
+	r, err := mailbox.ParseReply(reply)
+	return err == nil && r.Status == mailbox.StatusBad && r.Tag == 'i'<<8|'n'
+}
+
+// the binary as each exit: what a request and a plaintext get back, the start
+// line, the minute line without mailbox counters and /stats with them for a
+// mailbox only
 func TestEveryExitMode(t *testing.T) {
 	p, err := suite.New(jcrypto.SuiteC25519)
 	if err != nil {
@@ -151,7 +172,7 @@ func TestEveryExitMode(t *testing.T) {
 	req := mailbox.Request{Tag: 5, Fetch: fetchCap, Put: own}
 	copy(req.Record[:], "record")
 
-	for _, exit := range []string{exitEcho, exitMailbox, exitNone} {
+	for _, exit := range []string{exitMailbox, exitNone} {
 		t.Run(exit, func(t *testing.T) {
 			stats := freeAddr(t)
 			cfg := config{
@@ -196,24 +217,28 @@ func TestEveryExitMode(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer cl.Close()
-			if err := cl.Send(req.Bytes()); err != nil {
-				t.Fatal(err)
-			}
-			var reply []byte
-			select {
-			case reply = <-cl.Replies():
-			case <-time.After(500 * time.Millisecond):
-			}
-			switch exit {
-			case exitEcho:
-				if !bytes.Equal(reply, req.Bytes()) {
-					t.Fatalf("echo reply of %d bytes", len(reply))
+			answer := func(payload []byte) []byte {
+				t.Helper()
+				if err := cl.Send(payload); err != nil {
+					t.Fatal(err)
 				}
+				select {
+				case reply := <-cl.Replies():
+					return reply
+				case <-time.After(500 * time.Millisecond):
+					return nil
+				}
+			}
+			reply, plain := answer(req.Bytes()), answer([]byte("ping"))
+			switch exit {
 			case exitNone:
-				if reply != nil {
-					t.Fatalf("a reply of %d bytes from an exit that sends cover", len(reply))
+				if reply != nil || plain != nil {
+					t.Fatalf("replies of %d and %d bytes from an exit that sends cover", len(reply), len(plain))
 				}
 			case exitMailbox:
+				if !isAnswerToPing(plain) {
+					t.Fatalf("%x... to a plaintext, want a bad reply", plain[:min(4, len(plain))])
+				}
 				r, err := mailbox.ParseReply(reply)
 				if err == nil {
 					err = r.Answers(&req)
@@ -232,7 +257,7 @@ func TestEveryExitMode(t *testing.T) {
 				t.Fatalf("mailbox counters on stdout: %q", out.String())
 			}
 			_, body := call(t, http.MethodGet, "http://"+stats+"/stats", nil)
-			hasMailbox := bytes.Contains(body, []byte(`"mailbox_requests":1`)) &&
+			hasMailbox := bytes.Contains(body, []byte(`"mailbox_requests":2`)) && bytes.Contains(body, []byte(`"mailbox_bad":1`)) &&
 				bytes.Contains(body, []byte(`"mailbox_puts":1`)) && bytes.Contains(body, []byte(`"mailbox_hits":1`))
 			if hasMailbox != (exit == exitMailbox) || exit != exitMailbox && bytes.Contains(body, []byte("mailbox")) {
 				t.Fatalf("/stats of -exit %s: %s", exit, body)

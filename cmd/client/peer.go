@@ -85,18 +85,17 @@ var (
 type peerFlags struct {
 	nodes, mailbox, admin, infoPort string
 	suite, linkKEM, e2eKEM, keymem  string
-	ca, mode                        string
-	message, vault                  string
+	ca, message, vault              string
 	hops, count, missing            int
 	drainEvery                      int
 	fixed, auth, consistency        bool
 	harden                          bool
 	coverPuts, respond              bool
-	rate, jitter, cover, interval   time.Duration
+	rate, jitter, interval          time.Duration
 	skew, handshakeTimeout          time.Duration
 }
 
-// what every start of -peer settles before the identity
+// what every start settles before the identity
 type peerSetup struct {
 	p      jcrypto.CryptoProvider
 	kem    link.KEM
@@ -106,7 +105,7 @@ type peerSetup struct {
 	trust  pki.Policy
 }
 
-// runs the -peer mode until a signal or the end of the conversation and
+// runs the client until a signal or the end of the conversation and
 // returns the exit code; every key is released by the time it returns
 func runPeer(f peerFlags, logger *log.Logger, stop <-chan os.Signal) int {
 	set, code := prelude(f, logger)
@@ -204,7 +203,7 @@ func firstCircuit(build func(context.Context) (conversation.Circuit, error), sto
 }
 
 // the memory policy, the flags and the trust anchor; nil with the exit code
-// when the mode cannot run
+// when the client cannot run
 func prelude(f peerFlags, logger *log.Logger) (*peerSetup, int) {
 	policy, err := secmem.ParsePolicy(f.keymem)
 	if err != nil {
@@ -391,7 +390,7 @@ func serve(conv *conversation.Conversation, ct *contact, tk *talk, logger *log.L
 	}
 }
 
-// settled before any network request: a configuration the mode cannot run
+// settled before any network request: a configuration the client cannot run
 // fails the same way at every start
 func checkPeer(p jcrypto.CryptoProvider, kem e2e.KEM, f peerFlags) (addrs []string, exit int, err error) {
 	addrs = splitList(f.nodes)
@@ -400,12 +399,6 @@ func checkPeer(p jcrypto.CryptoProvider, kem e2e.KEM, f peerFlags) (addrs []stri
 	}
 	minRate, maxRate := conversation.MinRate(conversation.DefaultReplyTimeout), conversation.MaxRate(conversation.DefaultStaleAfter)
 	switch {
-	case f.hops < 2:
-		return nil, 0, fmt.Errorf("-hops %d: -peer needs at least 2, or the mailbox would be the entry", f.hops)
-	case f.mode != modeFixed:
-		return nil, 0, errors.New("-peer sends one request per tick: -mode must be fixed")
-	case f.cover != 0:
-		return nil, 0, errors.New("-cover: -peer sends one request per tick and no cover cells besides")
 	case f.rate < minRate:
 		return nil, 0, fmt.Errorf("-rate %v: want at least %v, the requests sent while one waits %v for its reply must fit the reply buffer", f.rate, minRate, conversation.DefaultReplyTimeout)
 	case f.rate > maxRate:
@@ -413,7 +406,7 @@ func checkPeer(p jcrypto.CryptoProvider, kem e2e.KEM, f peerFlags) (addrs []stri
 	case f.jitter < 0 || f.jitter >= f.rate:
 		return nil, 0, fmt.Errorf("-jitter %v: want at least 0 and below -rate %v", f.jitter, f.rate)
 	case len(f.message) > maxText:
-		return nil, 0, fmt.Errorf("-message: %d bytes, -peer carries at most %d", len(f.message), maxText)
+		return nil, 0, fmt.Errorf("-message: %d bytes, a record carries at most %d", len(f.message), maxText)
 	case f.count < 0:
 		return nil, 0, fmt.Errorf("-count %d: must not be negative", f.count)
 	case f.interval < 0:
@@ -429,7 +422,7 @@ func checkPeer(p jcrypto.CryptoProvider, kem e2e.KEM, f peerFlags) (addrs []stri
 	case f.drainEvery != 0 && !f.coverPuts:
 		return nil, 0, fmt.Errorf("-drain-every %d: only with -cover-puts", f.drainEvery)
 	case f.mailbox == "":
-		return nil, 0, errors.New("-peer needs -mailbox, the node that keeps the queues of the conversation")
+		return nil, 0, errors.New("no -mailbox, the node that keeps the queues of the conversation")
 	}
 	if err := checkAdmin(f.admin); err != nil {
 		return nil, 0, err
@@ -557,7 +550,7 @@ func (e *nodeError) Error() string { return "a node of the fixed chain: " + fail
 
 func (e *nodeError) Unwrap() error { return e.err }
 
-// the chain of a -peer client: the entry is drawn once for the process and the
+// the chain of the client: the entry is drawn once for the process and the
 // exit is the mailbox. A rebuild dials the chain it dialled last, through a
 // fresh mirror of the same entry; it draws new middle hops only when that chain
 // cannot be dialled, and at most maxRedraws times per process. An entry that
@@ -676,7 +669,9 @@ func (r *route) draw(v verify.View) error {
 }
 
 // the mirror of the entry when the client takes it: with a drawn chain the
-// rule of JudgeMirrorTo, with a fixed one every node of the chain
+// rule of JudgeMirrorTo, with a fixed one every node of the chain. A mirror that
+// had to hold every node would let one that withholds its descriptor empty the
+// mirrors of all the others, so a bounded number may be missing
 func (r *route) mirror(ctx context.Context, attempts int) (verify.View, error) {
 	sel := r.sel
 	sel.attempts = attempts
@@ -754,17 +749,7 @@ func (t *talk) send(paired, quit <-chan struct{}) {
 				return
 			}
 		}
-		t.mu.Lock()
-		seq := t.next
-		t.next++
-		t.waiting[seq] = t.now()
-		t.order = append(t.order, seq)
-		if len(t.order) > maxWaiting {
-			delete(t.waiting, t.order[0])
-			t.order = t.order[1:]
-		}
-		t.mu.Unlock()
-		b := body(kindMessage, seq, t.message)
+		b := body(kindMessage, t.number(), t.message)
 		err := t.conv.Send(b)
 		clear(b)
 		if err != nil {
@@ -773,42 +758,60 @@ func (t *talk) send(paired, quit <-chan struct{}) {
 	}
 }
 
-// neither the text nor the number of a message is logged; a reply logs only
-// how long its round trip took
+// the number of the next message, whose reply is awaited from now on
+func (t *talk) number() uint32 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	seq := t.next
+	t.next++
+	t.waiting[seq] = t.now()
+	t.order = append(t.order, seq)
+	if len(t.order) > maxWaiting {
+		delete(t.waiting, t.order[0])
+		t.order = t.order[1:]
+	}
+	return seq
+}
+
 func (t *talk) receive() {
 	for m := range t.conv.Messages() {
-		if len(m) < bodyHeader {
-			clear(m)
-			continue
-		}
-		seq := binary.BigEndian.Uint32(m[1:bodyHeader])
-		switch m[0] {
-		case kindMessage:
-			if t.respond {
-				b := body(kindReply, seq, m[bodyHeader:])
-				_ = t.conv.Send(b)
-				clear(b)
-			}
-		case kindReply:
-			t.mu.Lock()
-			sentAt, ok := t.waiting[seq]
-			delete(t.waiting, seq)
-			t.mu.Unlock()
-			// a duplicate finds nothing waiting
-			if !ok {
-				break
-			}
-			now := t.now()
-			took := now.Sub(sentAt).Round(time.Microsecond)
-			if !t.quiet {
-				t.logger.Printf("e2e round trip in %s", took)
-				break
-			}
-			t.lastAt.Store(now.UnixNano())
-			t.lastTook.Store(int64(took))
-			t.trips.Add(1)
-		}
+		t.take(m)
 		clear(m)
+	}
+}
+
+// neither the text nor the number of a message is logged; a reply logs only
+// how long its round trip took
+func (t *talk) take(m []byte) {
+	if len(m) < bodyHeader {
+		return
+	}
+	seq := binary.BigEndian.Uint32(m[1:bodyHeader])
+	switch m[0] {
+	case kindMessage:
+		if t.respond {
+			b := body(kindReply, seq, m[bodyHeader:])
+			_ = t.conv.Send(b)
+			clear(b)
+		}
+	case kindReply:
+		t.mu.Lock()
+		sentAt, ok := t.waiting[seq]
+		delete(t.waiting, seq)
+		t.mu.Unlock()
+		// a duplicate finds nothing waiting
+		if !ok {
+			return
+		}
+		now := t.now()
+		took := now.Sub(sentAt).Round(time.Microsecond)
+		if !t.quiet {
+			t.logger.Printf("e2e round trip in %s", took)
+			return
+		}
+		t.lastAt.Store(now.UnixNano())
+		t.lastTook.Store(int64(took))
+		t.trips.Add(1)
 	}
 }
 

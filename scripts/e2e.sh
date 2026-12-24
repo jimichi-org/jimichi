@@ -172,6 +172,7 @@ foreign=$("bin/jimichi$(go env GOEXE)" keygen-ca -suite "$SUITE")
 nodes=""
 for relay in $relay_list; do nodes="$nodes,$(relay_addr "$relay")"; done
 nodes="${nodes#,}"
+mailbox=$(relay_addr "$MAILBOX_RELAY")
 # the pod runs under the same restrictions as client-a, so its refusal is the
 # one a real client gives; the overrides replace the whole container
 overrides=$(cat <<JSON
@@ -184,7 +185,7 @@ overrides=$(cat <<JSON
       "name": "badca",
       "image": "jimichi/client:dev",
       "imagePullPolicy": "Never",
-      "args": ["-nodes", "$nodes", "-suite", "$SUITE", "-link-kem", "$LINK_KEM", "-keymem", "all,lockall", "-ca", "$foreign", "-count", "1"],
+      "args": ["-nodes", "$nodes", "-suite", "$SUITE", "-link-kem", "$LINK_KEM", "-keymem", "all,lockall", "-ca", "$foreign", "-peer", "-mailbox", "$mailbox"],
       "securityContext": {"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": {"drop": ["ALL"]}}
     }]
   }

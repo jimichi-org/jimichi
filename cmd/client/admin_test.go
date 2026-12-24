@@ -188,13 +188,24 @@ func TestAdminHandsOutTheCard(t *testing.T) {
 // whose key the conversation takes; the same card again is 204 without a
 // second Pair
 func TestPinningChecksInOrder(t *testing.T) {
-	p := provider(t, jcrypto.SuiteC25519)
+	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
+		t.Run(s.String(), func(t *testing.T) { pinsInOrder(t, s) })
+	}
+}
+
+func otherSuite(s jcrypto.Suite) jcrypto.Suite {
+	if s == jcrypto.SuiteGOST {
+		return jcrypto.SuiteC25519
+	}
+	return jcrypto.SuiteGOST
+}
+
+func pinsInOrder(t *testing.T, s jcrypto.Suite) {
+	p := provider(t, s)
 	b := newAdminBed(t, p)
 	peer := newPeerID(t, p, testMailbox)
-	gost := newPeerID(t, provider(t, jcrypto.SuiteGOST), testMailbox)
+	foreign := newPeerID(t, provider(t, otherSuite(s)), testMailbox)
 	elsewhere := newPeerID(t, p, "relay-4.jimichi.svc.cluster.local:9000")
-
-	classical := newPeerIDOf(t, p, e2e.KEMNone, testMailbox)
 
 	garbage := []struct {
 		body string
@@ -205,7 +216,7 @@ func TestPinningChecksInOrder(t *testing.T) {
 		{"hello", http.StatusBadRequest},
 		{peer.card.String() + "\n\n", http.StatusBadRequest},
 		{" " + peer.card.String(), http.StatusBadRequest},
-		{strings.Replace(peer.card.String(), "c25519:", "gost:", 1), http.StatusBadRequest},
+		{strings.Replace(peer.card.String(), s.String()+":", otherSuite(s).String()+":", 1), http.StatusBadRequest},
 	}
 	for _, g := range garbage {
 		if code, _ := b.call(t, http.MethodPut, "/contact", g.body); code != g.code {
@@ -215,15 +226,17 @@ func TestPinningChecksInOrder(t *testing.T) {
 	ownStatic, ownQueue := peer.card, peer.card
 	ownStatic.Static = b.own.card.Static
 	ownQueue.Queue = b.own.card.Queue
-	refused := []struct {
-		name, card, why string
-	}{
-		{"another suite", gost.card.String(), "the card is of another suite\n"},
-		{"another KEM", classical.card.String(), "the card is of another KEM\n"},
+	type refusal struct{ name, card, why string }
+	refused := []refusal{
+		{"another suite", foreign.card.String(), "the card is of another suite\n"},
 		{"another mailbox", elsewhere.card.String(), "the card names another mailbox\n"},
 		{"its own card", b.own.card.String(), "the card is this client's own\n"},
 		{"its own key with another queue", ownStatic.String(), "the card is this client's own\n"},
 		{"its own queue with another key", ownQueue.String(), "the card is this client's own\n"},
+	}
+	// GOST has no KEM, so no card of it names another
+	if s == jcrypto.SuiteC25519 {
+		refused = append(refused, refusal{"another KEM", newPeerIDOf(t, p, e2e.KEMNone, testMailbox).card.String(), "the card is of another KEM\n"})
 	}
 	for _, r := range refused {
 		if code, why := b.call(t, http.MethodPut, "/contact", r.card); code != http.StatusBadRequest || why != r.why {
@@ -235,8 +248,8 @@ func TestPinningChecksInOrder(t *testing.T) {
 	}
 
 	b.conv.err = e2e.ErrCard
-	if code, _ := b.call(t, http.MethodPut, "/contact", peer.card.String()); code != http.StatusBadRequest {
-		t.Fatalf("a key the conversation refuses: %d", code)
+	if code, why := b.call(t, http.MethodPut, "/contact", peer.card.String()); code != http.StatusBadRequest || why != keyRefused+"\n" {
+		t.Fatalf("a key the conversation refuses: %d %q", code, why)
 	}
 	b.conv.err = conversation.ErrClosed
 	if code, _ := b.call(t, http.MethodPut, "/contact", peer.card.String()); code != http.StatusServiceUnavailable {
@@ -282,14 +295,20 @@ func TestPinningChecksInOrder(t *testing.T) {
 // the pinned card only, and from then on every request is 409 while the
 // process lives on
 func TestAnotherCardStopsTheClient(t *testing.T) {
-	p := provider(t, jcrypto.SuiteC25519)
+	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
+		t.Run(s.String(), func(t *testing.T) { stopsOnAnotherCard(t, s) })
+	}
+}
+
+func stopsOnAnotherCard(t *testing.T, s jcrypto.Suite) {
+	p := provider(t, s)
 	for _, c := range []struct {
 		name  string
 		other func(t *testing.T) string
 	}{
 		{"another client", func(t *testing.T) string { return newPeerID(t, p, testMailbox).card.String() }},
 		{"another suite", func(t *testing.T) string {
-			return newPeerID(t, provider(t, jcrypto.SuiteGOST), testMailbox).card.String()
+			return newPeerID(t, provider(t, otherSuite(s)), testMailbox).card.String()
 		}},
 		{"its own card", nil},
 	} {
@@ -496,7 +515,7 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 	good := func() peerFlags {
 		return peerFlags{
 			nodes: strings.Join(nodes, ","), mailbox: nodes[4], admin: "127.0.0.1:9201", infoPort: "9100",
-			mode: "fixed", message: "hi", hops: 3, missing: 1, count: 0, rate: 200 * time.Millisecond,
+			message: "hi", hops: 3, missing: 1, count: 0, rate: 200 * time.Millisecond,
 			jitter: 0, interval: 2 * time.Second, handshakeTimeout: time.Minute, coverPuts: true,
 		}
 	}
@@ -511,9 +530,6 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 		{"a mailbox off the list", func(f *peerFlags) { f.mailbox = addrOf("relay-6") }},
 		{"one hop", func(f *peerFlags) { f.hops = 1 }},
 		{"five hops", func(f *peerFlags) { f.hops = 5 }},
-		{"immediate mode", func(f *peerFlags) { f.mode = "immediate" }},
-		{"cover cells", func(f *peerFlags) { f.cover = time.Second }},
-		{"negative cover", func(f *peerFlags) { f.cover = -time.Second }},
 		{"a rate below the reply buffer", func(f *peerFlags) { f.rate = 39 * time.Millisecond }},
 		{"a rate that lets the contact go stale", func(f *peerFlags) { f.rate = 3*time.Second + 1 }},
 		{"jitter as long as the rate", func(f *peerFlags) { f.jitter = f.rate }},

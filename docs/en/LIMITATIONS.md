@@ -94,8 +94,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   handshakes of the link and of the end-to-end layer on c25519, rest on one 256-bit elliptic curve per
   suite. If it fails later, what is recorded now opens in spite of the ephemeral keys, the rotation of the
   onion key and the ratchet: a setup cell, together with the descriptors of that time, which any node serves
-  to anyone, gives the route from the point it was taken at and the recorded cells of the circuit, and for a
-  client without -peer the messages. The nodes of the chain have it, and a recorded link only without a KEM
+  to anyone, gives the route from the point it was taken at and the recorded cells of the circuit, and for the
+  testbed's echo client the messages. The nodes of the chain have it, and a recorded link only without a KEM
   (GOST; c25519 with -link-kem none): a recorded hybrid link stays closed while ML-KEM-1024 holds. For -peer
   clients a setup cell gives F and the queues without any contact card, so such cells of both clients, taken
   at their entries, show who talks to whom, and F still takes records off the queue while that identity is
@@ -165,15 +165,14 @@ English | [Русский](../ru/LIMITATIONS.md)
   with F in crypto.NewContext and the copies its hash makes, the payload of a request with F that the
   conversation driver builds and a payload the exit does not deliver (a cell replayed by a middle
   node, an exit without Deliver). Not zeroed: bodies in the Messages channel unread when the
-  conversation ends; stack copies of mailbox.Request with F at the exit; with -exit echo, the relay
-  default, the delivered payload the exit sends back as its reply, the frame sealReply wraps it in,
-  and the plaintext reply OpenExit gives the client, which cmd/client does not zero, with the last
-  opened layer it was cut from; the ciphertext of replies and layers, which carries no secret.
-  The body Receive returns is allocated under secmem.Secret and erased by the first collection after
-  the receiver drops it; by contract the receiver zeroes it. The list and the reasons are in CRYPTO,
-  "Known gaps". What of this shows in the memory of a client is unmeasured: the target
-  `lab -set keymem -target e2e` searches for the plaintext of a record and for F, its series is planned
-  ([#254](https://github.com/jimichi-org/jimichi/issues/254), EXPERIMENT, block 4).
+  conversation ends; stack copies of mailbox.Request with F at the exit; at the echo exit of the lab
+  harness the delivered payload the exit sends back as its reply, the frame sealReply wraps it in and
+  the plaintext echo reply OpenExit gives its caller, with the last opened layer it was cut from; the
+  ciphertext of replies and layers, which carries no secret. The body Receive returns is allocated under
+  secmem.Secret and erased by the first collection after the receiver drops it; by contract the receiver
+  zeroes it. The list and the reasons are in CRYPTO, "Known gaps". What of this shows in the memory of a
+  client is unmeasured: the target `lab -set keymem -target e2e` searches for the plaintext of a record and
+  for F, its series is planned ([#254](https://github.com/jimichi-org/jimichi/issues/254), EXPERIMENT, block 4).
 - The node sandbox (ARCHITECTURE) does not cover:
   - stdout and stderr: the runtime keeps everything written there on the disk of the host. The node
     itself writes its start lines, counters and events; what foreign code in the process writes there the
@@ -198,28 +197,35 @@ English | [Русский](../ru/LIMITATIONS.md)
   often, the node's queue fills up and the circuit closes, since the node cannot lose a cell of a
   circuit. With equal or longer periods a missed tick can never be caught up, and the queue fills
   up sooner or later. The testbed gives nodes a period 5% shorter than the client's.
-- Delivery is not guaranteed. At a constant rate a client without -peer queues at most 256 messages and drops
-  a new one without an error when the queue is full, counting it only; a message in the queue or on the way is
-  lost when its circuit closes. Nothing acknowledges or resends a message, and a reply is dropped when the
-  application has 64 of them unread. A reply the exit did not send cannot be told from a delayed one by the
-  client. A -peer client gives no reliable delivery either: a refused put (10 or 11) only delays a real
-  message: its body goes back to the outbox and is sealed again. A record with an unknown outcome is put again
-  as it is without cover puts, until 30 s after the last sealed record, and is sealed anew then; with cover
-  puts, and after a silent circuit in both cases, it is sealed anew at once (ARCHITECTURE, subsection
-  "Conversation", Unknown outcome and Rebuild). A record the mailbox has stored is not put again, so a real
-  message is lost with it when its lifetime at the mailbox runs out, its queue is evicted, it is lost in a
-  fetch reply or it came after a record with a higher number, and it is dropped when the queue of received
-  messages is full; a body sealed anew after an unknown outcome may arrive twice, and the order of messages is
-  not kept across refusals. Without cover puts a message is also lost when the mailbox refused its record and
-  stored a later one that the peer opened, while the sender does not learn of the refusal, because the reply
-  was spoiled or the circuit ended before it: its copy then comes behind a higher number. New messages also
-  wait there until the copies are stored, up to 30 s after one closed circuit with slow replies. A mailbox or
-  a node that keeps the outcome unknown holds back all later messages for as long as it does so: every 30 s
-  the oldest is sealed again first, the peer gets one more duplicate of it, and past the 256 of the outbox new
-  messages are dropped. A message of the side whose circuits are silent may arrive once per such circuit and
-  once more, with cover puts once per closed circuit as well, and without them once per 30 s of copies. A
-  mailbox that drops almost every record shows only in the receiver's count of lost records. Delivery
-  acknowledgements are planned ([#84](https://github.com/jimichi-org/jimichi/issues/84)).
+- The client sends messages only through the end-to-end layer; the binary has no mode without it. This is a
+  property of our builds, not of the network: an exit cannot check that a foreign client sealed its record.
+  A node does not echo: the echo topology, where the exit sees the content, exists only in the testbed
+  `cmd/lab`, and most published numbers are measured on it. A foreign client can still hand the exit its
+  plaintext. While there is no session the peer holds too, messages wait in the memory of the process and
+  are lost with it; at most 256 wait, later ones are dropped, and only the counter outbox_dropped shows it.
+- Delivery is not guaranteed. At a constant rate the echo client of the testbed queues at most 256 messages
+  and drops a new one without an error when the queue is full, counting it only; a message in the queue or
+  on the way is lost when its circuit closes. Nothing acknowledges or resends a message, and a reply is
+  dropped when the application has 64 of them unread. A reply the exit did not send cannot be told from a
+  delayed one by the client. A -peer client gives no reliable delivery either: a refused put (10 or 11) only
+  delays a real message: its body goes back to the outbox and is sealed again. A record with an unknown
+  outcome is put again as it is without cover puts, until 30 s after the last sealed record, and is sealed
+  anew then; with cover puts, and after a silent circuit in both cases, it is sealed anew at once
+  (ARCHITECTURE, subsection "Conversation", Unknown outcome and Rebuild). A record the mailbox has stored is
+  not put again, so a real message is lost with it when its lifetime at the mailbox runs out, its queue is
+  evicted, it is lost in a fetch reply or it came after a record with a higher number, and it is dropped
+  when the queue of received messages is full; a body sealed anew after an unknown outcome may arrive twice,
+  and the order of messages is not kept across refusals. Without cover puts a message is also lost when the
+  mailbox refused its record and stored a later one that the peer opened, while the sender does not learn of
+  the refusal, because the reply was spoiled or the circuit ended before it: its copy then comes behind a
+  higher number. New messages also wait there until the copies are stored, up to 30 s after one closed
+  circuit with slow replies. A mailbox or a node that keeps the outcome unknown holds back all later
+  messages for as long as it does so: every 30 s the oldest is sealed again first, the peer gets one more
+  duplicate of it, and past the 256 of the outbox new messages are dropped (the item above). A message of
+  the side whose circuits are silent may arrive once per such circuit and once more, with cover puts once
+  per closed circuit as well, and without them once per 30 s of copies. A mailbox that drops almost every
+  record shows only in the receiver's count of lost records. Delivery acknowledgements are planned
+  ([#84](https://github.com/jimichi-org/jimichi/issues/84)).
 - Any break in the counter order closes the circuit. A neighbouring node can cause one with a
   single cell. One reply that fails a check at the client does the same, and any node of the
   chain can cause it: the client tolerates no such reply and keeps no count across restarts. A
@@ -384,30 +390,30 @@ English | [Русский](../ru/LIMITATIONS.md)
   nodes have no roster, the links between them are anonymous, and its clients get the node keys
   from the harness.
 - The entry serves the bundles of the listed nodes it holds. It cannot alter them, since an altered
-  bundle fails the check and counts as left out, but it can withhold the mirror: the client then
-  exits and draws another entry at its next start; a -peer client does so only before its first
-  circuit, and on a rebuild it asks the same entry again until it exits after 10 min (ARCHITECTURE,
+  bundle fails the check and counts as left out, but it can withhold the mirror: before
+  its first circuit the client then exits and draws another entry at its next start, and on a rebuild
+  it asks the same entry again until it exits after 10 min (ARCHITECTURE,
   "Choice of the chain"). It can also leave out up to -missing listed nodes (one by default), and
   the chain is then drawn among the rest; a listed bundle that fails the check counts against the
-  same bound. On the testbed (five nodes, chains of three, two rogue nodes) both ends of a chain are
+  same bound. By the rule of the testbed's echo client, which pins no exit (five nodes, chains of
+  three, two rogue nodes), both ends of a chain are
   rogue with probability 2/5 x 1/4 = 0.1 when no node is left out, and 2/5 x 1/3 = 2/15 when a rogue
   entry leaves out one honest node: the exit is then drawn among three nodes, one of them rogue.
   Both values are computed and sampled (EXPERIMENT, block 3). The entry also sees when a client
   prepares a circuit: the request for the descriptors precedes the setup.
 - A node that withholds its descriptor from the others removes itself from their mirrors, and
   they extend no circuit to it. When more nodes do so than -missing allows, the mirrors of honest
-  nodes no longer satisfy a client and only the mirrors of the withholding nodes do: with two
-  such nodes of five and -missing 1 three attempts of five are refused, one in ten chooses a
-  chain that fails at setup, with an honest node before the other withholding node, and every
-  chain that comes up enters through one of the two and ends at an honest node (EXPERIMENT,
-  block 3). So -missing has to be at least the number of nodes assumed to misbehave, and a
-  larger value gives a rogue entry more room to steer. There is no directory signed by several
-  parties that would settle which nodes exist. The withholding has to be from all: a node with
-  -consistency that holds no entry for a peer adopts that peer's statement from another peer's
-  mirror, so a node that withholds its descriptor from some peers only is mirrored by them through
-  the others (ARCHITECTURE, "Descriptor consistency"), at the latest W after the first of them lists
-  it (W is in the next item). In three cases such a node can be missing from some honest mirrors for
-  longer:
+  nodes no longer satisfy a client and only the mirrors of the withholding nodes do: for the
+  testbed's echo client, with two such nodes of five and -missing 1 three attempts of five are refused, one
+  in ten chooses a chain that fails at setup, with an honest node before the other withholding node, and
+  every chain that comes up enters through one of the two and ends at an honest node (EXPERIMENT, block 3).
+  So -missing has to be at least the number of nodes assumed to misbehave, and a larger value gives a rogue
+  entry more room to steer. There is no directory signed by several parties that would settle which nodes
+  exist. The withholding has to be from all: a node with -consistency that holds no entry for a peer adopts
+  that peer's statement from another peer's mirror, so a node that withholds its descriptor from some peers
+  only is mirrored by them through the others (ARCHITECTURE, "Descriptor consistency"), at the latest W
+  after the first of them lists it (W is in the next item). In three cases such a node can be missing from
+  some honest mirrors for longer:
   - W is longer than 228 s, with a larger -consistency-every or a larger roster;
   - a second roster node acts together with it and carries its statements in its own mirror after
     they were due for renewal: a node does not take such a statement from the peer it is about, but
@@ -459,8 +465,11 @@ English | [Русский](../ru/LIMITATIONS.md)
 - The node list of a client is static: there is no node discovery and no directory. The setup
   cell bounds a chain at four hops on c25519 and three on GOST. The roster a node accepts bounds
   the network: 4 KiB hold 58 nodes of the testbed address form on c25519 and 57 on GOST.
-- A node that refuses or breaks the circuits it does not like decides which chains survive: a
-  client without -peer exits on a failure, draws a new chain at its next start and keeps no
+- A node that refuses or breaks the circuits it does not like decides which chains survive. When
+  the entry gives no usable mirror or the link to it fails before the first circuit, the client
+  exits and draws a new chain at its next start. A setup refused by any node of the chain, the
+  entry included, only ends the circuit, even the first one: the same process rebuilds it through
+  the same entry and changes its middle hops up to 2 times (the next item). The client keeps no
   account of failures, so rogue nodes can raise the share of surviving chains that run through
   them. This selective denial of service is neither prevented nor measured.
 - A -peer client does not exit when a circuit ends but rebuilds it through the same entry from a
@@ -503,8 +512,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   middle hop has gone for good. Across processes it bounds nothing: a rogue node that stalls the
   conversation for 10 min makes the client exit, the restarted client draws with a fresh budget,
   and every introduction after such a restart keeps the pairs whose chains survived. Which
-  processes survive is the same unmeasured selective denial of service as for a client without
-  -peer.
+  processes survive is the same unmeasured selective denial of service (the item above).
 - With cover puts (CoverPuts) each side of a conversation puts one record into the peer's queue
   and fetches one from its own on every tick, so nothing works off a backlog: every tick on which
   a side does not fetch (a rebuild of its circuit, a pause or a missed tick of its process) leaves
@@ -631,16 +639,17 @@ English | [Русский](../ru/LIMITATIONS.md)
   responder wait for 32 replies, 6.4 s at 200 ms and 96 s at 3 s. Whoever can set the clock of the host, over
   NTP without authentication for one, picks that moment. A step backwards changes neither, since the running
   time counts as well (ARCHITECTURE, subsection "Conversation").
-- There are no guard nodes: a client without -peer draws a fresh entry for every circuit, a -peer
-  client one for every process (its rebuilds go through the same entry). One chain has a rogue
-  entry and a rogue exit with probability p = k(k-1)/(N(N-1)), 0.1 for two rogue nodes of five
-  (EXPERIMENT, block 3). Over c independent draws (circuits, or processes for a -peer client) the
-  chance that at least one had both is 1 - (1 - p)^c, which grows towards one with every restart
-  of the client.
+- There are no guard nodes: the client draws a fresh entry for every process, and its rebuilds go
+  through the same entry. The exit is pinned to the mailbox, so under an honest mailbox both ends are
+  never rogue, and under a rogue one the entry is rogue as well with probability p = (k-1)/(N-1), 1/4
+  for two rogue nodes of five (EXPERIMENT, block 3). By the rule of the testbed's echo client, which
+  pins no exit and draws an entry for every circuit, p = k(k-1)/(N(N-1)), 0.1 for the same numbers.
+  Over c independent draws (processes, or circuits for the echo client) the chance that at least one
+  had both ends rogue is 1 - (1 - p)^c, which grows towards one with every restart of the client.
 - Only the exit notices a loss at the start of a circuit: every other node takes the first forward
   counter as it comes, and from then on a gap closes the circuit. A rogue entry can remove the
   first k cells, and a rogue exit reads k from the first counter it gets and answers the missing
-  cells itself: with cover to a client without -peer, with forged mailbox replies to a -peer client,
+  cells itself: with cover to the testbed's echo client, with forged mailbox replies to the client,
   whose tags start at 0 on every circuit. Neither the honest middle hop nor the client then closes the
   circuit. Such a pair holds both ends and can link the circuit by time without this; here it gets
   an exact link that does not depend on -period. Closing it takes a first counter that both ends
@@ -754,7 +763,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   the client (codes 3 and 1).
 - Exhaustion of the mailbox: N queues that cannot be evicted cost about N/2 setups of short
   circuits per TTL or about N/2 open circuits with about two requests per TTL, for up to 24 h
-  (ARCHITECTURE, "Store"); such queues stand in the way of new pairs. Quotas are planned
+  (ARCHITECTURE, "Store"); such queues stand in the way of new pairs. The mailbox is the default
+  exit, so this applies to every node started without -exit none. Quotas are planned
   ([#84](https://github.com/jimichi-org/jimichi/issues/84)).
 - Without -vault the identity and the pin of a -peer client live only in process memory: a
   restart of either client gives a new identity and needs a new introduction
@@ -900,17 +910,17 @@ English | [Русский](../ru/LIMITATIONS.md)
   counters line and in the client log.
 - Whoever holds the CA key, that is the operator or someone who stole it during issuance, can
   certify an identity of their own for any name and address and, with a position in the network,
-  substitute nodes. A node certified by another CA joins no chain of a client without -peer while
+  substitute nodes. A node certified by another CA joins no chain of the testbed's echo client while
   the client holds the testbed's anchor and node authentication is on (-auth, the default), which
-  a test with real nodes in one process checks (EXPERIMENT, block 3); for a -peer client this is
-  derived in the same section. A client that draws such a node as its entry still asks it for its
-  mirror before refusing it, so that node sees the client's address and the moment of its start
-  (the test does not model this request). How often a uniformly drawn chain meets the nodes of the
-  key holder is computed and sampled (EXPERIMENT, block 3); what each of them knows of the route
-  is derived from the protocol (same section). The registered cooperative views and trust cases
-  are measured in Block 3. The cost of keeping pairs of honest nodes busy and its effect on the
-  share of chains their nodes hold remain open ([#125](https://github.com/jimichi-org/jimichi/issues/125),
-  the node limits below). Past circuits stay closed to such a substitution.
+  a test with real nodes in one process checks (EXPERIMENT, block 3); for the client the choice rule
+  is checked over a mirror of real bundles, without the nodes themselves. A client that draws such a node as
+  its entry still asks it for its mirror before refusing it, so that node sees the client's address and the
+  moment of its start (the test does not model this request). How often a uniformly drawn chain meets the
+  nodes of the key holder is computed and sampled (EXPERIMENT, block 3); what each of them knows of the
+  route is derived from the protocol (same section). The registered cooperative views and trust cases are
+  measured in Block 3. The cost of keeping pairs of honest nodes busy and its effect on the share of chains
+  their nodes hold remain open ([#125](https://github.com/jimichi-org/jimichi/issues/125), the node limits
+  below). Past circuits stay closed to such a substitution.
 - Nodes publish their descriptors themselves and there is no directory: a node can show
   different keys to different roster nodes, and so to the clients of different entries. With
   -consistency the cross-check of the mirrors detects such keys and the node is refused, within
@@ -968,17 +978,15 @@ English | [Русский](../ru/LIMITATIONS.md)
   pairs on c25519 and 2N on GOST: 15 and 10 of 20 with five nodes. Where the circuits of other
   clients already take part of a pair's allowance, the address only tops it up and can split its own
   allowance at one entry over several paths, so it keeps more pairs busy than that. A chain that
-  crosses a busy pair fails at setup. A client without -peer then exits and draws another; a -peer
-  client sees only a circuit that ends before its first reply, its first circuit included, and two
-  such circuits in a row give one of its two redraws (the bullet on the bounded rebuild above). So
-  the address influences which chains survive. A holder of the CA key with rogue nodes in the roster
-  can keep the pairs between honest nodes busy and leave the pairs through its own nodes free. What
-  that costs in addresses and circuits, and how far it raises the share of surviving chains the
+  crosses a busy pair fails at setup. The client sees only a circuit that ends before its first reply, its
+  first circuit included, and two such circuits in a row give one of its two redraws (the bullet on the
+  bounded rebuild above). So the address influences which chains survive. A holder of the CA key with rogue
+  nodes in the roster can keep the pairs between honest nodes busy and leave the pairs through its own nodes
+  free. What that costs in addresses and circuits, and how far it raises the share of surviving chains the
   rogue nodes hold, is not measured: the measurement is planned (EXPERIMENT, block 3,
   [#125](https://github.com/jimichi-org/jimichi/issues/125)).
-- A circuit is torn down after the idle timeout and after its lifetime. A client without -peer does
-  not rebuild it: the client process exits and builds a new circuit at its next start, on the
-  testbed when the orchestrator restarts the pod. A -peer client rebuilds it through the same entry.
+- A circuit is torn down after the idle timeout and after its lifetime, and the client rebuilds it
+  through the same entry.
   The moment depends only on the node parameters and the last cell: with constant-rate sending a
   circuit is never idle, and the lifetime shows only the age of a circuit, which the connection open
   time already shows.
@@ -1021,7 +1029,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   zero observed primary outcomes establish neither zero probability nor a safe period threshold.
   The independent unit is the repeat block. Load was observed, not experimentally isolated;
   no load-based exclusion or unconditional service-performance conclusion follows.
-- The cell distinguisher of block 7 (EXPERIMENT) applies only to a client without -peer: its cover
+- The cell distinguisher of block 7 (EXPERIMENT) applies only to the testbed's echo client: its cover
   cells travel on the link to the entry, and the exit answers every data cell. A -peer client sends
   a request on every tick. A request can contain a real or dummy record.
   Block 3 measures the request and record views at the cooperating mailbox. The observation of the
@@ -1063,19 +1071,18 @@ English | [Русский](../ru/LIMITATIONS.md)
 - The levels add-1x and fixed-2x of the block 7 set run relays without own-clock sending and do not
   describe the testbed relays, which send on their own clocks. The level both-2x
   (`-cover-plan clock`) runs them with clocks, a period of 95 ms at a client slot of 100 ms: the
-  ratio of the testbed, the absolute values half its 190 and 200 ms; lan only, a client without
-  -peer, no numbers before the series. Without own-clock sending the exit answers a payload cell after handling
-  it and a cover cell at once, and the features r_next and r_idx see that difference at a constant
-  rate too. The feature r_idx exists only without relays sending on their own clocks: with it,
-  padding frames travel back to the client too, and the k-th backward frame is no longer the reply
-  to the k-th cell. A reply on loopback comes some tens of microseconds after its cell (true on
-  loopback; under a profile the reply is an echo round trip away), so the set
-  does not start when the monotonic clock of the host moves in steps above 10 µs: the reply would be
-  marked at the reading of its cell. This happens on Windows, where the step is about 0.5 ms; on
-  Linux it is below a microsecond.
+  ratio of the testbed, the absolute values half its 190 and 200 ms; lan only, the testbed's
+  echo client, no numbers before the series. Without own-clock sending the exit answers a payload cell after
+  handling it and a cover cell at once, and the features r_next and r_idx see that difference at a constant
+  rate too. The feature r_idx exists only without relays sending on their own clocks: with it, padding
+  frames travel back to the client too, and the k-th backward frame is no longer the reply to the k-th cell.
+  A reply on loopback comes some tens of microseconds after its cell (true on loopback; under a profile the
+  reply is an echo round trip away), so the set does not start when the monotonic clock of the host moves in
+  steps above 10 µs: the reply would be marked at the reading of its cell. This happens on Windows, where
+  the step is about 0.5 ms; on Linux it is below a microsecond.
 - The flow distinguisher (`cmd/lab -set silent`, EXPERIMENT, block 7) takes only the forward gaps
-  on the client-entry link, every client and relay in one process on loopback, clients without
-  -peer and two client modes (immediate with cover and constant rate); the null level is one draw
+  on the client-entry link, every client and relay in one process on loopback, echo clients of
+  the testbed in two modes (immediate with cover and constant rate); the null level is one draw
   of a split per run, and no equivalence is claimed; no numbers before the series.
 - The middle part of the perf set (EXPERIMENT, block 6) runs the load generator in one process with
   the entry and the exit of the chain; with the class generator or other the capacity of the middle

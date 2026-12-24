@@ -340,7 +340,7 @@ jobs:
           go test -count=1 -v -run '^(TestLockProcessCoversEveryPage|TestLockProcessLeavesUntouchedPagesOut|TestMlockallTakesTheThreeFlags|TestLockProcessComesBeforeEveryKey|TestRelayRefusesLockallUnderALimit|TestRelayStartsWithLockall|TestClientRefusesLockall|TestPeersTalkUnderLockall|TestVaultPeerTalksUnderLockall|TestLockallRefusedBeforeAnySecret)$' ./crypto/secmem ./cmd/relay ./cmd/client ./cmd/jimichi > "$log" || { cat "$log"; exit 1; }
           cat "$log"
           if grep -Fq -- '--- SKIP' "$log"; then exit 1; fi
-          test "$(grep -c -- '--- PASS' "$log")" -eq 16
+          test "$(grep -c -- '--- PASS' "$log")" -eq 14
       - name: lockall against swap
         run: |
           if [ -z "$(swapon --show)" ]; then

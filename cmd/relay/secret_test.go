@@ -9,6 +9,7 @@ import (
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/mailbox"
 )
 
 // a relay runs nothing under Secret: it starts under all on any build and its
@@ -18,7 +19,7 @@ func TestRelaySecretIsNotApplicable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config{listen: "127.0.0.1:0", info: "127.0.0.1:0", stats: "127.0.0.1:0", exit: exitEcho, descriptorTTL: time.Hour, keymem: "all"}
+	cfg := config{listen: "127.0.0.1:0", info: "127.0.0.1:0", stats: "127.0.0.1:0", exit: exitMailbox, mailbox: mailbox.DefaultLimits(), descriptorTTL: time.Hour, keymem: "all"}
 	var out logBuffer
 	stop := make(chan os.Signal, 1)
 	done := make(chan error, 1)

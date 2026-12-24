@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,7 +55,7 @@ func init() {
 	}
 }
 
-// two -peer clients as processes of their own, the test binary running main,
+// two clients as processes of their own, the test binary running main,
 // over three relays of this process: the last keeps the mailbox, and one info
 // server hands out the unsigned bundles of all three for whichever entry a
 // client draws
@@ -99,6 +101,11 @@ type peerBed struct {
 	// requests that fetch, per queue, and every fetch capability the mailbox saw
 	fetches map[[mailbox.IDSize]byte]int
 	caps    map[[mailbox.CapSize]byte]bool
+	// once tapped, a copy of every payload the exit was handed, and what it
+	// answers in place of the mailbox
+	tapped bool
+	seen   [][]byte
+	answer relay.Deliver
 }
 
 // the listener of a relay that can drop every link it has and keep the next
@@ -339,7 +346,30 @@ func (bed *peerBed) deliver(circuit uint64, payload []byte) []byte {
 			bed.mu.Unlock()
 		}
 	}
+	bed.mu.Lock()
+	if bed.tapped {
+		bed.seen = append(bed.seen, bytes.Clone(payload))
+	}
+	answer := bed.answer
+	bed.mu.Unlock()
+	if answer != nil {
+		return answer(circuit, payload)
+	}
 	return bed.store.Deliver(circuit, payload)
+}
+
+// from here on the exit keeps what it is handed; a nil answer leaves the
+// mailbox in place
+func (bed *peerBed) tap(answer relay.Deliver) {
+	bed.mu.Lock()
+	defer bed.mu.Unlock()
+	bed.tapped, bed.answer = true, answer
+}
+
+func (bed *peerBed) payloads() [][]byte {
+	bed.mu.Lock()
+	defer bed.mu.Unlock()
+	return slices.Clone(bed.seen)
 }
 
 func (bed *peerBed) fetchesOf(queue [mailbox.IDSize]byte) int {
@@ -386,8 +416,8 @@ var (
 func (bed *peerBed) start(t *testing.T, name string, env []string, extra ...string) *peerProc {
 	t.Helper()
 	args := []string{
-		"-peer", "-nodes", strings.Join(bed.addrs, ","), "-mailbox", bed.addrs[2], "-hops", "3",
-		"-mode", "fixed", "-rate", bed.rate.String(), "-info-port", bed.infoPort, "-suite", bed.p.Suite().String(),
+		"-nodes", strings.Join(bed.addrs, ","), "-mailbox", bed.addrs[2], "-hops", "3",
+		"-rate", bed.rate.String(), "-info-port", bed.infoPort, "-suite", bed.p.Suite().String(),
 		"-auth=false", "-admin", "127.0.0.1:0",
 	}
 	pr := startClient(t, name, env, append(args, extra...)...)
@@ -699,7 +729,6 @@ func TestPeerFlagRefusalIsCodeTwoBeforeTheNetwork(t *testing.T) {
 	}{
 		{"one hop", []string{"-hops", "1"}},
 		{"admin on all addresses", []string{"-admin", "0.0.0.0:9201"}},
-		{"immediate mode", []string{"-mode", "immediate"}},
 		{"jitter as long as the rate", []string{"-jitter", bed.rate.String()}},
 		{"a mailbox off the list", []string{"-mailbox", "127.0.0.1:1"}},
 		{"a long message", []string{"-message", strings.Repeat("m", maxText+1)}},
@@ -836,7 +865,7 @@ func TestPeerThatCannotRebuildExitsOne(t *testing.T) {
 // an entry played by the test that takes every circuit of a fixed chain and
 // answers its first request with a reply nobody sealed, which the client
 // refuses; the mailbox behind it is never reached
-func refusingEntry(t *testing.T, p jcrypto.CryptoProvider) (addrs []string, infoPort string, circuits *atomic.Int32) {
+func refusingEntry(t *testing.T, p jcrypto.CryptoProvider, kem link.KEM) (addrs []string, infoPort string, circuits *atomic.Int32) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -851,7 +880,7 @@ func refusingEntry(t *testing.T, p jcrypto.CryptoProvider) (addrs []string, info
 	circuits = new(atomic.Int32)
 	serve := func(raw net.Conn) {
 		defer raw.Close()
-		conn, err := link.AcceptWithConfig(raw, p, link.AcceptConfig{Local: link.Local{StaticPriv: linkPriv, StaticPub: linkPub, Identity: nil}, AllowAnonymous: true})
+		conn, err := link.AcceptWithConfig(raw, p, link.AcceptConfig{Local: link.Local{StaticPriv: linkPriv, StaticPub: linkPub, Identity: nil}, AllowAnonymous: true, KEM: kem})
 		if err != nil {
 			return
 		}
@@ -904,24 +933,39 @@ func refusingEntry(t *testing.T, p jcrypto.CryptoProvider) (addrs []string, info
 }
 
 // three refused replies end the conversation and the process with code 3,
-// each circuit rebuilt through the same entry in between
+// each circuit rebuilt through the same entry in between. An entry set to the
+// classical link serves a client set alike, which says so
 func TestPeerWithRefusedRepliesExitsThree(t *testing.T) {
-	p := provider(t, jcrypto.SuiteC25519)
-	addrs, infoPort, circuits := refusingEntry(t, p)
-	pr := startClient(t, "refused", nil,
-		"-peer", "-nodes", strings.Join(addrs, ","), "-fixed-chain", "-mailbox", addrs[2], "-hops", "3",
-		"-mode", "fixed", "-rate", "50ms", "-info-port", infoPort, "-suite", p.Suite().String(),
-		"-auth=false", "-harden=false", "-keymem", "none", "-admin", "127.0.0.1:0")
-	code := pr.exit(t, 60*time.Second)
-	out := pr.out.String()
-	if code != 3 || !strings.Contains(out, " conversation ended: conversation: too many replies refused\n") {
-		t.Fatalf("exit code %d, want 3 and the end of the conversation:\n%s", code, out)
-	}
-	if got := strings.Count(out, " circuit closed: client: reply refused: did not open\n"); got != 3 || circuits.Load() != 3 {
-		t.Fatalf("%d refusals logged over %d circuits, want 3 of each:\n%s", got, circuits.Load(), out)
-	}
-	if got := strings.Count(out, " circuit rebuilt through the same entry\n"); got != 2 || logsAnAddress(out, addrs) {
-		t.Fatalf("%d rebuilds logged, want 2 and no node address:\n%s", got, out)
+	for _, kem := range []link.KEM{link.KEMMLKEM1024, link.KEMNone} {
+		t.Run(kem.String(), func(t *testing.T) {
+			t.Parallel()
+			p := provider(t, jcrypto.SuiteC25519)
+			addrs, infoPort, circuits := refusingEntry(t, p, kem)
+			args := []string{
+				"-nodes", strings.Join(addrs, ","), "-fixed-chain", "-mailbox", addrs[2], "-hops", "3",
+				"-rate", "50ms", "-info-port", infoPort, "-suite", p.Suite().String(),
+				"-auth=false", "-harden=false", "-keymem", "none", "-admin", "127.0.0.1:0",
+			}
+			// the hybrid case leaves the flag to its default
+			if kem == link.KEMNone {
+				args = append(args, "-link-kem", kem.String())
+			}
+			pr := startClient(t, "refused", nil, args...)
+			code := pr.exit(t, 60*time.Second)
+			out := pr.out.String()
+			if code != 3 || !strings.Contains(out, " conversation ended: conversation: too many replies refused\n") {
+				t.Fatalf("exit code %d, want 3 and the end of the conversation:\n%s", code, out)
+			}
+			if got := strings.Count(out, " circuit closed: client: reply refused: did not open\n"); got != 3 || circuits.Load() != 3 {
+				t.Fatalf("%d refusals logged over %d circuits, want 3 of each:\n%s", got, circuits.Load(), out)
+			}
+			if got := strings.Count(out, " circuit rebuilt through the same entry\n"); got != 2 || logsAnAddress(out, addrs) {
+				t.Fatalf("%d rebuilds logged, want 2 and no node address:\n%s", got, out)
+			}
+			if !strings.Contains(out, ", link_kem="+kem.String()+", ") || strings.Contains(out, "WARNING: -link-kem none") != (kem == link.KEMNone) {
+				t.Fatalf("the client does not name its link KEM %s:\n%s", kem, out)
+			}
+		})
 	}
 }
 
@@ -955,7 +999,7 @@ func TestPeerExitsZeroOnSIGTERMBeforeItsFirstChain(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pr := startClient(t, name, nil,
-				"-peer", "-nodes", "127.0.0.1:9001,127.0.0.1:9002,127.0.0.1:9003", "-mailbox", "127.0.0.1:9003", "-mode", "fixed",
+				"-nodes", "127.0.0.1:9001,127.0.0.1:9002,127.0.0.1:9003", "-mailbox", "127.0.0.1:9003",
 				"-info-port", infoPort, "-auth=false", "-harden=false", "-keymem", "none", "-admin", "127.0.0.1:0")
 			pr.await(t, "the line before the first chain", func(out string) bool { return strings.Contains(out, "card_hash=") })
 			start := time.Now()

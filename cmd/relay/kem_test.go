@@ -14,6 +14,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/link"
+	"github.com/jimichi-org/jimichi/mailbox"
 )
 
 // a provider that fails the test once a key of the node is asked for; the KEM
@@ -137,7 +138,7 @@ func TestStartLineNamesTheLinkKEM(t *testing.T) {
 		var out logBuffer
 		stop := make(chan os.Signal, 1)
 		done := make(chan error, 1)
-		cfg := config{listen: "127.0.0.1:0", info: "127.0.0.1:0", stats: "127.0.0.1:0", exit: exitEcho, descriptorTTL: time.Hour, linkKEM: tc.kem}
+		cfg := config{listen: "127.0.0.1:0", info: "127.0.0.1:0", stats: "127.0.0.1:0", exit: exitMailbox, mailbox: mailbox.DefaultLimits(), descriptorTTL: time.Hour, linkKEM: tc.kem}
 		go func() { done <- serveNode(newSuite(t, tc.suite), cfg, log.New(&out, "", 0), stop) }()
 		for limit := time.Now().Add(5 * time.Second); !strings.Contains(out.String(), "relay listening"); time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(limit) {

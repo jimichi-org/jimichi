@@ -614,7 +614,7 @@ Two clients run a layer of their own on top of the circuit: the contact card, a 
 KK pattern and a hash ratchet per direction (packages noise and e2e). Nodes do not open it: to
 them a record of the layer is part of the cell payload. Records travel through a mailbox at the
 exit (package mailbox, `-exit mailbox`) and the conversation driver (package conversation); the
-client `cmd/client -peer` uses them (ARCHITECTURE, "The -peer client").
+client `cmd/client -peer` uses them and has no other mode (ARCHITECTURE, "The -peer client").
 
 Every operation of the layer goes through the provider's Agree, MixKey, DeriveKey, Hash and AEAD, in the
 hybrid handshake through NoiseDH, NoiseKDF2 and the KEM operations as well, so the formulas of the suites
@@ -1636,7 +1636,7 @@ them live long:
 | end-to-end layer | plaintexts: the body passed to Seal, the body Receive returns, bodies in the Messages channel unread when the conversation ends (e2e zeroes its own record buffer and allocates it under secmem.Secret) | with the caller; the copy Receive returns is allocated under Secret and erased once the receiver drops it, and by contract the receiver zeroes it; a body the full inbox does not take is zeroed |
 | -peer client and mailbox | the records held before pinning (ciphertext), which the conversation driver zeroes once the session took them or when the conversation ends; at the mailbox stack copies of mailbox.Request with F (the client builds none with F in it), and on GOST the MGM working buffers of the exit layer (the gogost MGM row); the cell and the link buffer hold only the ciphertext of the exit layer | until the heap memory is reused; the copies of a request in client.Client (the queue of the fixed schedule: after the seal, when a full queue drops one, and at Close), a reply its full channel drops and the frame of wire.Circuit.Seal are zeroed under zeroing, so is the opened frame of the exit's OpenLast; a payload the exit does not deliver (a replayed cell, an exit without Deliver), the payload of a request with F that the conversation driver builds and the QueueID transcript always |
 | wire and relay, a closed circuit | the counter offsets of the hop (at the client those of every hop and their sums), copied out of secmem into plain numbers; at a relay beside them the circuit identifiers of both links, the counters and the connection with the address of the neighbour. They tie the two sides of the circuit at this node together; the offsets are not needed for that, so clearing them alone would close nothing | until the heap memory is reused; Close destroys the layer keys and leaves these |
-| -exit echo, the relay default | the delivered payload, which the exit sends back as its reply; the frame sealReply wraps it in; the plaintext reply OpenExit gives the client and the last opened layer it was cut from, which OpenExit does not zero under any policy | until the heap memory is reused; cmd/client does not zero the reply, which would gain nothing: it holds the message for the whole run; the mailbox exit zeroes the payload it is given |
+| the echo exit of the lab harness, a node has none | the delivered payload, which the exit sends back as its reply; the frame sealReply wraps it in; the plaintext reply OpenExit gives the client and the last opened layer it was cut from, which OpenExit does not zero under any policy | until the heap memory is reused; only the lab harness reads an echo reply, and it does not zero it; the mailbox exit zeroes the payload it is given |
 
 Once the seed is released, copies of the decapsulation key remain in memory: wiping the expanded key
 does not reach them. The KEM operations of the link do not run under secmem.Secret. The client's end-to-end
@@ -1700,10 +1700,9 @@ The client, the container (New at creation, Parse at every opening, `vault init`
 and jimichi card compute QueueID under secmem.Secret as well (mailbox.QueueIDSecret), which erases
 the registers and an old stack too.
 
-The `-message` text of the client (with -peer and without) is a string in argv: it shows in
-/proc/pid/cmdline and is never zeroed; it is the text of the testbed. Copies of plaintext on
-stacks and in registers outside the end-to-end layer (conversation, cmd/client) live until
-overwritten.
+The `-message` text of the client is a string in argv: it shows in /proc/pid/cmdline and is never
+zeroed; it is the text of the testbed. Copies of plaintext on stacks and in registers outside the
+end-to-end layer (conversation, cmd/client) live until overwritten.
 
 runtime/secret is experimental and outside the Go 1 compatibility promise; the toolchain is
 pinned at 1.27.5. The heap is erased only when the collector frees it: while an object is

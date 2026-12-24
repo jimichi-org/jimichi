@@ -8,19 +8,20 @@ Messages travel through a chain of relay nodes under nested encryption. The clie
 chain, three nodes by default, at random from a list of nodes. In a chain of two or more nodes no
 single node sees both the client and the message: the entry knows the client's address, the exit
 opens the message. A node keeps key material in process memory and writes none of it to disk, and
-every cell is the same size. Two clients in -peer mode talk through a mailbox at the exit of their
-chains: a message is sealed under the end-to-end layer between the clients (CRYPTO, "End-to-end
-layer"), and the mailbox holds only records of a constant size that it cannot read. A client
-without -peer sends its messages to an exit that echoes them back: most measurements run on this
-echo topology, and the harness repeats a conversation through a mailbox separately (the
-conversation topology, EXPERIMENT, block 1).
+every cell is the same size. Two clients talk through a mailbox at the exit of their chains: a
+message is sealed under the end-to-end layer between the clients (CRYPTO, "End-to-end layer"), and
+the mailbox holds only records of a constant size that it cannot read. The client has no other
+mode. Most measurements run on the echo topology of the testbed: its echo client is a part of the
+harness cmd/lab and sends messages to an exit that reads them and sends them back. The harness
+repeats a conversation through a mailbox separately (the conversation topology, EXPERIMENT, block
+1).
 
 ## Components
 
 | Component | Purpose |
 |---|---|
-| client | draws the chain, builds the circuit, encrypts the layers, sends payload and cover cells, receives replies; with -peer holds a conversation with one contact through a mailbox |
-| relay | strips its own layer and forwards; writes nothing to disk; as the exit answers with an echo or as a mailbox (-exit) |
+| client | draws the chain, builds the circuit, encrypts the layers, sends cells, receives replies; holds a conversation with one contact through a mailbox under the end-to-end layer |
+| relay | strips its own layer and forwards; writes nothing to disk; as the exit answers as a mailbox or with cover replies only (-exit) |
 | noise, e2e | the end-to-end layer between clients: the contact card, the KK handshake, the hash ratchet |
 | mailbox | queues of end-to-end records at the exit, in memory only |
 | conversation | a client's conversation with its contact: a request on every tick, a window of puts, the rebuild of the circuit |
@@ -55,12 +56,12 @@ The lab harness repeats this flow in one process (the conversation topology, EXP
 one chain of Hops relays whose last relay holds the mailbox. Side A sends messages and side B
 answers each one; the observer sees only the entry links of the clients.
 
-A client without -peer sends its messages to the exit, and with -exit echo (the default) the exit
-sends each back as the reply: this is the echo topology of the lab harness. Building one circuit:
+The echo client of the testbed sends its messages to the exit, and the exit sends each back as the
+reply: this is the echo topology of cmd/lab, and the binary of the client takes no part in it.
+Building one circuit:
 
 1. The client holds a list of N nodes and the length of the chain, three by default. It draws
-   its entry uniformly among the N nodes, a -peer client among the N - 1 nodes other than the
-   mailbox.
+   its entry uniformly among the N - 1 nodes other than the mailbox.
 2. It obtains the signed bundles of the listed nodes from the entry, the only node it connects to.
    The entry may leave out up to -missing of them (1 by default). A bundle is the node's
    certificate from the CA and a descriptor with the node keys, signed by the node signing key.
@@ -68,9 +69,9 @@ sends each back as the reply: this is the echo topology of the lab harness. Buil
    own (section "Node authentication"). A bundle that fails the check counts as a node the entry
    left out, within -missing. The entry's own bundle must pass, or the client refuses to build
    the circuit.
-4. It draws the other nodes of the chain uniformly among the other nodes whose bundles passed the
-   check, for a -peer client the middle hops with the mailbox last (section "Choice of the
-   chain"), and agrees an ephemeral session key with each node of the chain separately.
+4. It draws the middle hops uniformly among the other nodes whose bundles passed the check, puts
+   the mailbox last (section "Choice of the chain"), and agrees an ephemeral session key with each
+   node of the chain separately.
 5. The client wraps the message in one layer per node: the outer one for the entry, the inner one
    for the exit.
 6. Each node strips exactly its own layer and learns only the next hop.
@@ -85,12 +86,17 @@ sends each back as the reply: this is the echo topology of the lab harness. Buil
 - The list is checked at start, before any request and before anything is drawn: an address that
   is malformed or listed twice, fewer nodes than hops, or more hops than the setup cell carries
   stop the client.
-- The entry is drawn uniformly among the N nodes. The other hops are drawn once the bundles the
-  entry served have been checked: uniformly and without replacement among the other nodes whose
-  bundles passed the check, in the order of the chain (the first steps of a Fisher-Yates
-  shuffle). When the entry serves all N nodes and all pass, every ordered chain of distinct nodes
-  is equally likely, and three hops among five nodes give 60 of them. When it leaves nodes out or
-  not all pass (-missing), the chain is drawn among the rest (LIMITATIONS).
+- The exit is pinned to the mailbox (-mailbox, one of the listed nodes). The entry is drawn
+  uniformly among the other N - 1 nodes (ChooseEntryExcept). The middle hops are drawn once the
+  bundles the entry served have been checked: uniformly and without replacement among the nodes
+  that are neither the entry nor the mailbox and whose bundles passed the check (the first steps of
+  a Fisher-Yates shuffle), and the mailbox comes last (ChooseRestTo). When the entry serves all N
+  nodes and all pass, every ordered chain of distinct nodes that ends on the mailbox is equally
+  likely, and three hops among five nodes give 12 of them. When it leaves nodes out or not all pass
+  (-missing), the chain is drawn among the rest (LIMITATIONS).
+- The echo client of the testbed pins no exit: the entry is drawn among all N nodes, the other hops
+  among the other nodes that passed, and three hops among five nodes give 60 chains. The shares of
+  block 3 without a pinned exit follow this rule (EXPERIMENT, block 3).
 - The randomness comes from the system generator (crypto/rand). A draw among m nodes reads 64
   bits, throws the value away and reads again while it is below 2^64 mod m, and only then
   reduces it modulo m: without that the low remainders would come up more often.
@@ -103,39 +109,27 @@ sends each back as the reply: this is the echo topology of the lab harness. Buil
   entry and needs a verified bundle of it. Bundles of different nodes are not compared with each
   other: the setup layer and the link of every node are bound to its identity (CRYPTO, section
   "Transcript").
-- For a client without -peer any failure ends the process: an entry that does not answer, a
-  mirror that lacks a verified bundle of the entry itself or more listed nodes than -missing
-  allows, a setup that fails. The orchestrator restarts the client, and the new process draws a
-  new entry. Within one run the client does not move on to another entry, nor does a -peer
-  client.
-- With a drawn chain the client does not log which nodes form it. Its log holds the name, the
-  fingerprint and the certificate validity of every verified node, in the listed order (with
-  -fixed-chain the descriptor validity as well), one line with the number of verified and of
-  listed nodes, and one line with the number of hops and of listed nodes. A failed request to
-  the entry and a failure on the circuit are logged by class only (a status code, the size
-  limit, a failed handshake, a timeout, a failed connection): the error itself names the address
-  of the entry.
+- A failure before the first circuit ends the process: an entry that does not answer, a mirror that
+  lacks a verified bundle of the entry itself or of the mailbox or more listed nodes than -missing
+  allows, a link to the entry that fails. The orchestrator restarts the client, and the new process
+  draws a new entry. Within one run the client does not move on to another entry: a setup refused
+  by any node of the chain, the entry included, ends the circuit, and the client rebuilds it
+  through the same entry.
+- The log holds neither the path nor a line per listed node nor any node address: of the
+  nodes it gives only the number of hops and of listed nodes. A failed request to the entry and a
+  failure on the circuit are logged by class only (a status code, the size limit, a failed
+  handshake, a timeout, a failed connection): the error itself names the address of the entry.
 - -fixed-chain takes the first -hops nodes of the list in the listed order, the first of them as
-  the entry, and draws nothing. The bundle of every listed node the entry serves is still
-  checked, but only the nodes of the chain have to be among them and pass, and errors name the
-  node in full. The flag is for measurements that need a known path; no measurement uses it: the lab
-  harness builds its chain itself, in a fixed order.
-- With N equal to the length of the chain the chain is a random permutation of the list.
-
-The -peer client:
-
-- The exit is pinned to the mailbox (-mailbox, one of the listed nodes). The entry is drawn
-  uniformly among the other N - 1 nodes (ChooseEntryExcept), the middle hops uniformly and
-  without replacement among the nodes that are neither the entry nor the mailbox and whose bundles
-  passed the check, and the mailbox comes last (ChooseRestTo). With a full mirror every ordered
-  chain that ends on the mailbox is equally likely.
-- A mirror is taken by the same rule and must also hold a verified bundle of the mailbox, or the
-  client refuses with `the entry holds no bundle for the mailbox` (JudgeMirrorTo). So the mailbox
-  is never the entry.
+  the entry, and draws nothing. The bundle of every listed node the entry serves is still checked,
+  but only the nodes of the chain have to be among them and pass. A refusal names no node here
+  either, only its class. The flag is for measurements that need a known path; no measurement uses
+  it: the lab harness builds its chain itself, in a fixed order.
+- With N equal to the length of the chain every node is on it: the mailbox last, the others in a
+  random order.
+- The mirror must also hold a verified bundle of the mailbox, or the client refuses with
+  `the entry holds no bundle for the mailbox` (JudgeMirrorTo). The mailbox is never the entry.
 - -hops is at least 2: with one hop the mailbox would be the entry too. With -fixed-chain the node
   at place -hops in the list must be the mailbox.
-- A -peer client logs no line per listed node; neither the path nor any node address reaches the
-  log, and refusals and failures are logged by class only.
 - The end of a circuit is not the end of the conversation. A rebuild always goes through the same
   entry and a fresh mirror of that entry:
   1. first the same chain: the same middle hops and the same mailbox, with keys from the new
@@ -394,12 +388,15 @@ production suites and the three hybrid patterns; all previous expected end-to-en
 | Immediate | a cell leaves as soon as there is something to send, cover is added on top | the send pattern follows the conversation |
 | Constant rate | cells leave on a schedule and a payload takes a cover slot | the pattern on the link does not depend on the conversation |
 
+The mode and the cover cells are settings of the library (client.Config), and only the harness
+cmd/lab chooses them, for its echo client.
+
 The second mode is the countermeasure against flow linking. Its price is queueing: a message waits
 for its slot, so latency grows at a low schedule rate and shrinks at a high one. The client's queue
 holds 256 messages: when messages come faster than the schedule sends them and the queue is full,
 a new message is dropped and counted, and the caller gets no error.
 
-A -peer client requires -mode fixed but keeps a schedule of its own: the conversation driver sends
+The client keeps a schedule of its own and leaves no choice: the conversation driver sends
 exactly one request on every tick of -rate through the immediate mode of the library while there
 is a circuit, and sends no cover cells on the wire. There is a request on every tick, message or
 not, so the pattern on the link does not depend on the conversation. -jitter delays each request
@@ -503,7 +500,7 @@ number and timing, which cells were real. The count is the same in every mode; t
 only when the delivery at the exit takes constant time or the nodes send on their own clocks.
 
 With -exit mailbox the answer to every data cell is a mailbox reply of a constant 396 bytes, and
-instead of the echo the exit does bounded work per request: one hash, operations on maps and
+the exit does bounded work per request: one hash, operations on maps and
 lists, the copy of one record. That work is not constant (subsection "Store"): the difference of
 microseconds shows outside the exit only when the exit forwards at once.
 
@@ -518,9 +515,11 @@ The -exit flag sets what the exit does with the payload of a data cell:
 
 | -exit | Reply |
 |---|---|
-| echo (the default) | the same payload |
-| mailbox | a mailbox reply, always 396 bytes |
+| mailbox (the default) | a mailbox reply, always 396 bytes |
 | none | a cover reply |
+
+Any other value is a refusal with code 1 before any key. A node does not echo: only the lab harness has
+an echo exit.
 
 The cell format does not change. A mailbox request and reply are the payload of an ordinary data
 cell, and wire fills the rest of the body with random bytes. The client sends one request per
@@ -1107,7 +1106,7 @@ circuits. One contact, one circuit and one queue per process.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| -peer | off | the conversation mode |
+| -peer | on | a statement: there is no other mode, and -peer=false is refused. The manifests pass it, since an older image without it sends its messages in the clear |
 | -mailbox | none | the mailbox address, one of -nodes; the exit of every circuit |
 | -admin | 127.0.0.1:9201 | the admin port, a loopback IP literal and a port only |
 | -cover-puts | on | a put in every request, a dummy record when no message waits |
@@ -1120,8 +1119,8 @@ circuits. One contact, one circuit and one queue per process.
 | -message | | the text of own messages, at most 363 bytes |
 | -vault | empty | the container file the identity comes from (subsection "The -peer client with a container") |
 
-Refused with code 2 before any network request and before the identity is made: no -mailbox or a mailbox not
-among -nodes; -hops below 2; -mode other than fixed; -cover other than 0; -rate below 39.22 ms (at most
+Refused with code 2 before any network request and before the identity is made: -peer=false; no -mailbox or a
+mailbox not among -nodes; -hops below 2; -rate below 39.22 ms (at most
 255 requests, one fewer than the reply buffer of 256, may be in flight during the 10 s wait for a reply)
 or above 3 s (a silent circuit must be replaced before the contact goes stale); -jitter not below -rate;
 -admin not a loopback IP literal; -message longer than 363 bytes; -drain-every other than 0, 4, 8 or 16,
@@ -1249,7 +1248,7 @@ queue and the pin. Without -vault everything is as above.
 |---|---|---|
 | -vault | empty: the identity lives in RAM for the process | the path of the container file |
 
-Refused with code 2: -vault without -peer, or a directory of the file that does not exist. Code 1
+Refused with code 2: a directory of the file that does not exist. Code 1
 before the listener: a file at the path that is not a regular file of 8224 bytes (`the vault file
 is not a vault`), a failed Lstat (`the vault file cannot be read`) or a leftover of a creation that
 cannot be removed (`the leftover of a vault creation could not be removed`).
@@ -1638,50 +1637,28 @@ Circuit teardown:
   lifetime, is torn down by closing its inbound link and counted with the expired circuits, not
   with the closed ones. Link padding does not count as traffic.
 - Circuit keys are released once every goroutine using them has stopped.
-- The client sees the break as its reply channel closing and exits. The orchestrator restarts
-  it, and it draws a new chain. Whichever side ended the link, the client closes its own
-  connection, and no cell is sealed once the end is on record: in either mode Send returns
-  client.ErrCircuitClosed and queues nothing, and the constant-rate schedule stops. A send that
-  was already sealing its cell finishes and fails on the closed link. After the caller's own
-  Close, Send returns its own closed error instead.
-- When the client closed the circuit itself over a reply or a frame, it exits with code 3 and the
-  line `circuit closed: client: reply refused: <check>`, the check being one of five:
+- The client sees the break as its reply channel closing and builds the circuit again through the
+  same entry (section "Choice of the chain"), while the process lives on. Whichever side ended the
+  link, the client closes its own connection, and no cell is sealed once the end is on record: in
+  either mode of the library Send returns client.ErrCircuitClosed and queues nothing, and the
+  constant-rate schedule stops. A send that was already sealing its cell finishes and fails on the
+  closed link. After the caller's own Close, Send returns its own closed error instead.
+- When the client closed the circuit itself over a reply or a frame, it logs the line
+  `circuit closed: client: reply refused: <check>`, the check being one of five:
   `bad header`, `did not open`, `out of turn`, `more replies than cells written`, and
   `link: frame did not open` for a frame on the link from the entry that does not open under the
   link keys, whether it carried a reply or link padding. Anyone on the wire between the client and
   the entry can produce such a frame, so it does not implicate the entry and must not be counted
-  against it. That line names neither a node nor a cell number. Any other break gives code 1 and
-  the line `circuit closed`, or `send:` with the cause. Code 1 does not mean the path was honest:
-  a copy, a gap or a reorder made by a node past the entry closes the circuit at the node before
-  it, provided that node has already taken a backward cell, a damaged frame towards the entry or
-  between nodes closes that link, and a node can simply close the connection.
+  against it. That line names neither a node nor a cell number. Three such ends within 10 min end
+  the process with code 3 (subsection "The -peer client"). Any other break gives the line
+  `circuit closed`, with the cause when the conversation driver knows it, and does not count
+  towards the three. It does not mean the path was honest: a copy, a gap or a reorder made by a node
+  past the entry closes the circuit at the node before it, provided that node has already taken a
+  backward cell, a damaged frame towards the entry or between nodes closes that link, and a node can
+  simply close the connection.
   Before its first backward cell a node has nothing to compare with: every node on the way back
   takes the first backward counter as it comes, so when a node past the entry skips the first
-  replies, the later reply passes every node and only the client refuses it, as `out of turn`,
-  with code 3.
-
-A client without -peer:
-
-- A message is a 4-byte number and the text of -message, so three hops leave 440 bytes for the text.
-  An echo exit sends both back, and a reply counts for the message whose number and text it carries:
-  a late one gives the time of its own message and is not taken for the answer to a later one.
-- A message waits for its reply for 5 s and one -jitter, with -mode fixed for 5 s, one -rate and two
-  -jitter, since it leaves in a slot of the schedule. After that comes the line
-  `no reply within <time>` and the next message.
-- With -count 0 it sends until the circuit ends. Any other exit than -exit echo sends nothing back
-  that answers a message, so a run of -count messages through it ends with code 1.
-
-| Code | When |
-|---|---|
-| 0 | all -count messages were sent and each got its reply |
-| 1 | some message got no reply, with the line `N of M messages got no reply`; the circuit was not built or ended, except as in code 3; any other failure |
-| 2 | the command line does not pass the checks, before any network request |
-| 3 | the client closed the circuit itself over a reply or a frame |
-
-Code 2 is for an argument that is not a flag, named by its place and not repeated; -mode other than
-immediate or fixed; -mode fixed with a -rate not above 0 or with a -cover, since the schedule sends no
-cells but its own; a negative -cover, -jitter, -count, -interval or -missing; a -message that does
-not fit the chain; -vault without -peer; any other error of the flags, the node list and the anchor.
+  replies, the later reply passes every node and only the client refuses it, as `out of turn`.
 
 ## Node limits
 
@@ -1991,8 +1968,7 @@ The first failure stops the check; every check after parsing has its own error:
   first node of -nodes), and from no other node: a 5 s timeout per request and a 256 KiB limit,
   up to 30 attempts 1 s apart, repeated only on a connection error or a 503 answer; decoding is
   strict. A request that fails stops the client with
-  `refusing to build the circuit: the entry: <class>`, with -fixed-chain with
-  `refusing to build the circuit: node <address>: <error>`.
+  `refusing to build the circuit: the entry: <class>`, with -fixed-chain as well.
 - pki.Verify checks the bundle of every listed node the entry served on its own, in the listed
   order, whether the chain will hold the node or not. A bundle that fails the check counts as
   missing. A mirror without the entry's own bundle stops the client with
@@ -2001,28 +1977,26 @@ The first failure stops the check; every check after parsing has its own error:
   failing listed nodes than -missing allows with `refusing to build the circuit:` and then
   `too many listed nodes left out by the entry or not passing the check: <k> of <N> listed nodes, at most <m> may be`,
   and with -fixed-chain a node of the chain whose bundle is missing or fails with
-  `refusing to build the circuit: node <address>: <reason>`.
+  `refusing to build the circuit: a node of the fixed chain: <class>`.
   There is no fallback to unverified keys, and with a drawn chain a list is partial only within
-  -missing (section "Roster, peer descriptors and the mirror"). On success it logs one line per
-  verified node: the name, the signing key fingerprint and the certificate validity, with
-  -fixed-chain the descriptor validity as well (with a drawn chain it stays out: the entry's own
-  descriptor is the freshest in its mirror and would point at the entry), and one line with the
-  number of verified and of listed nodes.
+  -missing (section "Roster, peer descriptors and the mirror"). Nothing is logged of the verified
+  nodes, not even their number: it is taken from the mirror of the entry and would narrow the choice
+  of the entry for whoever reads the log.
 - A mirror item may be a proof of a node's inconsistency (section "Descriptor consistency"). With
   -consistency (the default) the client verifies it itself under its own -ca (pki.VerifyConflict)
   and refuses the node: it joins no chain and is counted apart from -missing: the list is one
   node shorter, and the missing and failing nodes count against -missing among the rest
-  (client.JudgeMirrorAmong); a draw never numbers a refused node. A proof that holds no
+  (client.JudgeMirrorToAmong); a draw never numbers a refused node. A proof that holds no
   contradiction or does not verify is a node the entry left out, within -missing. A proof about
   the entry itself refuses the circuit, as a missing entry bundle does; a proof about the mailbox
-  gives a -peer client the same refusal `the entry holds no bundle for the mailbox`. With a
-  refusal the line on verified nodes becomes `<n> of <N> listed nodes verified, <k> refused by
-  proof`, with no address; with -fixed-chain a refused node of the chain stops the client with
-  `refusing to build the circuit: node <address>: pki: the node signed descriptors that
-  contradict each other: <rule>`. With -consistency=false a proof item is a node the entry left
-  out, within -missing, and there is no lower bound on the descriptor lifetime.
-- A -peer client differs: it logs no line per listed node, it logs refusals by class only, and a
-  failure on a rebuild does not stop it (section "Choice of the chain").
+  is refused with `the entry holds no bundle for the mailbox`. With -fixed-chain a refused node of
+  the chain stops the client with `refusing to build the circuit: a node of the fixed chain: pki: the
+  node signed descriptors that contradict each other`, with neither the address nor the rule. The
+  nodes a relay itself refuses show to its operator in the counter peers_refused. With
+  -consistency=false a proof item is a node the entry left out, within -missing, and there is no
+  lower bound on the descriptor lifetime.
+- A refusal stops the client only before the first circuit. A failure on a rebuild is logged as
+  `circuit rebuild failed: <class>`, and the attempts go on (section "Choice of the chain").
 - The onion key from the descriptor goes into circuit setup, the entry node's link key into
   link.Dial, and the identity key from the certificate of every node into both transcripts of
   that node. client.Dial refuses a node with an empty key or a key of the wrong size: an empty
@@ -2503,7 +2477,7 @@ A valid certificate alone does not add a roster position: the operator chooses n
 
 | Source | Data |
 |---|---|
-| client | on the testbed the -peer clients: the lines of subsection "The -peer client", that is the round-trip time of every own message through the mailbox, every minute the state and the counters of the conversation, ends and rebuilds of the circuit by class only, the hashes of the own and of the pinned card, with no path, address, text or key; with -vault no card hash, role, counters line or round-trip line, which GET /status of the admin port gives instead (subsection "The -peer client with a container"). A client without -peer (cmd/client), per message: the size of the reply and the round-trip time, or a line when no reply comes within 5 s; at the end of the circuit the line `circuit closed`, or `circuit closed: client: reply refused: <check>` with the class of the reply or frame the client refused, naming neither a node nor a cell number, or `send: <class>` with the class of a failed send (with -fixed-chain the error itself, which can name the entry address and the local port); at start the name, fingerprint and certificate validity of every listed node whose bundle it verified, in the listed order (with -fixed-chain the descriptor validity as well), how many of the listed nodes were verified, and the number of hops; with a drawn chain never which nodes form it. In the lab harness, per run: the round-trip time of every message whose echo came back, matched by flow and sequence number, the number of messages a constant-rate schedule dropped, the number left unanswered, the number of clients that refused a reply or a link frame, and per flow whether and when its circuit closed; in the block 7 set also, for every data cell, whether it carries a message, from a wrapper of the client's provider (EXPERIMENT, block 7), a labelling the relays and the observer never see |
+| client | on the testbed the -peer clients: the lines of subsection "The -peer client", that is the round-trip time of every own message through the mailbox, every minute the state and the counters of the conversation, ends and rebuilds of the circuit by class only, the hashes of the own and of the pinned card, with no path, address, text or key; with -vault no card hash, role, counters line or round-trip line, which GET /status of the admin port gives instead (subsection "The -peer client with a container"). In the lab harness, per run: the round-trip time of every message whose echo came back, matched by flow and sequence number, the number of messages a constant-rate schedule dropped, the number left unanswered, the number of clients that refused a reply or a link frame, and per flow whether and when its circuit closed; in the block 7 set also, for every data cell, whether it carries a message, from a wrapper of the client's provider (EXPERIMENT, block 7), a labelling the relays and the observer never see |
 | relay | aggregated counters on stdout once a minute and on loopback on request: accepted, forwarded, delivered, dropped, padding, delayed by the delay stage and of those held by the cell ahead (delayed, delay_held), closed circuits, refusals by limit, links closed for opening no circuit within their frames (refused_no_circuit), frames that waited for the rate of their link (slowed_frames), setups refused for an address outside the roster (refused_extend), setups whose next node did not finish the link handshake (failed_extend), link handshakes the node itself could not carry through (failed_local), expired deadlines, expired circuits, accept retries, state of the installed certificate (cert: none, valid, expired), roster size and peers with a valid cached descriptor (roster, peers), requests answered on the info port for the node's descriptor and for the mirror (descriptor_requests, mirror_requests), mirror requests answered to peers and peers refused by a proof of inconsistency (peer_mirror_requests, peers_refused), connections to the info port closed over its limits (refused_info), the epoch of the onion key and the failed attempts to rotate it (onion_epoch, onion_rotate_failed). With -exit mailbox also the mailbox counters (section "End-to-end layer and mailbox"), on loopback on request only, not on stdout. No flow identifiers or addresses. The counters are not published on the network: polled often, they would show which ticks carried a real cell. At start the fingerprint and the full hash of the signing key (identity=, identity_hash=), on certificate installation a line with the serial number and not_after, on roster installation a line with the number of nodes and ca_id, on every rotation of the onion key a line with the new epoch and no key material, on a failed rotation one line per kind of cause (pages not mapped, pages not locked, key not locked, key refused by the ring, other), a fixed class with no size and no text of the underlying error, with no new line while consecutive failures share the class and a line again for the first failure after a success, and one line per kind of cause, naming the peer by its roster address and carrying nothing the peer sent, when a peer's descriptor cannot be fetched or verified, the classes `descriptor shorter than the least lifetime`, `descriptor past its renewal` and `not a proof of inconsistency` among them; with -consistency also one line `peer <addr>: refused: <rule>` with one of the seven rule texts when a peer is refused by a proof of inconsistency, one line per kind of cause `peer <addr>: mirror: <class>` when a peer's mirror cannot be fetched or parsed, its proof does not verify or a bundle in it does not pass (the classes of one pass one line each, a class that stays is not logged again), one line `a peer serves a proof against this node: <rule>` per process when a peer's mirror carries a proof against the node itself, and at start with -auth=false one line `WARNING: -consistency needs -auth, the check is off` |
 | network | in the lab harness only, inside its process and without a packet capture, in both directions. In the echo topology: the moment every frame crosses the client-entry link and the last link between nodes, the one into the exit. In the conversation topology: the frame moments on the entry links of all 2K clients, over all their circuits; links between nodes are not observed there (EXPERIMENT, block 1). Under a network profile (EXPERIMENT, "Network profiles") also a round-trip probe of the profile's address before and after every run, and the OutSegs and RetransSegs counters of /proc/net/snmp in the netns of the lab process and the MTU of lo from /sys/class/net/lo/mtu, without a packet capture or netlink either |
 | memory | `lab -set keymem`: cooperative exact-byte matching of three client circuit cell keys only in Object payloads of a voluntary Go 1.27.5 export ([#24](https://github.com/jimichi-org/jimichi/issues/24), EXPERIMENT, block 4); only aggregate reports are retained; the registered Go 1.27.3 series is complete ([RESULTS](RESULTS.md#cooperative-key-memory-results)). The target `-target stretch` searches for the exact bytes of the container password, the H0 block, the HMAC states and the output W in the resident private pages of its own process as well, the series is recorded at cae1ad0 ([#158](https://github.com/jimichi-org/jimichi/issues/158)). The target `-target e2e` searches both views of a `-peer` client for the plaintext of a record and the fetch capability F, its series is planned ([#254](https://github.com/jimichi-org/jimichi/issues/254)). External relay-memory acquisition remains unmeasured and deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |

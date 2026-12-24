@@ -625,14 +625,15 @@ func TestHonestRelaysExtendOnlyToRelaysOfTheSessionCA(t *testing.T) {
 }
 
 // relays dial onward through a counting hook into an abortive dial, and so
-// does the client. Each attempt takes the steps of cmd/client on the path
-// stream of the seed: the entry among all five, its mirror read and verified
-// anew, the client's rule for -missing 1, the rest of the chain among the
-// nodes that passed. The client refuses the mirror of relay 4, whose own
-// bundle fails, and takes the others, which lack one node within
-// min(1, 5 - 3) = 1, so it refuses 1/5 of the attempts and puts relay 4 on no
-// chain: SecondCAProbability(5, 3, 1, 1, DrawnExit) = (0, 0, 1/5, 0). Each of
-// the 24 honest chains has chance 4/5 x 1/4 x 1/3 x 1/2 = 1/30 per attempt. At
+// does the client. Each attempt takes the steps of the testbed's echo client,
+// which pins no exit, on the path stream of the seed: the entry among all
+// five, its mirror read and verified anew, the client's rule for -missing 1,
+// the rest of the chain among the nodes that passed. The client refuses the
+// mirror of relay 4, whose own bundle fails, and takes the others, which lack
+// one node within min(1, 5 - 3) = 1, so it refuses 1/5 of the attempts and
+// puts relay 4 on no chain:
+// SecondCAProbability(5, 3, 1, 1, DrawnExit) = (0, 0, 1/5, 0). Each of the 24
+// honest chains has chance 4/5 x 1/4 x 1/3 x 1/2 = 1/30 per attempt. At
 // p = 1/5 and n = 3000 the claim (Wilson at 0.95 inside [0.15, 0.25],
 // z = 1.959964) holds for 489 to 703 refusals. The low bound is at least 0.15
 // iff x/n >= 0.15 and n(x/n - 0.15)^2 >= z^2 x 0.15 x 0.85 = 0.48979, first

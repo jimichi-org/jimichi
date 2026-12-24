@@ -9,7 +9,7 @@ English | [Русский](../ru/GLOSSARY.md)
 | Hop | a step between neighbouring nodes of the chain |
 | Circuit | the nodes a message travels through, three by default, drawn by the client from its node list; also called the chain |
 | Node list | the static list of nodes a client draws its chains from; before a chain is built every listed node whose bundle the entry serves is verified; for a random chain the entry may leave out at most -missing nodes (one by default, never more than the list holds beyond -hops), and those are not used |
-| Entry, middle, exit | the places of a node in a chain: the entry is the first node and the only one the client connects to, the middle is between the entry and the exit, the exit is the last node: it opens the innermost layer and answers with an echo or as a mailbox; a -peer client pins its exit to the mailbox |
+| Entry, middle, exit | the places of a node in a chain: the entry is the first node and the only one the client connects to, the middle is between the entry and the exit, the exit is the last node: it opens the innermost layer and answers as a mailbox or with cover replies only (-exit), with an echo only in the lab harness; a -peer client pins its exit to the mailbox |
 | Rogue node | a node the adversary holds: a compromised one or one inserted with a valid certificate |
 | Fixed chain | the first nodes of the list in the listed order instead of a random choice, for measurements that need a known path |
 | Ephemeral key | a key that lives for one session; its buffer is zeroed afterwards, while the copies the libraries made stay on the heap until that memory is reused (CRYPTO, "Known gaps") |
@@ -90,6 +90,7 @@ English | [Русский](../ru/GLOSSARY.md)
 | Effective anonymity set size | 2^H, the number of equally likely candidates with the same entropy H, from 1 to F |
 | Bootstrap | a resampling method for confidence intervals |
 | Echo topology | the measured path in which the last relay of the chain returns each message as an echo; the main, rates and paced sets (block 1), cover and silent (block 7), mark, perf and the three-relay echo of keymem run over it (EXPERIMENT) |
+| Echo client | the load generator of `cmd/lab`: it sends a message to the exit and gets it back, with no end-to-end layer and no pinned exit; the binary of the client has no such mode |
 | Conversation topology | the measured path of K conversations: 2K -peer clients over one chain of Hops relays whose last relay holds the mailbox, with taps only on the entry links of the clients (EXPERIMENT, block 1, "Conversation topology") |
 | Side A, side B | the load roles of a conversation: A sends messages, B answers each one; the protocol picks the initiator of the end-to-end layer, not the harness |
 | Client entry | the TCP connection of a client to the first relay; after a circuit rebuild a new connection through the same tap |
