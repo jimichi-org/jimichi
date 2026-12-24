@@ -1206,7 +1206,7 @@ English | [Русский](../ru/LIMITATIONS.md)
 - Opening time on the device itself: the number of GOST candidates is constant for a volume and
   tells volumes apart, and repeated openings narrow it down; it tells nothing about the key.
   gogost's multiplication and the table-driven Streebog and Kuznyechik vary in time and in memory
-  access: side channels are outside the model.
+  access.
 - The container is bound to the scheme jimichi/v2, the cost password/1 and the derivation pair/1.
   Changing the scheme or the cost makes earlier containers impossible to open, changing the pair
   derivation gives them other identities. There is no migration.
@@ -1215,5 +1215,5 @@ English | [Русский](../ru/LIMITATIONS.md)
 - Latency measurement needs a clock finer than a millisecond. On a Windows host short intervals
   read as zero, so latency runs happen in Linux (a container or the cluster), not on the
   development host.
-- The model does not cover a global observer, compromise of the user's device, or side-channel
-  attacks.
+- What the model accepts without protection, and what is only planned in a network of several
+  operators, is listed in THREAT_MODEL, "A network of several independent operators".

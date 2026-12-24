@@ -11,6 +11,10 @@ English | [Русский](../ru/GLOSSARY.md)
 | Node list | the static list of nodes a client draws its chains from; before a chain is built every listed node whose bundle the entry serves is verified; for a random chain the entry may leave out at most -missing nodes (one by default, never more than the list holds beyond -hops), and those are not used |
 | Entry, middle, exit | the places of a node in a chain: the entry is the first node and the only one the client connects to, the middle is between the entry and the exit, the exit is the last node: it opens the innermost layer and answers as a mailbox or with cover replies only (-exit), with an echo only in the lab harness; a -peer client pins its exit to the mailbox |
 | Rogue node | a node the adversary holds: a compromised one or one inserted with a valid certificate |
+| Sybil nodes | many nodes of one owner that look like nodes of different ones |
+| Node directory | a service that tells all clients which nodes the network has and what their keys are; the system has none, it has a static node list and descriptor mirrors |
+| Transparency log | a public append-only log by which anyone can check that they were shown the same as everyone else; planned |
+| Autonomous system (AS) | a part of the internet run by one network operator; its observer sees every link that crosses it |
 | Fixed chain | the first nodes of the list in the listed order instead of a random choice, for measurements that need a known path |
 | Ephemeral key | a key that lives for one session; its buffer is zeroed afterwards, while the copies the libraries made stay on the heap until that memory is reused (CRYPTO, "Known gaps") |
 | Node sandbox | the rights a node gives up once started: files through Landlock, system calls through seccomp (ARCHITECTURE) |

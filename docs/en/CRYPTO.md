@@ -1645,8 +1645,8 @@ does: in a build with runtimesecret the heap is erased at the next natural colle
 remain until the memory is reused.
 
 gogost arithmetic on math/big is not constant time. The node's link and onion keys could leak
-through VKO timing to an adversary who times the node's responses; side-channel attacks are
-outside the threat model.
+through VKO timing to an adversary who times the node's responses; the threat model claims no
+protection against side channels (THREAT_MODEL, "A network of several independent operators").
 
 A password together with the Context it was stretched under is equivalent to the output of
 PasswordKey and to everything derived from it, so copies of the password and of the working state
@@ -1728,9 +1728,9 @@ Timing of DerivePair in the GOST suite:
 - gogost's Streebog and Kuznyechik are table-driven: memory accesses depend on the key in every
   KDF and AEAD call. The table-based Kuznyechik does not change this: the 16 lookups of a round are
   indexed by the state bytes after the round key is added, and gogost likewise indexed pi and its
-  multiplication table by secret bytes. The cipher is not constant time; constant-time work for
-  the GOST suite is planned ([#79](https://github.com/jimichi-org/jimichi/issues/79)). Like other
-  side channels, this is outside the threat model.
+  multiplication table by secret bytes. The cipher is not constant time; the planned
+  constant-time arithmetic ([#79](https://github.com/jimichi-org/jimichi/issues/79)) does not cover
+  the tables (THREAT_MODEL, "A network of several independent operators").
 
 The Go heap does not move objects, but freed memory is not wiped, and goroutine stacks are copied
 when they grow. mlock and MADV_DONTDUMP do not reach these copies: they cover secmem pages only. So
