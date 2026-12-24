@@ -9,9 +9,9 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,6 +21,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/internal/loopback"
+	"github.com/jimichi-org/jimichi/internal/sandbox"
 	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/noise"
@@ -54,6 +55,7 @@ const (
 	lineMemory   = "vault: not opened: memory"
 	lineIO       = "vault: not opened: io"
 	lineNotVault = "the vault file is not a vault"
+	lineShared   = "the directory of the new vault holds something else"
 	lineNoStart  = "the conversation did not start"
 	notWritten   = "vault: not written: "
 	notPinned    = "vault: not pinned: "
@@ -73,8 +75,11 @@ const (
 	containerUnsettled = "unsettled"
 )
 
-// replaced in tests to fail as a drive fails
-var writeDraft = (*vault.Draft).Write
+// replaced in tests to fail as a drive and as the kernel fail
+var (
+	writeDraft = (*vault.Draft).Write
+	dropFiles  = (*sandbox.Kept).Drop
+)
 
 type vaultState int
 
@@ -100,18 +105,18 @@ func runVaultPeer(set *peerSetup, f peerFlags, logger *log.Logger, stop <-chan o
 	}
 	va := newVaultAdmin(set.p, f, logger, exists)
 	va.listed, va.kem, va.e2eKEM = len(set.addrs), set.kem, set.e2eKEM
-	ln, err := net.Listen("tcp", f.admin)
-	if err != nil {
-		logger.Printf("admin: %v", err)
+	files := vaultFiles(f.vault, exists)
+	if err := checkVaultDir(files.Create, f.sandbox, logger); err != nil {
+		logger.Print(err)
 		return 1
 	}
-	srv := &http.Server{Handler: va.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second}
+	ln, box, err := confine(f, files, logger)
+	if err != nil {
+		logger.Print(err)
+		return 1
+	}
+	srv := serveAdmin(ln, va.handler(), logger)
 	defer srv.Close()
-	go func() {
-		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			logger.Printf("admin: %v", err)
-		}
-	}()
 	logger.Printf("admin listening on %s", ln.Addr())
 	logger.Print("vault locked")
 
@@ -123,6 +128,19 @@ func runVaultPeer(set *peerSetup, f peerFlags, logger *log.Logger, stop <-chan o
 		return 0
 	case req = <-va.opened:
 	}
+	if req.where() == noContainer {
+		req.writer.onSettled(func() {
+			if err := dropFiles(box); err != nil {
+				logger.Print(err)
+				va.end(1)
+			}
+		})
+	} else if err := dropFiles(box); err != nil {
+		logger.Print(err)
+		va.notStarted(req, "sandbox")
+		va.shut(srv)
+		return 1
+	}
 	r := peerRoute(set, f, logger)
 	l, code := va.start(req, r.first, r.rebuild, stop)
 	if l == nil {
@@ -133,6 +151,35 @@ func runVaultPeer(set *peerSetup, f peerFlags, logger *log.Logger, stop <-chan o
 	va.shut(srv)
 	l.release()
 	return code
+}
+
+// a container that is there is only read, and one that is not needs its
+// directory for the tmp, the link and the sync
+func vaultFiles(path string, exists bool) sandbox.Files {
+	if exists {
+		return sandbox.Files{Read: path}
+	}
+	return sandbox.Files{Create: filepath.Dir(path)}
+}
+
+// Landlock opens a directory with everything below it, so the one a container
+// is still to be created in must hold nothing else. The other levels leave
+// every file within reach anyway
+func checkVaultDir(dir string, l sandbox.Level, logger *log.Logger) error {
+	if dir == "" || l == sandbox.Off || l == sandbox.Seccomp {
+		return nil
+	}
+	left, err := os.ReadDir(dir)
+	switch {
+	case err != nil:
+		return errors.New("the directory of the vault cannot be read")
+	case len(left) == 0:
+		return nil
+	case l == sandbox.Auto:
+		logger.Print("WARNING: -sandbox auto, " + lineShared)
+		return nil
+	}
+	return errors.New(lineShared + ": give the container a directory of its own, or pass -sandbox auto")
 }
 
 // a file that is there must be a container, or no password could open it
@@ -305,6 +352,10 @@ func (va *vaultAdmin) leave(conv *conversation.Conversation, err error) {
 	if errors.Is(err, conversation.ErrClosed) && errors.Is(conv.Err(), conversation.ErrRefused) {
 		code = exitRefused
 	}
+	va.end(code)
+}
+
+func (va *vaultAdmin) end(code int) {
 	va.close()
 	select {
 	case va.exit <- code:
@@ -804,6 +855,23 @@ type draftWriter struct {
 	// draft until the write; unsettled when it linked the file but did not
 	// end, and the client then keeps the file as it is
 	state string
+	// called once the file is linked, after which the client needs no file
+	settled func()
+}
+
+func (w *draftWriter) onSettled(f func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.settled = f
+}
+
+func (w *draftWriter) settle(state string) {
+	w.draft.Close()
+	w.draft = nil
+	w.state = state
+	if w.settled != nil {
+		w.settled()
+	}
 }
 
 // the write of the first PUT /contact: fixed says whether the content now
@@ -858,9 +926,7 @@ func (w *draftWriter) again() (int, string) {
 }
 
 func (w *draftWriter) written() {
-	w.draft.Close()
-	w.draft = nil
-	w.state = containerWritten
+	w.settle(containerWritten)
 	w.logger.Print("vault written")
 }
 
@@ -870,9 +936,7 @@ func (w *draftWriter) written() {
 func (w *draftWriter) failed(err error) (int, string) {
 	class := writeClass(err)
 	if class == "sync" {
-		w.draft.Close()
-		w.draft = nil
-		w.state = containerUnsettled
+		w.settle(containerUnsettled)
 	}
 	w.logger.Print(notWritten + class)
 	return http.StatusInternalServerError, notWritten + class

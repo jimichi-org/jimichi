@@ -1119,6 +1119,7 @@ circuits. One contact, one circuit and one queue per process.
 | -interval, -count | 1 s, 1 | the period and the number of own messages; -interval 0 sends none, -count 0 without end |
 | -message | | the text of own messages, at most 363 bytes |
 | -vault | empty | the container file the identity comes from (subsection "The -peer client with a container") |
+| -sandbox | strict | the rights the client gives up before it reaches the network (section "Client sandbox") |
 
 Refused with code 2 before any network request and before the identity is made: -peer=false; no -mailbox or a
 mailbox not among -nodes; -hops below 2; -rate below 39.22 ms (at most
@@ -1126,8 +1127,8 @@ mailbox not among -nodes; -hops below 2; -rate below 39.22 ms (at most
 or above 3 s (a silent circuit must be replaced before the contact goes stale); -jitter not below -rate;
 -admin not a loopback IP literal; -message longer than 363 bytes; -drain-every other than 0, 4, 8 or 16,
 or not 0 with -cover-puts=false; -e2e-kem mlkem1024 on GOST; -handshake-timeout below 40 x -rate with a
-KEM; with -fixed-chain a node at place -hops that is not the mailbox; an argument that is not a flag,
-named by its place and not repeated; any other error of the flags, the node list and the anchor.
+KEM; with -fixed-chain a node at place -hops that is not the mailbox; an unknown -sandbox level; an
+argument that is not a flag, named by its place and not repeated; any other error of the flags, the node list and the anchor.
 
 Start order:
 
@@ -1140,19 +1141,23 @@ Start order:
    all,lockall`, as in the manifests, the client locks all memory of the process even before this
    check and does not start unless RLIMIT_MEMLOCK is unlimited (section "Deployment").
 2. The suite, the KEM of the link and the end-to-end KEM with a trial round, the check of the flags, the
-   anchor. c25519 with -e2e-kem none prints a WARNING.
+   anchor. c25519 with -e2e-kem none prints a WARNING. A client that cannot hold its sandbox ends here
+   with code 1.
 3. The fetch capability F, 16 random bytes drawn straight into secmem, not all zero, and the
    identity: a static agreement key from GenerateEphemeral in secmem and a card with the mailbox
    address and the queue QueueID(F).
 4. Exactly one line `card_hash=<64 hex>`, before any network request. The card itself never goes
    to the log: stdout reaches the kubelet logs on the disk of the node, and whoever holds the card
    can put into the owner's queue and push out the contact's puts.
-5. The first circuit to the mailbox, built in a goroutine of its own while the client waits for it or for
+5. The admin listener, then the sandbox and its line. Until the conversation runs every request gets
+   503 `the first circuit is not up yet`.
+6. The first circuit to the mailbox, built in a goroutine of its own while the client waits for it or for
    SIGTERM: up to 30 attempts at the mirror, about 200 s in all over an entry that does not answer. SIGTERM:
    the line `shutting down`, the build stops at once and leaves no circuit, and code 0. A
    refusal: the line `refusing to build the circuit: <class>` and code 1. Success: the line
    `circuit of N hops among M listed nodes to the mailbox, request period R, link_kem=K, e2e_kem=K`.
-6. The conversation, then the admin listener and the line `admin listening on <address>`.
+7. The conversation, then the line `admin listening on <address>`: from here on the port serves the
+   requests below.
 
 The contact card, binary form version 1 (no KEM) and version 2 (with a KEM, c25519 only):
 
@@ -1219,8 +1224,9 @@ The log:
 | Line | When |
 |---|---|
 | `card_hash=<hash>` | once at start |
+| `sandbox=<level>, landlock=<ABI or off>, seccomp=<on or off>` | the sandbox holds, before the first network request |
 | `circuit of N hops among M listed nodes to the mailbox, request period R, link_kem=K, e2e_kem=K` | the first circuit |
-| `admin listening on <address>` | the admin port is open |
+| `admin listening on <address>` | the admin port serves requests |
 | `contact pinned card_hash=<hash> role=<role>` | the contact is pinned |
 | `e2e round trip in <time>` | the reply to an own message |
 | `circuit closed`, `circuit closed: <class>` | the end of a circuit: closed by the far side, a refused reply, no reply within 10 s, a failed send |
@@ -1251,8 +1257,9 @@ queue and the pin. Without -vault everything is as above.
 
 Refused with code 2: a directory of the file that does not exist. Code 1
 before the listener: a file at the path that is not a regular file of 8224 bytes (`the vault file
-is not a vault`), a failed Lstat (`the vault file cannot be read`) or a leftover of a creation that
-cannot be removed (`the leftover of a vault creation could not be removed`).
+is not a vault`), a failed Lstat (`the vault file cannot be read`), a leftover of a creation that
+cannot be removed (`the leftover of a vault creation could not be removed`) or, with no container yet, a
+directory that holds anything else (section "Client sandbox").
 
 Start order with -vault:
 
@@ -1260,12 +1267,13 @@ Start order with -vault:
    lockall; the suite, the KEM of the link and the end-to-end KEM, the flags, the anchor, as above.
 2. vault.Clean removes a `<path>.tmp` that a creation killed before its link left behind, or a
    write that did not end after its link.
-3. The admin listener: `admin listening on <address>`, then `vault locked`. No card_hash line and
-   no network request.
+3. The admin listener, the sandbox and its line, then `admin listening on <address>` and `vault
+   locked`. No card_hash line and no network request.
 4. The client waits for PUT /vault/init (no file) or PUT /vault/unlock (the file exists). SIGTERM:
    code 0.
 5. The open of the volume: the identity and F derived from the key of the volume, the own card
-   built from them, `vault opened`.
+   built from them, `vault opened`. Unless the container is still to be written, the client then gives
+   up its right to the file (section "Client sandbox").
 6. The first circuit is built in a goroutine of its own, and the client waits for it or for
    SIGTERM; then the conversation.
 7. A contact the volume fixed is pinned (`contact pinned`), and only then the answer to the init
@@ -1353,6 +1361,7 @@ The outcomes after a volume opened:
 | the first circuit is not built | 503 `vault: not started: circuit, <C>` | exit, code 1 |
 | the conversation did not start | 503 `vault: not started: conversation, <C>` | exit, code 1 |
 | the pin of the contact of the volume or of the first block failed | 503 `vault: not started: pin, <C>` | exit, code 1 |
+| the right to the file could not be given up | 503 `vault: not started: sandbox, <C>` | exit, code 1 |
 | SIGTERM while opening | 503 `vault: not started: shutdown, <C>` | exit, code 0 |
 
 `<C>` is `the container is on disk` when a file is at the path (always for an unlock, for an init
@@ -1442,7 +1451,10 @@ The log with -vault, every kind of line:
 |---|---|
 | the lines of the memory policy, the dump prevention, memlock, the -auth warning | as without -vault |
 | `the leftover of a vault creation could not be removed`, `the vault file cannot be read`, `the vault file is not a vault` | start, code 1 |
+| `the directory of the new vault holds something else: ...`, `the directory of the vault cannot be read` | start without a container, code 1; under auto the first is a WARNING and the client goes on |
+| `sandbox: <cause>`, `WARNING: -sandbox ...` | the sandbox cannot be held or the files not given up, code 1; what off and auto go without |
 | `admin: <error>` | an error of the listener: it names the address, not the identity |
+| `sandbox=<level>, landlock=<ABI or off>, seccomp=<on or off>` | the sandbox holds, the same for every volume |
 | `admin listening on <address>`, `vault locked` | the locked start |
 | `vault opened` | a volume opened |
 | the refusal lines before an open (403, 409, 500) | the same text as the body of the answer |
@@ -1857,6 +1869,32 @@ in memory included; seccomp lets any file the user may read be read.
 
 strict needs Linux/amd64 5.13 or later with Landlock enabled and a container seccomp profile that lets
 the landlock_* and seccomp calls through.
+
+## Client sandbox
+
+The client has the sandbox of a node: the same layers, levels, list of system calls, checks and refusals
+to start (section "Node sandbox", -sandbox strict by default). It goes on once the admin port is open and
+before the first byte to the network. What differs is the container file of -vault:
+
+| Start | Files besides those of the resolver | Until |
+|---|---|---|
+| without -vault | none | |
+| the container is there | reading that one file; the rest of its directory stays closed | an unlock opened a volume |
+| no container yet | in the directory of the file and all its subdirectories: creating files, reading and removing any, listing; no new or removed directories, no renaming, and a file that is there cannot be opened for writing | the container is on disk: before the first circuit when the init has a card, else at the first PUT /contact |
+
+- A container still to be created therefore needs a directory of its own. Under strict and landlock the
+  client does not start when that directory holds anything, a subdirectory included, or cannot be read;
+  auto warns of what it holds; seccomp and off do not look. On a volume with a file system of its own the
+  new container belongs in an empty subdirectory made beforehand, not in the root: a new ext4 holds
+  lost+found there. In Kubernetes that is a mount with subPath.
+- After that the client gives up these rights too, by a second Landlock domain and a second seccomp
+  filter, and a running conversation reaches no file of its own. Neither step can be taken back. A client
+  that cannot take the second one exits with code 1.
+- Creating a container adds fsync, linkat, unlinkat and an openat with O_CREAT and O_EXCL to the list.
+  Everything else, a rebuilt circuit, locked memory and runtime/secret included, needs no call beyond the
+  list of a node.
+- On another system than Linux/amd64, and in a build with cgo, a client starts only with -sandbox off,
+  or with auto, which warns.
 
 ## Node authentication
 
@@ -2616,7 +2654,8 @@ statistical conditions and model-release limits.
 | internal/leaktest | what tests of teardown count: goroutines, key buffers, ciphers, memory the kernel holds locked; imported by tests only | crypto, crypto/secmem |
 | internal/limittest | brings a key close to its message limit, which no test could reach by sending; imported by tests only | none |
 | internal/loopback | the rule on Host and Origin of the admin ports | standard library |
-| internal/sandbox | Landlock and the seccomp filter of a node, the levels of -sandbox | x/sys/unix |
+| internal/sandbox | Landlock and the seccomp filter of a node and a client, the levels of -sandbox | x/sys/unix |
+| internal/sandboxtest | what tests see of a sandbox from outside its process; imported by tests only | x/sys/unix |
 | internal/verify | node bundle checks over pki: the client reads every bundle of its entry's mirror on its own (one that fails counts as not served), applies the mirror rule and draws the other hops among those that pass; a node takes a peer's link key and identity only from a verified bundle; the record of a node's statements, mirrors carrying proofs, refused nodes counted apart from -missing. One implementation for cmd/client and cmd/relay, against which a lab test checks the chain sampler | client, crypto, pki, relay |
 | relay | relay node, sending on its own clock | crypto, crypto/secmem, link, pki, wire |
 | client | choice of the chain, send, receive, cover traffic; the mirror rule with refused nodes (JudgeMirrorAmong) | crypto, crypto/secmem, link, wire |
@@ -2884,8 +2923,8 @@ is indistinguishable from it.
   five, keep their queues on the mailbox of relay-5 and draw chains of three that end on it.
   client-a sends a message every 2 s, client-b answers each (-respond). The mailbox counters of
   the other relays stay at zero, which scripts/e2e.sh checks. There are no volumes, the root
-  filesystem is read-only, the user is 65532, seccomp is RuntimeDefault for the clients and
-  deploy/seccomp/relay.json for the relays, and every capability is dropped. IPC_LOCK is not
+  filesystem is read-only, the user is 65532, the seccomp profile is deploy/seccomp/relay.json for the
+  relays and client.json for the clients, and every capability is dropped. IPC_LOCK is not
   added: an added capability has no effect in a process whose uid is not 0, so a pod locks memory
   within its RLIMIT_MEMLOCK. The images have imagePullPolicy Never: a node runs only what
   scripts/e2e.sh loaded into it. Relays and clients resolve full names with ndots:1.
@@ -2897,19 +2936,21 @@ is indistinguishable from it.
   creates a cluster too, and scripts/e2e.sh neither removes the running testbed nor deploys
   anything until the configuration every running kubelet shows (configz) has it off, so an earlier
   cluster needs make down and make up.
-- The images and the profile of the relays are for linux/amd64: the testbed needs a Docker host of
-  that architecture, elsewhere a relay under strict does not start.
-- deploy/seccomp/relay.json: the calls a node needs to start and to run, ENOSYS for the rest. It needs
+- The images and the seccomp profiles are for linux/amd64: the testbed needs a Docker host of
+  that architecture, elsewhere neither a relay nor a client under strict starts.
+- deploy/seccomp/relay.json: the calls a node needs to start and to run, ENOSYS for the rest. client.json
+  adds the three calls that create a container; both clients have it, the overlay with -vault too. They need
   no-new-privileges (allowPrivilegeEscalation: false), without it the container is not created.
-  scripts/deploy.sh puts it on every kind node under /var/lib/kubelet/seccomp before the relays start,
-  and without it the pod of a relay does not start. User namespaces (hostUsers: false) and AppArmor
+  scripts/deploy.sh puts both on every kind node under /var/lib/kubelet/seccomp before the relays start,
+  and without its profile a pod does not start. User namespaces (hostUsers: false) and AppArmor
   are not used: the first need kernel 6.3 or later, the second is not built into the WSL2 kernel.
 - scripts/e2e.sh reads on the kind node how many bytes each relay has sent to a disk (write_bytes in
   /proc/PID/io) after the rollout and after the conversation: the count must not grow. It is not
   compared with zero: the runtime makes the mount points of the container in the same process before
   the relay runs. Then a control pod that keeps writing is read the same way, and its count has to
   grow. The same step checks the open descriptors and the threads: each has NoNewPrivs and one
-  seccomp filter more than the control pod, which has the filter of its container alone.
+  seccomp filter more than the control pod, which has the filter of its container alone. The same is read
+  for both clients from their last introduction on, with their line of the sandbox.
 - At the end scripts/e2e.sh reads in /proc of the kind node what the kernel holds each of the five relays
   and both clients to; the log of a process does not count:
 

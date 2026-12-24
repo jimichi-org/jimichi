@@ -52,8 +52,8 @@ const testPid = 4242
 var testAnswers = answersFor(0, false)
 
 // what the tables say, read without the program
-func byTable(nr uint32, args [6]uint64) uint32 {
-	for _, r := range allowed(testPid) {
+func byTable(calls []rule, nr uint32, args [6]uint64) uint32 {
+	for _, r := range calls {
 		if r.nr != nr {
 			continue
 		}
@@ -75,7 +75,14 @@ func byTable(nr uint32, args [6]uint64) uint32 {
 }
 
 func TestFilterProgram(t *testing.T) {
-	prog := compile(testPid, testAnswers)
+	for _, files := range []Files{{}, {Read: "file"}, {Create: "dir"}} {
+		filterProgram(t, allowed(testPid, files))
+	}
+}
+
+func filterProgram(t *testing.T, calls []rule) {
+	t.Helper()
+	prog := compile(calls, testAnswers)
 	if len(prog) > 4096 {
 		t.Fatalf("%d instructions, the kernel takes 4096", len(prog))
 	}
@@ -83,7 +90,7 @@ func TestFilterProgram(t *testing.T) {
 	// another rule: the walk over every number would see it
 	check := func(nr uint32, args [6]uint64) {
 		t.Helper()
-		if got, want := run(t, prog, unix.AUDIT_ARCH_X86_64, nr, args), byTable(nr, args); got != want {
+		if got, want := run(t, prog, unix.AUDIT_ARCH_X86_64, nr, args), byTable(calls, nr, args); got != want {
 			t.Errorf("call %d with %x: %#x, want %#x", nr, args, got, want)
 		}
 	}
@@ -91,7 +98,7 @@ func TestFilterProgram(t *testing.T) {
 		check(nr, [6]uint64{})
 		check(nr, [6]uint64{^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0)})
 	}
-	for _, r := range allowed(testPid) {
+	for _, r := range calls {
 		// arguments that pass, then each one a bit away from a value it may have
 		var good [6]uint64
 		for _, c := range r.when {
@@ -123,7 +130,8 @@ func TestFilterProgram(t *testing.T) {
 
 // known answers by hand, so an error in the table itself shows as well
 func TestFilterKnownAnswers(t *testing.T) {
-	prog := compile(testPid, testAnswers)
+	prog := compile(allowed(testPid, Files{}), testAnswers)
+	reads, creates := compile(allowed(testPid, Files{Read: "file"}), testAnswers), compile(allowed(testPid, Files{Create: "dir"}), testAnswers)
 	const allow, perm, missing, kill = uint32(0x7fff0000), uint32(0x50001), uint32(0x50026), uint32(0x80000000)
 	for _, c := range []struct {
 		name string
@@ -171,6 +179,35 @@ func TestFilterKnownAnswers(t *testing.T) {
 	} {
 		if got := run(t, prog, 0xc000003e, c.nr, c.args); got != c.want {
 			t.Errorf("%s: %#x, want %#x", c.name, got, c.want)
+		}
+	}
+	// what a process may do more while it keeps a file to read, or a directory
+	// to create in
+	for _, c := range []struct {
+		name                string
+		nr                  uint32
+		args                [6]uint64
+		bare, read, created uint32
+	}{
+		{"openat O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC", 257, [6]uint64{0, 0, 0x800c1}, perm, perm, allow},
+		{"openat O_WRONLY|O_CREAT", 257, [6]uint64{0, 0, 0x41}, perm, perm, perm},
+		{"openat O_WRONLY", 257, [6]uint64{0, 0, 1}, perm, perm, perm},
+		{"openat O_RDWR|O_CREAT|O_EXCL", 257, [6]uint64{0, 0, 0xc2}, perm, perm, perm},
+		{"openat O_WRONLY|O_CREAT|O_EXCL|O_TRUNC", 257, [6]uint64{0, 0, 0x2c1}, perm, perm, perm},
+		{"fsync", 74, [6]uint64{}, missing, missing, allow},
+		{"linkat", 265, [6]uint64{}, missing, missing, allow},
+		{"linkat AT_EMPTY_PATH", 265, [6]uint64{4: 0x1000}, missing, missing, perm},
+		{"unlinkat", 263, [6]uint64{}, missing, missing, allow},
+		{"renameat2", 316, [6]uint64{}, missing, missing, missing},
+		{"landlock_restrict_self", 446, [6]uint64{}, missing, allow, allow},
+		{"landlock_add_rule", 445, [6]uint64{}, missing, missing, missing},
+		{"seccomp SET_MODE_FILTER, TSYNC", 317, [6]uint64{1, 1}, missing, allow, allow},
+		{"seccomp SET_MODE_FILTER, NEW_LISTENER", 317, [6]uint64{1, 8}, missing, perm, perm},
+		{"seccomp GET_ACTION_AVAIL", 317, [6]uint64{2, 0}, missing, perm, perm},
+		{"execve", 59, [6]uint64{}, kill, kill, kill},
+	} {
+		if a, b, d := run(t, prog, 0xc000003e, c.nr, c.args), run(t, reads, 0xc000003e, c.nr, c.args), run(t, creates, 0xc000003e, c.nr, c.args); a != c.bare || b != c.read || d != c.created {
+			t.Errorf("%s: %#x, %#x and %#x, want %#x, %#x and %#x", c.name, a, b, d, c.bare, c.read, c.created)
 		}
 	}
 	if a := answersFor(1, false); a.fatal != perm {

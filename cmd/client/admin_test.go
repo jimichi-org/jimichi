@@ -630,3 +630,25 @@ func TestPeerMemlockMinimumIs212KiB(t *testing.T) {
 		t.Fatalf("a limit one byte short: %v", err)
 	}
 }
+
+// the port is open before the first circuit is: until then it answers 503, to
+// loopback alone, and changes nothing
+func TestAdminPortAnswersBeforeTheConversation(t *testing.T) {
+	var door lateHandler
+	call := func(host string) int {
+		r := httptest.NewRequest(http.MethodPut, "http://"+host+"/contact", strings.NewReader("card"))
+		w := httptest.NewRecorder()
+		door.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := call("127.0.0.1:9201"); code != http.StatusServiceUnavailable {
+		t.Errorf("before the conversation: %d", code)
+	}
+	if code := call("jimichi.example"); code != http.StatusForbidden {
+		t.Errorf("another host before the conversation: %d", code)
+	}
+	door.open(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	if code := call("127.0.0.1:9201"); code != http.StatusNoContent {
+		t.Errorf("once the conversation runs: %d", code)
+	}
+}

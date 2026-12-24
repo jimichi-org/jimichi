@@ -50,6 +50,7 @@ start() {
   rm -f "$STAND/$c.vol" "$STAND/$c.paired"
   if [ "$(st mode)" = vault ]; then
     if [ "$c" = a ] && [ -n "${SWAP_LINE:-}" ] && [ "$(st a.gen)" -ge "${SWAP_FROM:-0}" ]; then line a "$SWAP_LINE"; fi
+    line "$c" "sandbox=${SANDBOX_LINE:-strict, landlock=1, seccomp=on}"
     line "$c" "admin listening on 127.0.0.1:9201"
     line "$c" "vault locked"
   else
@@ -237,6 +238,7 @@ case "$method $path" in
       echo $(( $(st notstarted 0) + 1 )) >"$STAND/notstarted"
       line "refusing to build the circuit: no entry answered"
       echo $(( $(st a.restarts 0) + 1 )) >"$STAND/a.restarts"
+      line "sandbox=strict, landlock=1, seccomp=on"
       line "admin listening on 127.0.0.1:9201"
       line "vault locked"
       reply 503 "vault: not started: circuit, the container is on disk"$'\n'
@@ -270,6 +272,12 @@ fi
 // SHA_CHANGE another digest once the cover volume is open
 const vaultDocker = `PATH="$STUB_PATH"
 [ "$1" = exec ] || exit 1
+case "$2 $*" in
+  "-i "*/var/lib/kubelet/seccomp/jimichi*)
+    cat >/dev/null
+    echo "seccomp ${!#} on $3" >>"$STAND/order"
+    exit 0 ;;
+esac
 target="${!#}"
 which=a
 case "$target" in *vault-client-b*) which=b ;; esac
@@ -521,7 +529,7 @@ func TestVaultDemoRunsTheSteps(t *testing.T) {
 	}
 	order := r.order(t)
 	if !inOrder(order, []string{
-		"delete deployment client-a", "delete deployment client-b", "apply vault",
+		"delete deployment client-a", "delete deployment client-b", "seccomp client.json on jimichi-worker2", "apply vault",
 		"curl PUT /vault/init client-a", "curl PUT /vault/init client-b",
 		"curl PUT /contact client-a", "curl PUT /contact client-b",
 		"delete pod client-a", "delete pod client-a",
@@ -564,7 +572,7 @@ func TestVaultDemoRunsTheSteps(t *testing.T) {
 	}
 	for _, want := range []string{"time to running: init client-a", "time to running: unlock real", "time to running: unlock cover",
 		"stretch at the 500m limit: 0.250000 s (403, run 5)", "stretch at the 500m limit: 0.250000 s (403, run 6)",
-		"kinds of line, run 5: admin circuit locked novolume opened pinned; run 6: admin circuit locked novolume opened pinned"} {
+		"kinds of line, run 5: admin circuit locked novolume opened pinned sandbox; run 6: admin circuit locked novolume opened pinned sandbox"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, r.stdout)
 		}
@@ -794,7 +802,7 @@ func TestVaultDemoKeepsTheSwapLineOutOfTheComparison(t *testing.T) {
 	if !strings.Contains(string(source), `"`+notice+`"`) {
 		t.Fatalf("secmem does not log %q any more", notice)
 	}
-	const kinds = "kinds of line, run 5: admin circuit locked novolume opened pinned; run 6: admin circuit locked novolume opened pinned"
+	const kinds = "kinds of line, run 5: admin circuit locked novolume opened pinned sandbox; run 6: admin circuit locked novolume opened pinned sandbox"
 	for _, c := range []struct {
 		from  string
 		lines int

@@ -190,9 +190,25 @@ English | [Русский](../ru/LIMITATIONS.md)
   replaced.
 - A node the kernel ended for a refused call restarts with a new identity and waits for a new certificate.
   The readiness probe does not show that, cert=none in /stats does.
-- Only a relay has the sandbox. The client runs without it.
-- The cost of the sandbox is not measured. The nodes of the lab, the child node of the perf set
-  included, run without it, so the published performance is not that of a node under strict.
+- For the client sandbox the same holds, and:
+  - until a new container is written, foreign code in the client can create files in its directory and all
+    its subdirectories and read and remove those that are there, while the conversation may already use the
+    network; an init with a card closes them before the network if its write succeeds. Under strict the
+    client starts only when that directory is empty, but what another program puts there later is within
+    reach, and under auto, which only warns, so is everything it held at the start;
+  - until an unlock such code can read the container, and the sandbox does not limit the addresses it could
+    send it to;
+  - a container replaced or restored while the client waits for a password opens only after a restart, since
+    the right is to the file that was there at start;
+  - on a workstation a change of network often replaces /etc/resolv.conf. The names of the nodes may then
+    stop resolving until a restart: a circuit that is up goes on, a new one cannot be dialled, and the client
+    exits when the rebuild has failed for 10 min. Without -vault the restart loses the identity and the
+    pinned contact, with it only the unlock is needed again. The names stay out of it when -nodes lists IP
+    addresses, which the nodes must then be certified for; options no-reload in resolv.conf helps as long
+    as the servers it named at start still answer.
+- The cost of the sandbox is not measured, neither at a node nor at a client. The nodes and clients of the
+  lab, the child node of the perf set included, run without it, so the published performance is not that of
+  a node under strict.
 - Sending on a node's own clock requires the node's period to be shorter than the client's, with a
   margin of a few percent. The node does not know how fast a client sends: if the client sends more
   often, the node's queue fills up and the circuit closes, since the node cannot lose a cell of a

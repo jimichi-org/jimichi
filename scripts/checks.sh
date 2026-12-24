@@ -258,7 +258,7 @@ echo "termination-log $(stat -L -c %s "$p/root/dev/termination-log")"
 EOF
 }
 
-# the facts of a relay in its sandbox whose count still stands at $2; prints
+# the facts of a process in its sandbox whose count still stands at $2; prints
 # how many seccomp filters each of its threads carries
 confined_facts() {
   local who="$1" before="$2" facts="$3" word rest filters="" fds=0 wrote="" log=""
@@ -291,42 +291,55 @@ confined_facts() {
   echo "$filters"
 }
 
-# a line per relay: its pod and the bytes counted so far. The count begins
-# before the relay does: runc makes the mount points in the same process, a
-# page on an ext4 under kind, so a count means something only next to a later one
-relay_writes() {
-  local relay pod facts wrote
-  for relay in $relay_list; do
-    pod=$(current_pod "$relay") || return 1
-    facts=$(process_facts "$pod") || { echo "no facts about the process of $relay" >&2; return 1; }
+# a line per deployment given: its pod, the restarts of its container and the
+# bytes counted so far. The count begins before the process does: runc makes the
+# mount points in the same process, a page on an ext4 under kind, so a count
+# means something only next to a later one
+disk_writes() {
+  local who pod restarts facts wrote
+  for who in "$@"; do
+    pod=$(current_pod "$who") || return 1
+    restarts=$(restarts_of "$pod")
+    [ -n "$restarts" ] || { echo "no count of the restarts of $who" >&2; return 1; }
+    facts=$(process_facts "$pod") || { echo "no facts about the process of $who" >&2; return 1; }
     wrote=$(printf '%s\n' "$facts" | sed -n 's/^wrote \([0-9][0-9]*\)$/\1/p')
-    [ -n "$wrote" ] || { echo "the node gives no count of the bytes $relay wrote" >&2; return 1; }
-    echo "$relay $pod $wrote"
+    [ -n "$wrote" ] || { echo "the node gives no count of the bytes $who wrote" >&2; return 1; }
+    echo "$who $pod $restarts $wrote"
   done
 }
 
-# since the lines of relay_writes in $1 no relay wrote a byte to a disk, by the
-# count of the kernel and not by its own word. The control is a pod under the
-# same restrictions that keeps writing 4 KiB: a count that stood still there
-# would mean it is blind. The control has the filter of its container alone, and
-# each relay has to carry one more, its own
+# since the lines of disk_writes in $1 no process named there wrote a byte to a
+# disk, by the count of the kernel and not by its own word. The control is a pod
+# under the same restrictions that keeps writing 4 KiB: a count that stood still
+# there would mean it is blind. The control has the filter of its container
+# alone, and each process has to carry one more, its own. The kernel shows no
+# Landlock from outside, so there the client is taken at its word; assert_suite_pods
+# reads the same line of a relay
 check_confined() {
-  local before="$1" relay pod restarts code facts wrote filters carried="" plain first="" written="" count=0
-  for relay in $relay_list; do
-    pod=$(current_pod "$relay") || return 1
-    restarts=$(restarts_of "$pod")
-    if [ "$restarts" != 0 ]; then
-      code=$(kubectl -n "$NAMESPACE" get pod "$pod" -o jsonpath='{.status.containerStatuses[0].lastState.terminated.exitCode}') || true
-      echo "$relay restarted ${restarts:-an unknown number of} time(s), last with exit code ${code:-unknown}; 159 is an end by the kernel for a refused system call. The count of its writes is not whole" >&2
+  local before="$1" who pod was restarts code facts wrote filters carried="" plain first="" written="" count=0
+  while read -r who pod was wrote <&3; do
+    # a relay counts from its rollout
+    [[ "$who" != relay-* ]] || was=0
+    if [ "$(current_pod "$who")" != "$pod" ]; then
+      echo "no earlier count for the current pod of $who" >&2
       return 1
     fi
-    wrote=$(printf '%s\n' "$before" | sed -n "s/^$relay $pod \([0-9][0-9]*\)$/\1/p")
-    [ -n "$wrote" ] || { echo "no earlier count for Pod/$pod of $relay" >&2; return 1; }
-    facts=$(process_facts "$pod") || { echo "no facts about the process of $relay" >&2; return 1; }
-    filters=$(confined_facts "$relay" "$wrote" "$facts") || return 1
-    carried+="$relay $filters"$'\n'
+    restarts=$(restarts_of "$pod")
+    if [ "$restarts" != "$was" ]; then
+      code=$(kubectl -n "$NAMESPACE" get pod "$pod" -o jsonpath='{.status.containerStatuses[0].lastState.terminated.exitCode}') || true
+      echo "$who restarted ${restarts:-an unknown number of} time(s), last with exit code ${code:-unknown}, and $was before the count; 159 is an end by the kernel for a refused system call. The count of its writes is not whole" >&2
+      return 1
+    fi
+    case "$who" in
+      client-*) logged_since_start "$who" ' sandbox=strict, landlock=[1-9][0-9]*, seccomp=on$' || {
+        echo "Pod/$pod startup log does not say sandbox=strict with both layers" >&2; return 1;
+      } ;;
+    esac
+    facts=$(process_facts "$pod") || { echo "no facts about the process of $who" >&2; return 1; }
+    filters=$(confined_facts "$who" "$wrote" "$facts") || return 1
+    carried+="$who $filters"$'\n'
     count=$((count + 1))
-  done
+  done 3<<<"$before"
   load_probe_image || return 1
   hand_started+=(write-control)
   kubectl apply -f - >/dev/null <<EOF || return 1
@@ -369,14 +382,14 @@ EOF
   CONTROL_FACTS="$facts"
   plain=$(printf '%s\n' "$facts" | sed -n 's/^thread 1 2 \([1-9][0-9]*\)$/\1/p' | sort -u)
   [[ "$plain" =~ ^[0-9]+$ ]] || { echo "no count of the seccomp filters of the control pod: $facts" >&2; return 1; }
-  while read -r relay filters; do
-    [ "$filters" = "$((plain + 1))" ] || { echo "$relay carries $filters seccomp filters, want the $plain of a pod without a sandbox and one more" >&2; return 1; }
+  while read -r who filters; do
+    [ "$filters" = "$((plain + 1))" ] || { echo "$who carries $filters seccomp filters, want the $plain of a pod without a sandbox and one more" >&2; return 1; }
   done <<<"${carried%$'\n'}"
   if [ "${written:-0}" -le "$first" ]; then
-    echo "the kernel counted no byte of a pod that keeps writing to a disk, so its count of the relays proves nothing" >&2
+    echo "the kernel counted no byte of a pod that keeps writing to a disk, so its count of the others proves nothing" >&2
     return 1
   fi
-  echo "confined: the kernel counted no byte written to a disk by $count relays since their rollout, and $((written - first)) by a pod that writes"
+  echo "confined: the kernel counted no byte written to a disk by $count relays and clients, and $((written - first)) by a pod that writes"
 }
 
 # the measures of a process as the kernel holds them, whatever its log says.

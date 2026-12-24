@@ -25,6 +25,8 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/internal/fetch"
+	"github.com/jimichi-org/jimichi/internal/loopback"
+	"github.com/jimichi-org/jimichi/internal/sandbox"
 	"github.com/jimichi-org/jimichi/internal/verify"
 	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/mailbox"
@@ -93,6 +95,8 @@ type peerFlags struct {
 	coverPuts, respond              bool
 	rate, jitter, interval          time.Duration
 	skew, handshakeTimeout          time.Duration
+	// the zero level is off, for the clients the tests run in their own process
+	sandbox sandbox.Level
 }
 
 // what every start settles before the identity
@@ -134,6 +138,15 @@ func runPeer(f peerFlags, logger *log.Logger, stop <-chan os.Signal) int {
 	// node, and whoever holds the card can put into the queue
 	logger.Printf("card_hash=%x", hash)
 
+	ln, _, err := confine(f, sandbox.Files{}, logger)
+	if err != nil {
+		logger.Print(err)
+		return 1
+	}
+	var door lateHandler
+	srv := serveAdmin(ln, &door, logger)
+	defer srv.Close()
+
 	r := peerRoute(set, f, logger)
 	first, err := firstCircuit(r.first, stop, func() { logger.Print("shutting down") })
 	if err == errStopped {
@@ -158,22 +171,56 @@ func runPeer(f peerFlags, logger *log.Logger, stop <-chan os.Signal) int {
 		paired: make(chan struct{}),
 		halt:   release(conv, id, capability),
 	}
+	door.open(ct.handler())
+	logger.Printf("admin listening on %s", ln.Addr())
+
+	return serve(conv, ct, newTalk(conv, f, logger, false), logger, stop, true, nil)
+}
+
+// the sandbox goes between the admin port, since no port opens under it, and
+// the first byte to the network
+func confine(f peerFlags, files sandbox.Files, logger *log.Logger) (net.Listener, *sandbox.Kept, error) {
 	ln, err := net.Listen("tcp", f.admin)
 	if err != nil {
-		logger.Printf("admin: %v", err)
-		return 1
+		return nil, nil, fmt.Errorf("admin: %w", err)
 	}
-	srv := &http.Server{Handler: ct.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second}
-	defer srv.Close()
+	box, err := sandbox.ApplyKeeping(f.sandbox, files, func(line string) { logger.Print(line) })
+	if err != nil {
+		_ = ln.Close()
+		return nil, nil, err
+	}
+	logger.Printf("sandbox=%v, %v", f.sandbox, box)
+	return ln, box, nil
+}
+
+func serveAdmin(ln net.Listener, h http.Handler, logger *log.Logger) *http.Server {
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second}
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			logger.Printf("admin: %v", err)
 		}
 	}()
-	logger.Printf("admin listening on %s", ln.Addr())
-
-	return serve(conv, ct, newTalk(conv, f, logger, false), logger, stop, true, nil)
+	return srv
 }
+
+// the port is open minutes before the conversation it serves
+type lateHandler struct {
+	h atomic.Pointer[http.Handler]
+}
+
+func (l *lateHandler) open(h http.Handler) { l.h.Store(&h) }
+
+func (l *lateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h := l.h.Load(); h != nil {
+		(*h).ServeHTTP(w, r)
+		return
+	}
+	starting.ServeHTTP(w, r)
+}
+
+var starting = loopback.Only(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	http.Error(w, "the first circuit is not up yet", http.StatusServiceUnavailable)
+}))
 
 // the first circuit takes minutes over an entry that does not answer. A stop is told
 // at once, then ends the build and waits for it, since it holds the keys of a circuit
@@ -279,6 +326,11 @@ func prelude(f peerFlags, logger *log.Logger) (*peerSetup, int) {
 	}
 	if !f.auth {
 		logger.Print("WARNING: -auth=false, node keys are taken unverified from whoever answers the descriptor request")
+	}
+	// a client that could not start would otherwise print an identity first
+	if err := sandbox.Check(f.sandbox); err != nil {
+		logger.Print(err)
+		return nil, 1
 	}
 	return &peerSetup{p: p, kem: kem, e2eKEM: e2eKEM, addrs: addrs, exit: exit, trust: trust}, 0
 }

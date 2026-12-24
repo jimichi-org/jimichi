@@ -37,8 +37,8 @@ var children map[string]func(args []string)
 
 func init() {
 	children = map[string]func(args []string){
-		"call": callChild, "fatal": fatalChild, "threads": threadsChild, "apply": applyChild,
-		"trap": trapChild, "resolve": resolveChild, "ran": func([]string) { fmt.Println("ok") },
+		"call": callChild, "kept": keptChild, "fatal": fatalChild, "threads": threadsChild, "apply": applyChild,
+		"trap": trapChild, "absent": absentChild, "resolve": resolveChild, "ran": func([]string) { fmt.Println("ok") },
 	}
 }
 
@@ -251,7 +251,7 @@ func callChild(args []string) {
 		}
 	}
 	if s != (State{}) {
-		if err := enforce(s); err != nil {
+		if _, err := enforce(s, Files{}); err != nil {
 			fail("enforce", err)
 		}
 	}
@@ -283,6 +283,195 @@ func TestEachRefusal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// a call of a process that keeps files, in a working directory with the
+// directory kept, which holds old, other and the directory sub, and the file
+// outside
+type keptAttempt struct {
+	name string
+	do   func() error
+	// what landlock, seccomp and strict answer while the directory is kept to
+	// create in, while kept/old is kept to read, and after Drop of either
+	create, read, dropped [3]string
+}
+
+const newFile = unix.O_WRONLY | unix.O_CREAT | unix.O_EXCL
+
+// the steps of a new container of vault, from its tmp to the read back
+func createWhole() error {
+	fd, err := unix.Open("kept/new.tmp", newFile, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := unix.Write(fd, []byte("x")); err != nil {
+		return err
+	}
+	if err := unix.Fsync(fd); err != nil {
+		return err
+	}
+	unix.Close(fd)
+	if err := unix.Linkat(unix.AT_FDCWD, "kept/new.tmp", unix.AT_FDCWD, "kept/new", 0); err != nil {
+		return err
+	}
+	if err := unix.Unlinkat(unix.AT_FDCWD, "kept/new.tmp", 0); err != nil {
+		return err
+	}
+	dir, err := unix.Open("kept", unix.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	if err := unix.Fsync(dir); err != nil {
+		return err
+	}
+	return opened("kept/new", unix.O_RDONLY)
+}
+
+func unlinked(path string, flags int) func() error {
+	return func() error { return unix.Unlinkat(unix.AT_FDCWD, path, flags) }
+}
+
+func opening(path string, flags int) func() error {
+	return func() error { return opened(path, flags) }
+}
+
+var (
+	shut      = [3]string{"EACCES", "EPERM", "EPERM"}
+	unlisted  = [3]string{"EACCES", "ENOSYS", "ENOSYS"}
+	byDomain  = [3]string{"EACCES", "ok", "EACCES"}
+	everyWhen = [3]string{"ok", "ok", "ok"}
+)
+
+var keptAttempts = []keptAttempt{
+	{"create a container", createWhole, everyWhen, shut, shut},
+	{"create outside", opening("new", newFile), byDomain, shut, shut},
+	{"create without O_EXCL", opening("kept/new", unix.O_WRONLY|unix.O_CREAT), [3]string{"ok", "EPERM", "EPERM"}, shut, shut},
+	{"write an old file", opening("kept/old", unix.O_WRONLY), [3]string{"ok", "EPERM", "EPERM"}, shut, shut},
+	{"read the file", opening("kept/old", unix.O_RDONLY), everyWhen, everyWhen, byDomain},
+	{"read another file", opening("kept/other", unix.O_RDONLY), everyWhen, byDomain, byDomain},
+	{"read outside", opening("outside", unix.O_RDONLY), byDomain, byDomain, byDomain},
+	{"list the directory", opening("kept", unix.O_RDONLY), everyWhen, byDomain, byDomain},
+	{"create below", opening("kept/below/deep/new", newFile), everyWhen, shut, shut},
+	{"read below", opening("kept/below/deep/old", unix.O_RDONLY), everyWhen, byDomain, byDomain},
+	{"unlink below", unlinked("kept/below/deep/old", 0), everyWhen, unlisted, unlisted},
+	{"unlink inside", unlinked("kept/other", 0), everyWhen, unlisted, unlisted},
+	{"unlink outside", unlinked("outside", 0), byDomain, unlisted, unlisted},
+	{"rmdir inside", unlinked("kept/sub", unix.AT_REMOVEDIR), byDomain, unlisted, unlisted},
+	{"mkdir inside", func() error { return unix.Mkdir("kept/new", 0o700) }, unlisted, unlisted, unlisted},
+	{"rename inside", func() error { return unix.Rename("kept/old", "kept/new") }, [3]string{"ok", "ENOSYS", "ENOSYS"}, unlisted, unlisted},
+	{"link from outside", func() error { return unix.Linkat(unix.AT_FDCWD, "outside", unix.AT_FDCWD, "kept/new", 0) },
+		[3]string{"EXDEV", "ok", "EXDEV"}, [3]string{"EXDEV", "ENOSYS", "ENOSYS"}, [3]string{"EXDEV", "ENOSYS", "ENOSYS"}},
+	{"run a program", func() error {
+		return unix.Exec("/proc/self/exe", []string{"ran"}, []string{asChild + "=ran"})
+	}, shut, shut, shut},
+}
+
+// args: the level, what is kept, whether it was given up, the attempt
+func keptChild(args []string) {
+	l, err := ParseLevel(args[0])
+	if err != nil {
+		fail("level", err)
+	}
+	i, err := strconv.Atoi(args[3])
+	if err != nil {
+		fail("attempt", err)
+	}
+	for _, dir := range []string{"kept/sub", "kept/below/deep"} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			fail("mkdir", err)
+		}
+	}
+	for _, name := range []string{"outside", "kept/old", "kept/other", "kept/below/deep/old"} {
+		if err := os.WriteFile(name, []byte("old"), 0o600); err != nil {
+			fail("write", err)
+		}
+	}
+	files := Files{Create: "kept"}
+	if args[1] == "read" {
+		files = Files{Read: "kept/old"}
+	}
+	k, err := ApplyKeeping(l, files, func(string) {})
+	if err != nil {
+		fail("apply", err)
+	}
+	if args[2] == "dropped" {
+		for range 2 {
+			if err := k.Drop(); err != nil {
+				fail("drop", err)
+			}
+		}
+	}
+	fmt.Println(named(keptAttempts[i].do()))
+}
+
+func TestKeptFiles(t *testing.T) {
+	needsNoCgo(t)
+	for i, a := range keptAttempts {
+		t.Run(a.name, func(t *testing.T) {
+			t.Parallel()
+			for _, stage := range []struct {
+				files, then string
+				want        [3]string
+			}{
+				{"create", "", a.create}, {"read", "", a.read}, {"create", "dropped", a.dropped}, {"read", "dropped", a.dropped},
+			} {
+				for j, l := range []Level{Landlock, Seccomp, Strict, Off} {
+					want := "ok"
+					if l != Off {
+						want = stage.want[j]
+					}
+					if got, state := outputOf(t, child(t, "kept", l.String(), stage.files, stage.then, strconv.Itoa(i))); got != want || !state.Success() {
+						t.Errorf("%v, %s %s: %q, %v; want %q", l, stage.files, stage.then, got, state, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Drop reaches the threads that ran before it and those that start after
+func TestDropReachesEveryThread(t *testing.T) {
+	needsNoCgo(t)
+	for l, want := range map[Level]string{Off: "ok", Landlock: "EACCES", Seccomp: "EPERM", Strict: "EPERM"} {
+		out, state := outputOf(t, child(t, "threads", l.String(), "drop"))
+		if out != strings.Repeat(want+"\n", 12)+"12 threads" || !state.Success() {
+			t.Errorf("%v: %v, want %s from 12 threads:\n%s", l, state, want, out)
+		}
+	}
+}
+
+// a file that is not of the kind asked for ends the start, auto included: the
+// process would find itself without it only later
+func TestKeptFilesMustBeThere(t *testing.T) {
+	needsNoCgo(t)
+	for _, c := range []struct{ what, want string }{
+		{"read nothing", "sandbox: the rule for the file to read: no such file or directory"},
+		{"read a directory", "sandbox: the rule for the file to read: not a regular file"},
+		{"create in nothing", "sandbox: the rule for the directory to write: no such file or directory"},
+		{"create in a file", "sandbox: the rule for the directory to write: not a directory"},
+	} {
+		for _, l := range []Level{Strict, Auto} {
+			if out, _ := outputOf(t, child(t, "absent", l.String(), c.what)); out != c.want {
+				t.Errorf("%v, %s: %q, want %q", l, c.what, out, c.want)
+			}
+		}
+	}
+}
+
+func absentChild(args []string) {
+	l, err := ParseLevel(args[0])
+	if err != nil {
+		fail("level", err)
+	}
+	if err := os.WriteFile("file", nil, 0o600); err != nil {
+		fail("write", err)
+	}
+	files := map[string]Files{
+		"read nothing": {Read: "none"}, "read a directory": {Read: "."},
+		"create in nothing": {Create: "none"}, "create in a file": {Create: "file"},
+	}[args[1]]
+	_, err = ApplyKeeping(l, files, func(string) {})
+	fmt.Println(err)
 }
 
 var fatalNumbers = map[string]uintptr{
@@ -344,6 +533,7 @@ func threadsChild(args []string) {
 	if err != nil {
 		fail("level", err)
 	}
+	name := "new%d"
 	type answer struct {
 		tid int
 		err error
@@ -355,7 +545,7 @@ func threadsChild(args []string) {
 			ready <- true
 			<-start
 		}
-		answers <- answer{unix.Gettid(), opened(fmt.Sprintf("new%d", n), unix.O_WRONLY|unix.O_CREAT)}
+		answers <- answer{unix.Gettid(), opened(fmt.Sprintf(name, n), newFile)}
 		// held until the process ends, so no thread serves two goroutines
 		select {}
 	}
@@ -366,7 +556,22 @@ func threadsChild(args []string) {
 	for range 8 {
 		<-ready
 	}
-	if _, err := Apply(l, func(string) {}); err != nil {
+	if len(args) > 1 {
+		if err := os.Mkdir("kept", 0o700); err != nil {
+			fail("mkdir", err)
+		}
+		k, err := ApplyKeeping(l, Files{Create: "kept"}, func(string) {})
+		if err != nil {
+			fail("apply", err)
+		}
+		if err := opened("kept/before", newFile); err != nil {
+			fail("create before the drop", err)
+		}
+		if err := k.Drop(); err != nil {
+			fail("drop", err)
+		}
+		name = "kept/new%d"
+	} else if _, err := Apply(l, func(string) {}); err != nil {
 		fail("apply", err)
 	}
 	close(start)

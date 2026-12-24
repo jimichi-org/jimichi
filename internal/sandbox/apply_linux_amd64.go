@@ -37,13 +37,16 @@ func check(l Level) error {
 	return checkDescriptors()
 }
 
-func apply(l Level, warn func(string)) (State, error) {
+func apply(l Level, files Files, warn func(string)) (*Kept, error) {
 	if err := everyThread(); err != nil {
-		return State{}, tolerate(l, err, warn, "landlock", "seccomp")
+		if err = tolerate(l, err, warn, "landlock", "seccomp"); err != nil {
+			return nil, err
+		}
+		return &Kept{}, nil
 	}
 	if err := checkDescriptors(); err != nil {
 		if err = tolerate(l, err, warn); err != nil {
-			return State{}, err
+			return nil, err
 		}
 	}
 	var s State
@@ -51,7 +54,7 @@ func apply(l Level, warn func(string)) (State, error) {
 		abi, err := landlockABI()
 		if err != nil {
 			if err = tolerate(l, err, warn, "landlock"); err != nil {
-				return State{}, err
+				return nil, err
 			}
 		}
 		s.Landlock = abi
@@ -61,38 +64,61 @@ func apply(l Level, warn func(string)) (State, error) {
 		s.Seccomp = err == nil
 		if err != nil {
 			if err = tolerate(l, err, warn, "seccomp"); err != nil {
-				return State{}, err
+				return nil, err
 			}
 		}
 	}
 	if s == (State{}) {
-		return s, nil
+		return &Kept{}, nil
 	}
-	if err := enforce(s); err != nil {
-		return State{}, err
+	drop, err := enforce(s, files)
+	if err != nil {
+		return nil, err
 	}
-	return s, nil
+	return &Kept{State: s, drop: drop}, nil
 }
 
-func enforce(s State) error {
+// the layers of s that leave the process files, and what takes these away: a
+// second domain and a second filter, since the kernel only ever narrows either
+func enforce(s State, files Files) (drop func() error, err error) {
 	dumpable, err := unix.PrctlRetInt(unix.PR_GET_DUMPABLE, 0, 0, 0, 0)
 	if err != nil {
-		return fmt.Errorf("sandbox: PR_GET_DUMPABLE: %w", err)
+		return nil, fmt.Errorf("sandbox: PR_GET_DUMPABLE: %w", err)
 	}
 	if _, _, e := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0); e != 0 {
-		return fmt.Errorf("sandbox: no_new_privs: %w", e)
+		return nil, fmt.Errorf("sandbox: no_new_privs: %w", e)
 	}
+	a, keeps, bare := answersFor(dumpable, trap), files != Files{}, -1
 	if s.Landlock > 0 {
-		if err := restrictFiles(s.Landlock); err != nil {
-			return err
+		// under the filter no ruleset can be made, so the bare one waits open
+		if keeps {
+			if bare, err = ruleset(s.Landlock, Files{}); err != nil {
+				return nil, err
+			}
+		}
+		if err := restrictFiles(s.Landlock, files); err != nil {
+			return nil, err
 		}
 	}
 	if s.Seccomp {
-		if err := filterCalls(answersFor(dumpable, trap)); err != nil {
-			return err
+		if err := filterCalls(files, a); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	if !keeps {
+		return nil, nil
+	}
+	return func() error {
+		if s.Landlock > 0 {
+			if err := dropFiles(s.Landlock, bare, files); err != nil {
+				return err
+			}
+		}
+		if s.Seccomp {
+			return dropCalls(a)
+		}
+		return nil
+	}, nil
 }
 
 // the domain of Landlock is a matter of each thread, and with cgo the runtime
@@ -207,53 +233,114 @@ func restrictFlags(abi int) uintptr {
 	return 0
 }
 
-func restrictFiles(abi int) error {
+const (
+	readRights   = unix.LANDLOCK_ACCESS_FS_READ_FILE
+	createRights = unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_WRITE_FILE | unix.LANDLOCK_ACCESS_FS_READ_DIR |
+		unix.LANDLOCK_ACCESS_FS_MAKE_REG | unix.LANDLOCK_ACCESS_FS_REMOVE_FILE
+)
+
+var (
+	errNotRegular = errors.New("not a regular file")
+	errNoDir      = errors.New("not a directory")
+)
+
+// an open ruleset that grants the files of the resolver and those given
+func ruleset(abi int, files Files) (int, error) {
 	rights := handledRights(abi)
 	// a kernel of the first ABI takes the first field alone
 	fd, _, e := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&rights)), unsafe.Sizeof(rights), 0)
 	if e != 0 {
-		return fmt.Errorf("sandbox: the ruleset of Landlock: %w", e)
+		return -1, fmt.Errorf("sandbox: the ruleset of Landlock: %w", e)
 	}
-	ruleset := int(fd)
-	defer unix.Close(ruleset)
-	for _, path := range readable {
-		if err := letRead(ruleset, path); err != nil {
-			return err
+	rules := int(fd)
+	err := func() error {
+		for _, path := range readable {
+			// one that is not there, or a directory, gets no rule
+			err := grant(rules, path, unix.S_IFREG, readRights)
+			if err != nil && !errors.Is(err, unix.ENOENT) && err != errNotRegular {
+				return fmt.Errorf("sandbox: the rule for %s: %w", path, err)
+			}
 		}
+		// the path of a vault stays out of the log
+		if files.Read != "" {
+			if err := grant(rules, files.Read, unix.S_IFREG, readRights); err != nil {
+				return fmt.Errorf("sandbox: the rule for the file to read: %w", err)
+			}
+		}
+		if files.Create != "" {
+			if err := grant(rules, files.Create, unix.S_IFDIR, createRights); err != nil {
+				return fmt.Errorf("sandbox: the rule for the directory to write: %w", err)
+			}
+		}
+		return nil
+	}()
+	if err != nil {
+		unix.Close(rules)
+		return -1, err
 	}
-	// refused before as well, it would say nothing about Landlock
-	if err := opens(unix.O_RDONLY); err != nil {
-		return fmt.Errorf("sandbox: %s before Landlock: %w", devNull, err)
+	return rules, nil
+}
+
+func grant(rules int, path string, kind uint32, rights uint64) error {
+	fd, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
 	}
-	if _, _, e := syscall.AllThreadsSyscall(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(ruleset), restrictFlags(abi), 0); e != 0 {
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	// a rule on a directory opens everything under it
+	if st.Mode&unix.S_IFMT != kind {
+		if kind == unix.S_IFDIR {
+			return errNoDir
+		}
+		return errNotRegular
+	}
+	rule := unix.LandlockPathBeneathAttr{Allowed_access: rights, Parent_fd: int32(fd)}
+	if _, _, e := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, uintptr(rules), unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); e != 0 {
+		return e
+	}
+	return nil
+}
+
+func restrictSelf(abi, rules int) error {
+	if _, _, e := syscall.AllThreadsSyscall(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(rules), restrictFlags(abi), 0); e != 0 {
 		return fmt.Errorf("sandbox: Landlock: %w", e)
 	}
-	if err := opens(unix.O_RDONLY); err != unix.EACCES {
+	return nil
+}
+
+func restrictFiles(abi int, files Files) error {
+	rules, err := ruleset(abi, files)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(rules)
+	// refused before as well, it would say nothing about Landlock
+	if err := opens(devNull, unix.O_RDONLY); err != nil {
+		return fmt.Errorf("sandbox: %s before Landlock: %w", devNull, err)
+	}
+	if err := restrictSelf(abi, rules); err != nil {
+		return err
+	}
+	if err := opens(devNull, unix.O_RDONLY); err != unix.EACCES {
 		return fmt.Errorf("sandbox: Landlock does not hold: reading %s gives %v, want EACCES", devNull, err)
 	}
 	return nil
 }
 
-func letRead(ruleset int, path string) error {
-	fd, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
-	if err == unix.ENOENT {
-		return nil
+func dropFiles(abi, bare int, files Files) error {
+	defer unix.Close(bare)
+	if err := restrictSelf(abi, bare); err != nil {
+		return err
 	}
-	if err != nil {
-		return fmt.Errorf("sandbox: %s: %w", path, err)
-	}
-	defer unix.Close(fd)
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return fmt.Errorf("sandbox: %s: %w", path, err)
-	}
-	// a rule on a directory would open everything under it
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return nil
-	}
-	rule := unix.LandlockPathBeneathAttr{Allowed_access: unix.LANDLOCK_ACCESS_FS_READ_FILE, Parent_fd: int32(fd)}
-	if _, _, e := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, uintptr(ruleset), unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); e != 0 {
-		return fmt.Errorf("sandbox: the rule for %s: %w", path, e)
+	for _, path := range []string{files.Read, files.Create} {
+		// whoever owns the file may have removed it since, so any refusal will do
+		if path != "" && opens(path, unix.O_RDONLY) == nil {
+			return errors.New("sandbox: Landlock does not hold: the files given up still open")
+		}
 	}
 	return nil
 }
@@ -271,8 +358,8 @@ func answersFor(dumpable int, trap bool) answers {
 	return a
 }
 
-func filterCalls(a answers) error {
-	prog := compile(uint32(os.Getpid()), a)
+func installFilter(files Files, a answers) error {
+	prog := compile(allowed(uint32(os.Getpid()), files), a)
 	fprog := unix.SockFprog{Len: uint16(len(prog)), Filter: &prog[0]}
 	tid, _, e := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_TSYNC, uintptr(unsafe.Pointer(&fprog)))
 	if e != 0 {
@@ -281,18 +368,39 @@ func filterCalls(a answers) error {
 	if tid != 0 {
 		return fmt.Errorf("sandbox: thread %d did not take the seccomp filter", tid)
 	}
+	return nil
+}
+
+func filterCalls(files Files, a answers) error {
+	if err := installFilter(files, a); err != nil {
+		return err
+	}
 	if a.args != retPerm {
 		return nil
 	}
 	// Landlock alone answers EACCES and the profile of a container ENOSYS
-	if err := opens(unix.O_WRONLY); err != unix.EPERM {
+	if err := opens(devNull, unix.O_WRONLY); err != unix.EPERM {
 		return fmt.Errorf("sandbox: seccomp does not hold: writing %s gives %v, want EPERM", devNull, err)
 	}
 	return nil
 }
 
-func opens(mode int) error {
-	fd, err := unix.Open(devNull, mode|unix.O_CLOEXEC, 0)
+func dropCalls(a answers) error {
+	if err := installFilter(Files{}, a); err != nil {
+		return err
+	}
+	if a.args != retPerm {
+		return nil
+	}
+	// the first filter answers EPERM to this operation, the second has no seccomp
+	if _, _, e := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_GET_ACTION_AVAIL, 0, 0); e != unix.ENOSYS {
+		return fmt.Errorf("sandbox: the second seccomp filter does not hold: %v, want ENOSYS", e)
+	}
+	return nil
+}
+
+func opens(path string, mode int) error {
+	fd, err := unix.Open(path, mode|unix.O_CLOEXEC, 0)
 	if err == nil {
 		unix.Close(fd)
 	}

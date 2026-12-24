@@ -139,7 +139,7 @@ A relay by default lets no page of its process reach swap (`-keymem all,lockall`
 
 `bash scripts/swapcheck.sh` shows the difference on one relay; that check needs swap on.
 
-Outside the container build a relay with `CGO_ENABLED=0`, or the sandbox (`-sandbox strict`) refuses to let it start.
+Outside the container build a relay or a client with `CGO_ENABLED=0`, or the sandbox (`-sandbox strict`) refuses to let it start.
 
 <a id="status"></a>
 

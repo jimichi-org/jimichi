@@ -190,6 +190,12 @@ type talker struct {
 
 func newPeerBed(t *testing.T, s jcrypto.Suite) *peerBed {
 	t.Helper()
+	return newPeerBedAt(t, s, "127.0.0.1")
+}
+
+// host is a name of loopback the clients find the nodes by
+func newPeerBedAt(t *testing.T, s jcrypto.Suite, host string) *peerBed {
+	t.Helper()
 	p := provider(t, s)
 	store, err := mailbox.NewStore(p, mailbox.DefaultLimits(), nil)
 	if err != nil {
@@ -230,8 +236,9 @@ func newPeerBed(t *testing.T, s jcrypto.Suite) *peerBed {
 		if err != nil {
 			t.Fatal(err)
 		}
-		bed.addrs = append(bed.addrs, ln.Addr().String())
-		bed.nodes = append(bed.nodes, client.Node{Addr: ln.Addr().String(), StaticPub: pub})
+		addr := strings.Replace(ln.Addr().String(), "127.0.0.1", host, 1)
+		bed.addrs = append(bed.addrs, addr)
+		bed.nodes = append(bed.nodes, client.Node{Addr: addr, StaticPub: pub})
 		bed.relays = append(bed.relays, r)
 		bed.lns = append(bed.lns, ln)
 		bundles = append(bundles, b)
@@ -413,14 +420,17 @@ var (
 	sessionLine = regexp.MustCompile(`(?m) e2e state=(established|confirmed) requests=\d+ `)
 )
 
-func (bed *peerBed) start(t *testing.T, name string, env []string, extra ...string) *peerProc {
-	t.Helper()
-	args := []string{
+func (bed *peerBed) args(extra ...string) []string {
+	return append([]string{
 		"-nodes", strings.Join(bed.addrs, ","), "-mailbox", bed.addrs[2], "-hops", "3",
 		"-rate", bed.rate.String(), "-info-port", bed.infoPort, "-suite", bed.p.Suite().String(),
 		"-auth=false", "-admin", "127.0.0.1:0",
-	}
-	pr := startClient(t, name, env, append(args, extra...)...)
+	}, extra...)
+}
+
+func (bed *peerBed) start(t *testing.T, name string, env []string, extra ...string) *peerProc {
+	t.Helper()
+	pr := startClient(t, name, env, bed.args(extra...)...)
 	pr.patience = max(pr.patience, 4*bed.reportEvery())
 	return pr
 }
@@ -431,8 +441,14 @@ func startClient(t *testing.T, name string, env []string, args ...string) *peerP
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(self, args...)
+	// the test binary may be a build the sandbox refuses; a later -sandbox wins
+	cmd := exec.Command(self, append([]string{"-sandbox", "off"}, args...)...)
 	cmd.Env = append(append(os.Environ(), asClient+"=1"), env...)
+	return startProc(t, name, cmd)
+}
+
+func startProc(t *testing.T, name string, cmd *exec.Cmd) *peerProc {
+	t.Helper()
 	pr := &peerProc{name: name, cmd: cmd, out: &logBuffer{}, done: make(chan struct{}), patience: time.Minute}
 	cmd.Stdout, cmd.Stderr = pr.out, pr.out
 	if err := cmd.Start(); err != nil {

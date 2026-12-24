@@ -278,12 +278,15 @@ var clientMentions = []*regexp.Regexp{
 	regexp.MustCompile(`^kubectl -n "\$NAMESPACE" run badca --image=jimichi/client:dev --restart=Never --overrides="\$overrides" >/dev/null$`),
 }
 
+// the seccomp profile of a client shares its name with the image
+var clientProfile = regexp.MustCompile(`localhostProfile"?: "?jimichi/client\.json`)
+
 func strayClients(text string) []string {
 	var out []string
 	for _, line := range strings.Split(text, "\n") {
 		// no more than the image pattern of clientRuns allows around the field
 		line = strings.Trim(line, " \t")
-		if strings.Contains(line, "jimichi/client") &&
+		if strings.Contains(clientProfile.ReplaceAllString(line, ""), "jimichi/client") &&
 			!slices.ContainsFunc(clientMentions, func(known *regexp.Regexp) bool { return known.MatchString(line) }) {
 			out = append(out, line)
 		}

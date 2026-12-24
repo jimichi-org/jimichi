@@ -25,11 +25,35 @@ const processFlags = unix.CLONE_VFORK | unix.CLONE_PTRACE | unix.CLONE_PARENT |
 
 const threadFlags = unix.CLONE_VM | unix.CLONE_SIGHAND | unix.CLONE_THREAD
 
-// the calls a running node makes. The runtime ignores a refused mprotect,
-// madvise or prctl, so a call missing here shows only under TrapUnlisted
-func allowed(pid uint32) []rule {
+// the calls a running process makes that still needs these files. The runtime
+// ignores a refused mprotect, madvise or prctl, so a call missing here shows
+// only under TrapUnlisted
+func allowed(pid uint32, files Files) []rule {
 	self := []cond{{0, all, []uint32{pid}}}
-	return []rule{
+	opens := []uint32{unix.O_RDONLY}
+	var more []rule
+	if files.Create != "" {
+		// both flags or none: a file that is there cannot be opened to write
+		opens = append(opens, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL)
+		more = append(more,
+			rule{"fsync", unix.SYS_FSYNC, nil},
+			rule{"linkat", unix.SYS_LINKAT, []cond{{4, all, []uint32{0}}}},
+			// with AT_REMOVEDIR too, which os.Remove tries for the text of its
+			// error; Landlock refuses to remove a directory
+			rule{"unlinkat", unix.SYS_UNLINKAT, nil},
+		)
+	}
+	if files != (Files{}) {
+		// for Drop, and either can only narrow
+		more = append(more,
+			rule{"landlock_restrict_self", unix.SYS_LANDLOCK_RESTRICT_SELF, nil},
+			rule{"seccomp", unix.SYS_SECCOMP, []cond{
+				{0, all, []uint32{unix.SECCOMP_SET_MODE_FILTER}},
+				{1, all, []uint32{unix.SECCOMP_FILTER_FLAG_TSYNC}},
+			}},
+		)
+	}
+	return append([]rule{
 		{"futex", unix.SYS_FUTEX, nil},
 		{"epoll_pwait", unix.SYS_EPOLL_PWAIT, nil},
 		{"read", unix.SYS_READ, nil},
@@ -67,7 +91,7 @@ func allowed(pid uint32) []rule {
 		{"exit", unix.SYS_EXIT, nil},
 		{"exit_group", unix.SYS_EXIT_GROUP, nil},
 
-		{"openat", unix.SYS_OPENAT, []cond{{2, all &^ (unix.O_CLOEXEC | unix.O_NONBLOCK), []uint32{unix.O_RDONLY}}}},
+		{"openat", unix.SYS_OPENAT, []cond{{2, all &^ (unix.O_CLOEXEC | unix.O_NONBLOCK), opens}}},
 		{"socket", unix.SYS_SOCKET, []cond{
 			{0, all, []uint32{unix.AF_INET, unix.AF_INET6}},
 			{1, all &^ (unix.SOCK_CLOEXEC | unix.SOCK_NONBLOCK), []uint32{unix.SOCK_STREAM, unix.SOCK_DGRAM}},
@@ -88,14 +112,14 @@ func allowed(pid uint32) []rule {
 		{"prctl", unix.SYS_PRCTL, []cond{{0, all, []uint32{unix.PR_SET_VMA}}}},
 		{"tgkill", unix.SYS_TGKILL, self},
 		{"kill", unix.SYS_KILL, self},
-	}
+	}, more...)
 }
 
 // refused with EPERM: for ENOSYS here Go would conclude that the host has no
 // IPv6
 var refused = []rule{{"bind", unix.SYS_BIND, nil}}
 
-// no path of a node leads to these, so one of them is foreign code
+// no path of a relay or a client leads to these, so one of them is foreign code
 var fatal = []rule{
 	{"execve", unix.SYS_EXECVE, nil},
 	{"execveat", unix.SYS_EXECVEAT, nil},
@@ -140,7 +164,7 @@ func ret(k uint32) unix.SockFilter {
 	return unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: k}
 }
 
-func compile(pid uint32, a answers) []unix.SockFilter {
+func compile(calls []rule, a answers) []unix.SockFilter {
 	prog := []unix.SockFilter{
 		load(offArch),
 		jump(unix.BPF_JEQ, unix.AUDIT_ARCH_X86_64, 1, 0),
@@ -164,7 +188,7 @@ func compile(pid uint32, a answers) []unix.SockFilter {
 		body = append(body, ret(answer))
 		prog = append(append(prog, jump(unix.BPF_JEQ, r.nr, 0, len(body))), body...)
 	}
-	for _, r := range allowed(pid) {
+	for _, r := range calls {
 		block(r, unix.SECCOMP_RET_ALLOW)
 	}
 	for _, r := range refused {

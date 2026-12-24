@@ -1,13 +1,14 @@
-// Package sandbox gives up the rights a running node has no use for: files
-// through Landlock, system calls through a seccomp filter.
+// Package sandbox gives up the rights a running relay or client has no use for:
+// files through Landlock, system calls through a seccomp filter.
 package sandbox
 
 import (
 	"errors"
 	"fmt"
+	"sync"
 )
 
-// Level says which layers a node asks for; the zero value is Off
+// Level says which layers a process asks for; the zero value is Off
 type Level int
 
 const (
@@ -57,10 +58,40 @@ func (s State) String() string {
 	return "landlock=" + landlock + ", seccomp=" + seccomp
 }
 
-// what the resolver of Go reads again while the node runs
+// Files is what a process may still do with files of its own until Drop; the
+// zero value is nothing
+type Files struct {
+	// a regular file it may read
+	Read string
+	// a directory where it may create files, and read and remove any there and in
+	// all its subdirectories
+	Create string
+}
+
+// Kept is a sandbox that leaves the process the files it asked for
+type Kept struct {
+	State
+	once sync.Once
+	// nil when there is nothing to give up
+	drop func() error
+	err  error
+}
+
+// Drop gives up the files as well. After an error the process still holds a
+// right it has no use for and must end
+func (k *Kept) Drop() error {
+	k.once.Do(func() {
+		if k.drop != nil {
+			k.err = k.drop()
+		}
+	})
+	return k.err
+}
+
+// what the resolver of Go reads again while the process runs
 var readable = []string{"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"}
 
-// a measure the kernel, the container, the build or the way the node was
+// a measure the kernel, the container, the build or the way the process was
 // started withholds. Auto goes on without it, every other failure ends the
 // start under auto as well
 type unavailable struct {
@@ -83,11 +114,20 @@ func Check(l Level) error {
 // socket and does not outlive a refusal there. After an error the process may
 // hold a part of the measure and must end
 func Apply(l Level, warn func(string)) (State, error) {
+	k, err := ApplyKeeping(l, Files{}, warn)
+	if err != nil {
+		return State{}, err
+	}
+	return k.State, nil
+}
+
+// ApplyKeeping is Apply for a process that still needs files of its own
+func ApplyKeeping(l Level, files Files, warn func(string)) (*Kept, error) {
 	if l == Off {
 		warn("WARNING: -sandbox off, the kernel does not keep this process from writing files or starting programs")
-		return State{}, nil
+		return &Kept{}, nil
 	}
-	return apply(l, warn)
+	return apply(l, files, warn)
 }
 
 // nil when auto goes on without the layers named, with a warning for each

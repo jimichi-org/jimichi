@@ -21,6 +21,7 @@ import (
 	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/internal/cmdline"
 	"github.com/jimichi-org/jimichi/internal/fetch"
+	"github.com/jimichi-org/jimichi/internal/sandbox"
 	"github.com/jimichi-org/jimichi/internal/verify"
 	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/noise"
@@ -52,6 +53,7 @@ func main() {
 	suiteName := flag.String("suite", suite.Default.String(), "primitive suite: gost or c25519, must match the nodes")
 	linkKEM := flag.String("link-kem", link.KEMDefault.String(), "KEM of the link handshake: suite, mlkem1024 or none; suite is mlkem1024 on c25519 and none on gost, which has no KEM; it must be the same at every node and client, a side set otherwise is refused and nothing falls back; none leaves a recorded link of c25519 to X25519 alone")
 	harden := flag.Bool("harden", true, "disable core dumps and ptrace access for the process")
+	sandboxLevel := flag.String("sandbox", sandbox.Strict.String(), "rights the client gives up for good before it reaches the network: strict refuses with Landlock to open, create or remove any file but for reading the resolver configuration and the container of -vault, which ends once the container is read, and with seccomp every system call outside a list, and does not start where either is missing; a container still to be created leaves its directory and all its subdirectories within reach until it is written, so strict and landlock want that directory empty and auto warns where it is not; auto takes what the system has and warns about the rest; landlock or seccomp takes one layer; off is the baseline for measurements")
 	keymem := flag.String("keymem", "all", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero, secret, lockall; all,lockall adds lockall to all: every page of the process stays out of swap, which needs an unlimited RLIMIT_MEMLOCK")
 	auth := flag.Bool("auth", true, "verify the descriptor of every listed node against -ca before building the circuit; false takes the keys unverified")
 	ca := flag.String("ca", "", "trust anchor <suite>:<base64>, the CA public key printed by jimichi enroll")
@@ -66,7 +68,7 @@ func main() {
 	drainEvery := flag.Int("drain-every", 0, "only with -cover-puts: every N-th request of a circuit carries no put, so a backlog drains; 0 turns it off, else 4, 8 or 16")
 	respond := flag.Bool("respond", false, "answer every message of the contact with its number and text")
 	handshakeTimeout := flag.Duration("handshake-timeout", 60*time.Second, "how long the initiator waits for the answer to its handshake once the mailbox holds it, then starts over; it also keeps the private half of that handshake in memory for at most 5.5 min plus twice this, or until the host wakes if it sleeps past that; with a KEM at least 40 times -rate, which is checked, and 40 times the -rate of a slower peer, which is not")
-	vaultPath := flag.String("vault", "", "the container file whose volume gives the identity and holds the contact, opened by PUT /vault/init or /vault/unlock of -admin; empty keeps the identity in RAM for the process only")
+	vaultPath := flag.String("vault", "", "the container file whose volume gives the identity and holds the contact, opened by PUT /vault/init or /vault/unlock of -admin; under -sandbox strict a new one wants an empty directory, not the root of a volume with lost+found; empty keeps the identity in RAM for the process only")
 	flag.Parse()
 
 	logger := log.New(os.Stdout, "", log.LstdFlags|log.LUTC)
@@ -84,13 +86,18 @@ func main() {
 		refuse(errors.New("-peer=false: the client has no mode without the end-to-end session"))
 	}
 
+	level, err := sandbox.ParseLevel(*sandboxLevel)
+	if err != nil {
+		refuse(fmt.Errorf("-sandbox %w", err))
+	}
+
 	flags := peerFlags{
 		nodes: *nodes, mailbox: *mailboxAddr, admin: *admin, infoPort: *infoPort,
 		suite: *suiteName, linkKEM: *linkKEM, e2eKEM: *e2eKEM, keymem: *keymem, ca: *ca, message: *message,
 		hops: *hops, count: *count, missing: *missing, drainEvery: *drainEvery,
 		fixed: *fixed, auth: *auth, consistency: *consistency, harden: *harden, coverPuts: *coverPuts, respond: *respond,
 		rate: *rate, jitter: *jitter, interval: *interval,
-		skew: *skew, handshakeTimeout: *handshakeTimeout, vault: *vaultPath,
+		skew: *skew, handshakeTimeout: *handshakeTimeout, vault: *vaultPath, sandbox: level,
 	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
@@ -259,6 +266,12 @@ func failureClass(err error) string {
 	var status *fetch.StatusError
 	if errors.As(err, &status) {
 		return status.Error()
+	}
+	// under the sandbox a replaced resolv.conf ends here, and it must not look
+	// like an entry that is down
+	var name *net.DNSError
+	if errors.As(err, &name) {
+		return "name not resolved"
 	}
 	for _, known := range knownFailures {
 		if errors.Is(err, known) {

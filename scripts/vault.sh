@@ -32,15 +32,16 @@ FILE_STATE='^regular file\|600\|65532\|65532\|1\|8224\|[0-9]+$'
 OVERLAY=deploy/vault/client.yaml
 BASE=deploy/base/client.yaml
 CLIENTS=(client-a client-b)
-RUN_KINDS="admin circuit locked novolume opened pinned"
+RUN_KINDS="admin circuit locked novolume opened pinned sandbox"
 NOTICE="stand left without base clients: run make redeploy, then kubectl -n jimichi delete pvc vault-client-a vault-client-b"
 
 # the kinds of line a client with -vault prints; relay kinds come from the
 # chain, not the volume, a host kind from the node the pod runs on, and
 # previous kinds only from a container that ended with not started
-KINDS=(swap admin locked novolume opened circuit pinned written refusing noconv notpinned closed rebuilt rebuildfail redraw)
+KINDS=(swap sandbox admin locked novolume opened circuit pinned written refusing noconv notpinned closed rebuilt rebuildfail redraw)
 declare -A KIND_RE=(
   [swap]='^swap is on, lockall keeps every page of this process out of it$'
+  [sandbox]='^sandbox=strict, landlock=[1-9][0-9]*, seccomp=on$'
   [admin]='^admin listening on 127\.0\.0\.1:9201$'
   [locked]='^vault locked$'
   [novolume]='^vault: no volume opens with this password$'
@@ -491,6 +492,7 @@ step=1
 say "step 1: a clean start of deploy/vault"
 stop_clients || fail "the clients were not stopped"
 drop_claims || fail "the claims of an earlier run were not removed"
+install_seccomp || fail "the seccomp profiles were not put on the nodes"
 kubectl apply -f "$OVERLAY" >/dev/null || fail "$OVERLAY was not applied"
 for client in "${CLIENTS[@]}"; do
   kubectl -n "$NAMESPACE" rollout status "deployment/$client" --timeout="${VAULT_POD_WAIT}s" >/dev/null ||

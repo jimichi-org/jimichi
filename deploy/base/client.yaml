@@ -26,7 +26,8 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
-        seccompProfile: {type: RuntimeDefault}
+        # deploy/seccomp/client.json, which scripts/deploy.sh puts on every node
+        seccompProfile: {type: Localhost, localhostProfile: jimichi/client.json}
       containers:
         - name: client
           image: jimichi/client:dev
@@ -50,6 +51,8 @@ spec:
             - "$(JIMICHI_LINK_KEM)"
             - "-keymem"
             - "all,lockall"
+            - "-sandbox"
+            - "strict"
             - "-ca"
             - "$(JIMICHI_CA)"
             - "-nodes"
@@ -94,7 +97,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
-        seccompProfile: {type: RuntimeDefault}
+        seccompProfile: {type: Localhost, localhostProfile: jimichi/client.json}
       containers:
         - name: client
           image: jimichi/client:dev
@@ -116,6 +119,8 @@ spec:
             - "$(JIMICHI_LINK_KEM)"
             - "-keymem"
             - "all,lockall"
+            - "-sandbox"
+            - "strict"
             - "-ca"
             - "$(JIMICHI_CA)"
             - "-nodes"

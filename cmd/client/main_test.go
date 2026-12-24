@@ -1032,7 +1032,7 @@ func TestFailureClassNamesNoAddress(t *testing.T) {
 		want string
 	}{
 		{refused, "connection failed"},
-		{lookup, "connection failed"},
+		{lookup, "name not resolved"},
 		{timedOut, "timed out"},
 		{fmt.Errorf("dial: %w", context.DeadlineExceeded), "timed out"},
 		{fmt.Errorf("%w: %w", link.ErrHandshake, timedOut), link.ErrHandshake.Error()},

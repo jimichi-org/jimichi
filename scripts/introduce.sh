@@ -59,8 +59,8 @@ card_hash_of() {
   return 1
 }
 
-# the client opens its admin port once its first circuit stands and says so;
-# a forward to a port nobody listens on yet could end on the first request
+# the client serves its admin port once its first circuit stands and says so;
+# before that the port answers 503
 admin_up() {
   local pod="$1"
   for _ in $(seq 1 90); do
