@@ -2164,7 +2164,7 @@ func TestPacedChainRunsThousandsOfCells(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rate := 5 * time.Millisecond
 		period := rate * 95 / 100
-		cl, nodes := fakeClockChain(t, relay.Config{Period: period}, client.Config{Mode: client.ConstantRate, Rate: rate}, nil, nil)
+		cl, nodes := fakeClockChain(t, relay.Config{Period: period}, client.Config{Mode: client.ConstantRate, Rate: rate}, nil, nil, nil)
 		exit := nodes[2]
 
 		const cells = 2000
@@ -2337,12 +2337,13 @@ func TestSetupIsNotDelayed(t *testing.T) {
 // a cell late
 func delayedChain(t *testing.T, cfg relay.Config) (cl *client.Client, nodes []*node) {
 	t.Helper()
-	return fakeClockChain(t, cfg, client.Config{}, nil, nil)
+	return fakeClockChain(t, cfg, client.Config{}, nil, nil, nil)
 }
 
 // a nil tap leaves its link as it is: first sits between the entry and the
-// middle, second between the middle and the exit
-func fakeClockChain(t *testing.T, cfg relay.Config, cc client.Config, first, second *linkTap) (cl *client.Client, nodes []*node) {
+// middle, second between the middle and the exit. The client pins the key of
+// its entry, so back only stamps the frames that reach the client
+func fakeClockChain(t *testing.T, cfg relay.Config, cc client.Config, back *frameClock, first, second *linkTap) (cl *client.Client, nodes []*node) {
 	t.Helper()
 	p, mem := c25519.New(), relay.NewMemNet()
 	cfg.Dial = mem.Dial
@@ -2358,9 +2359,18 @@ func fakeClockChain(t *testing.T, cfg relay.Config, cc client.Config, first, sec
 	middle := startRelayOn(t, p, middleCfg, mem.Listen())
 	entry := startRelayOn(t, p, entryCfg, mem.Listen())
 	cc.Provider, cc.Chain, cc.Dial = p, chainOf(entry, middle, exit), mem.Dial
+	if back != nil {
+		cc.Dial = func(ctx context.Context, network, addr string) (conn net.Conn, err error) {
+			back.Conn, err = mem.Dial(ctx, network, addr)
+			return back, err
+		}
+	}
 	cl, err := client.Dial(cc)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
+	}
+	if back != nil {
+		back.armed.Store(true)
 	}
 	t.Cleanup(func() { _ = cl.Close() })
 	return cl, []*node{entry, middle, exit}
@@ -2504,57 +2514,86 @@ func TestDelayedChainKeepsOrderAboveCapacity(t *testing.T) {
 	})
 }
 
-// with clocks the stage hands its cells to the pacer, which still sends one
-// frame per tick and pads the rest: 100 messages in batches of 10 pass five
-// stages each, 500 cells delayed. Both links between relays are tapped, so
-// every stage that feeds a clock is on the wire: the entry and the middle
-// forward, the exit's replies and the middle backward
-func TestDelayedPacedChain(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		period := 20 * time.Millisecond
-		p := c25519.New()
-		first, second := newLinkTap(p), newLinkTap(p)
-		cl, nodes := fakeClockChain(t, relay.Config{Period: period, Delay: 5 * time.Millisecond}, client.Config{}, first, second)
-		const messages, batch = 100, 10
-		for i := 0; i < messages; i += batch {
-			for j := i; j < i+batch; j++ {
-				if err := cl.Send([]byte(strconv.Itoa(j))); err != nil {
-					t.Fatalf("Send %d: %v", j, err)
+// a relay sends one frame per tick in every direction, padding where no cell is
+// due. With a stage of delay it hands its cells to the pacer: 100 messages in
+// batches of 10 pass five stages each, 500 cells delayed. Cells of a paced
+// neighbour arrive a period apart and would hide a relay without a clock of
+// its own, so the chain then stays idle: only a clock sends there
+func TestPacedChainKeepsTheClockBothWays(t *testing.T) {
+	for _, delay := range []time.Duration{0, 5 * time.Millisecond} {
+		t.Run("delay "+delay.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				period := 20 * time.Millisecond
+				p := c25519.New()
+				first, second, last := newLinkTap(p), newLinkTap(p), newLinkTap(p)
+				frame, err := link.FrameSize(p)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			expectEchoes(t, cl, i, i+batch, 5*time.Second)
-		}
-		oneAt, oneBackAt := first.frameTimes()
-		twoAt, twoBackAt := second.frameTimes()
-		one, oneBack := first.seen()
-		two, twoBack := second.seen()
-		for _, l := range []struct {
-			name  string
-			cells int
-			at    []time.Time
-			// frames ahead of the first tick: the setup, on the way forward
-			free int
-		}{
-			{"entry to middle", len(one), oneAt, 1},
-			{"middle to entry", len(oneBack), oneBackAt, 0},
-			{"middle to exit", len(two), twoAt, 1},
-			{"exit to middle", len(twoBack), twoBackAt, 0},
-		} {
-			if l.cells != messages {
-				t.Fatalf("%s: %d data cells, want %d", l.name, l.cells, messages)
-			}
-			// a stage writing past its clock puts its cells between two ticks and
-			// splits a period; on the fake clock no gap may differ from it at all
-			for k := l.free + 1; k < len(l.at); k++ {
-				if gap := l.at[k].Sub(l.at[k-1]); gap != period {
-					t.Fatalf("%s: frame %d of %d came %v after the one ahead, want %v", l.name, k, len(l.at), gap, period)
+				back := &frameClock{frame: frame, stamp: func() { last.stamp(&last.bwdAt) }}
+				cl, nodes := fakeClockChain(t, relay.Config{Period: period, Delay: delay}, client.Config{}, back, first, second)
+				const messages, batch, idle = 100, 10, 20
+				for i := 0; i < messages; i += batch {
+					for j := i; j < i+batch; j++ {
+						if err := cl.Send([]byte(strconv.Itoa(j))); err != nil {
+							t.Fatalf("Send %d: %v", j, err)
+						}
+					}
+					expectEchoes(t, cl, i, i+batch, 5*time.Second)
 				}
-			}
-		}
-		if s := closedCounters(nodes); s.Delayed != 5*messages || s.Broken != 0 || s.Padding == 0 {
-			t.Fatalf("delayed %d, broken %d, padding %d; want %d, 0 and some padding", s.Delayed, s.Broken, s.Padding, 5*messages)
-		}
-	})
+				quiet := time.Now()
+				time.Sleep(idle * period)
+				synctest.Wait()
+				oneAt, oneBackAt := first.frameTimes()
+				twoAt, twoBackAt := second.frameTimes()
+				_, lastAt := last.frameTimes()
+				one, oneBack := first.seen()
+				two, twoBack := second.seen()
+				for _, l := range []struct {
+					name  string
+					cells int
+					at    []time.Time
+					// frames ahead of the first tick: the setup, on the way forward
+					free int
+				}{
+					{"entry to middle", len(one), oneAt, 1},
+					{"middle to entry", len(oneBack), oneBackAt, 0},
+					{"middle to exit", len(two), twoAt, 1},
+					{"exit to middle", len(twoBack), twoBackAt, 0},
+					// its cells are the echoes the client has already counted
+					{"entry to client", messages, lastAt, 0},
+				} {
+					// all of them passed before the last echo, so none is in the idle stretch
+					if l.cells != messages {
+						t.Fatalf("%s: %d data cells, want %d", l.name, l.cells, messages)
+					}
+					// a stage writing past its clock puts its cells between two ticks and
+					// splits a period; on the fake clock no gap may differ from it at all
+					for k := l.free + 1; k < len(l.at); k++ {
+						if gap := l.at[k].Sub(l.at[k-1]); gap != period {
+							t.Fatalf("%s: frame %d of %d came %v after the one ahead, want %v", l.name, k, len(l.at), gap, period)
+						}
+					}
+					late := 0
+					for _, at := range l.at {
+						if at.After(quiet) {
+							late++
+						}
+					}
+					if late != idle {
+						t.Fatalf("%s: %d frames in %d idle periods, want one in each", l.name, late, idle)
+					}
+				}
+				delayed := uint64(5 * messages)
+				if delay == 0 {
+					delayed = 0
+				}
+				if s := closedCounters(nodes); s.Delayed != delayed || s.Broken != 0 || s.Padding == 0 {
+					t.Fatalf("delayed %d, broken %d, padding %d; want %d, 0 and some padding", s.Delayed, s.Broken, s.Padding, delayed)
+				}
+			})
+		})
+	}
 }
 
 // a stage of two queued cells holds three: two in its queue and one on its

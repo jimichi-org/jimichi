@@ -4,7 +4,8 @@
 # scripts/stats.sh
 # the relay whose mailbox the clients use, as deploy/base/client.yaml says
 MAILBOX_RELAY="${MAILBOX_RELAY:-relay-5}"
-# the forwards of the refusal check: client-a takes the base + 1, client-b + 2
+# the forwards of the refusal check: client-a takes the base + 1, client-b + 2;
+# the info ports are read one relay after another through the base + 3
 CHECK_PORT_BASE="${CHECK_PORT_BASE:-19410}"
 # seconds between two looks at a log
 CHECK_PAUSE="${CHECK_PAUSE:-1}"
@@ -210,8 +211,12 @@ load_probe_image() {
 
 # what the kernel of its node says about the first process of a pod: the bytes
 # it and the children it waited for sent to a file system with a disk behind
-# it, the state of each thread, each open descriptor with its flags, and the
-# size of the one file the kubelet gives every container to write to
+# it, the state and the capabilities of each thread, its locked address space,
+# its resident memory and how much of that no lock holds, its memory in swap,
+# its limit of a core file, the owner of its files in /proc next to its uid, each open descriptor
+# with its flags, and the size of the one file the kubelet gives every
+# container to write to. Of its environment only the value of GOTRACEBACK
+# leaves the node
 process_facts() {
   local pod="$1" row node container
   row=$(kubectl -n "$NAMESPACE" get pod "$pod" -o go-template='{{.spec.nodeName}} {{(index .status.containerStatuses 0).containerID}}') || return 1
@@ -222,8 +227,27 @@ pid=$(crictl inspect -o go-template --template '{{.info.pid}}' "$1")
 test "$pid" -gt 1
 p=/proc/$pid
 sed -n 's/^write_bytes: /wrote /p' "$p/io"
+echo "owner $(stat -c %u "$p/environ") $(awk '/^Uid:/ { print $3 }' "$p/status")"
+# VmLck counts reserved address space, so what is resident comes from the
+# regions; those of the kernel's own clock code cannot be locked and hold no
+# data of the process. A droppable region (dp, the state of getrandom in the
+# vdso since Linux 6.11) takes no lock and never goes to swap: the kernel drops
+# its pages instead
+awk 'function done() { r += rss; if (!held && name != "[vdso]" && name !~ /^\[vvar/) u += rss }
+  FNR == NR { if ($1 == "VmLck:") l = $2; next }
+  /^[0-9a-f]+-[0-9a-f]+ / { done(); rss = held = 0; name = $6 }
+  $1 == "Rss:" { rss = $2 }
+  $1 == "Swap:" { s += $2 }
+  $1 == "VmFlags:" { held = / (lo|dp)( |$)/ }
+  END { done(); print "memory", l, r + 0, u + 0; print "swap", s }' "$p/status" "$p/smaps"
+sed -n 's/^Max core file size  *\([^ ]*\)  *\([^ ]*\) .*/core-limit \1 \2/p' "$p/limits"
+echo "core-pattern $(cat /proc/sys/kernel/core_pattern)"
+environ=$(tr '\0' '\n' <"$p/environ")
+test -n "$environ"
+echo "traceback $(printf '%s\n' "$environ" | sed -n 's/^GOTRACEBACK=/=/p')"
 for thread in "$p"/task/*; do
-  awk '/^NoNewPrivs:/ { n = $2 } /^Seccomp:/ { s = $2 } /^Seccomp_filters:/ { f = $2 } END { if (n != "") print "thread", n, s, f }' "$thread/status" 2>/dev/null || true
+  awk '/^NoNewPrivs:/ { n = $2 } /^Seccomp:/ { s = $2 } /^Seccomp_filters:/ { f = $2 }
+    /^Cap(Inh|Prm|Eff|Bnd|Amb):/ { c = c " " $2 } END { if (n != "") { print "thread", n, s, f; print "caps" c } }' "$thread/status" 2>/dev/null || true
 done
 for fd in "$p"/fd/*; do
   # a connection may have closed since the list was read
@@ -243,6 +267,8 @@ confined_facts() {
       ' ') ;;
       wrote\ *) wrote="$rest" ;;
       termination-log\ *) log="$rest" ;;
+      # read by hardened_facts
+      owner\ *|memory\ *|swap\ *|core-limit\ *|core-pattern\ *|traceback\ *|caps\ *) ;;
       'thread 1 2 '[1-9]*)
         rest="${rest##* }"
         [ "${filters:=$rest}" = "$rest" ] || { echo "the threads of $who carry $filters and $rest seccomp filters" >&2; return 1; }
@@ -340,6 +366,7 @@ EOF
     sleep "$CHECK_PAUSE"
   done
   stop_hand_started || return 1
+  CONTROL_FACTS="$facts"
   plain=$(printf '%s\n' "$facts" | sed -n 's/^thread 1 2 \([1-9][0-9]*\)$/\1/p' | sort -u)
   [[ "$plain" =~ ^[0-9]+$ ]] || { echo "no count of the seccomp filters of the control pod: $facts" >&2; return 1; }
   while read -r relay filters; do
@@ -350,6 +377,171 @@ EOF
     return 1
   fi
   echo "confined: the kernel counted no byte written to a disk by $count relays since their rollout, and $((written - first)) by a pod that writes"
+}
+
+# the measures of a process as the kernel holds them, whatever its log says.
+# The files in /proc of a process that is not dumpable belong to root and those
+# of any other to its own user, so the owner tells the flag from outside
+hardened_facts() {
+  local who="$1" facts="$2" word rest owner="" uid="" locked="" resident="" loose="" swap="" limit="" trace="" threads=0 caps=0
+  local none=0000000000000000
+  while read -r word rest; do
+    case "$word" in
+      owner) read -r owner uid <<<"$rest" ;;
+      memory) read -r locked resident loose <<<"$rest" ;;
+      swap) swap="$rest" ;;
+      core-limit) limit="$rest" ;;
+      # an empty value is a variable that is not set
+      traceback) trace="${rest:-unset}" ;;
+      thread)
+        [[ "$rest" =~ ^1\ 2(\ |$) ]] || { echo "a thread of $who runs with NoNewPrivs, Seccomp and Seccomp_filters $rest, want 1 2 and a count" >&2; return 1; }
+        threads=$((threads + 1))
+        ;;
+      caps)
+        [ "$rest" = "$none $none $none $none $none" ] || {
+          echo "a thread of $who holds a capability, the manifests drop all of them; inheritable, permitted, effective, bounding, ambient: $rest" >&2; return 1;
+        }
+        caps=$((caps + 1))
+        ;;
+    esac
+  done <<<"$facts"
+  if ! [[ "$owner $uid $locked $swap $resident $loose" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [1-9][0-9]*\ [0-9]+$ ]] || [ -z "$limit" ] || [ -z "$trace" ] ||
+    [ "$threads" -eq 0 ] || [ "$caps" != "$threads" ]; then
+    echo "the node says too little about the measures of $who: $facts" >&2
+    return 1
+  fi
+  if [ "$locked" -eq 0 ]; then
+    echo "the kernel holds no locked memory of $who" >&2
+    return 1
+  fi
+  if [ "$loose" -ne 0 ]; then
+    echo "$who has $resident kB in memory and $loose kB of it in regions without a lock, want none under lockall" >&2
+    return 1
+  fi
+  # a page in swap is not resident, so the count above misses it
+  if [ "$swap" -ne 0 ]; then
+    echo "$who has $swap kB in swap, want none under lockall" >&2
+    return 1
+  fi
+  [ "$uid" != 0 ] || { echo "$who runs as root, and nothing shows whether it can be dumped" >&2; return 1; }
+  [ "$owner" = 0 ] || { echo "$who is dumpable: its files in /proc belong to $owner and not to root" >&2; return 1; }
+  [ "$limit" = "0 0" ] || { echo "$who may write a core file: soft and hard limit $limit, want 0 0" >&2; return 1; }
+  # every other value prints more stacks with their arguments, and crash ends
+  # in a signal that dumps
+  case "$trace" in
+    unset|=|=none|=single) ;;
+    *) echo "$who runs with GOTRACEBACK$trace, want it unset, none or single" >&2; return 1 ;;
+  esac
+}
+
+# every relay and both clients carry the measures at the end of the run. The
+# control pod of check_confined, which has none of them, has to read as
+# dumpable and unlocked, or the reading is blind
+check_hardened() {
+  local who pod facts pattern="" count=0
+  if ! [[ "${CONTROL_FACTS:-}" =~ (^|$'\n')owner\ ([1-9][0-9]*)\ ([0-9]+)($'\n'|$) ]] || [ "${BASH_REMATCH[2]}" != "${BASH_REMATCH[3]}" ] ||
+    ! [[ "$CONTROL_FACTS" =~ (^|$'\n')memory\ 0\ [1-9][0-9]*\ [1-9] ]]; then
+    echo "a pod without the measures does not read as dumpable and unlocked, so the reading proves nothing: ${CONTROL_FACTS:-no facts}" >&2
+    return 1
+  fi
+  for who in $relay_list client-a client-b; do
+    pod=$(current_pod "$who") || return 1
+    facts=$(process_facts "$pod") || { echo "no facts about the process of $who" >&2; return 1; }
+    hardened_facts "$who" "$facts" || return 1
+    pattern=$(printf '%s\n' "$facts" | sed -n 's/^core-pattern //p')
+    [ -n "$pattern" ] || { echo "the node of $who does not say where its kernel sends a core" >&2; return 1; }
+    count=$((count + 1))
+  done
+  echo "hardened: $count processes with every resident page locked, nothing in swap, not dumpable, no core file, no new privileges, no capability"
+  # the kernel does not apply the limit of a core file to a pipe
+  case "$pattern" in
+    '|'*) echo "core_pattern of the nodes is a program, ${pattern%% *}: only the flag checked above keeps a core from it" ;;
+    *) echo "core_pattern of the nodes is a file, $pattern" ;;
+  esac
+}
+
+# a checkpoint is the memory of a container written to the disk of its node,
+# locked pages included. The kubelet takes them by default, so the gate has to
+# stand in the configuration it runs with
+check_no_checkpoints() {
+  local node config
+  [ -n "${JIMICHI_HEALTHY_NODES:-}" ] || { echo "no nodes to ask about checkpoints" >&2; return 1; }
+  for node in $JIMICHI_HEALTHY_NODES; do
+    config=$(kubectl get --raw "/api/v1/nodes/$node/proxy/configz") || { echo "the kubelet of $node does not show its configuration" >&2; return 1; }
+    if ! printf '%s' "$config" | tr -d ' \t\r\n' | grep -E '"featureGates":\{[^{}]*"ContainerCheckpoint":false[,}]' >/dev/null; then
+      echo "the kubelet of $node checkpoints containers: a cluster takes the gate of deploy/kind when it is created, make down and make up create it anew" >&2
+      return 1
+    fi
+  done
+  echo "checkpoints: off at the kubelet of every node"
+}
+
+# each relay sends a frame per tick on every circuit, so with cells every
+# 200 ms and a tick every 190 ms one tick in twenty finds no cell and sends
+# padding: a relay that carried 100 cells between two passes padded. Two
+# clients with chains of three that end at the mailbox make at least three such
+# relays. The counter adds up both directions of a circuit, so this shows the
+# clock on and not which direction has one: that a relay keeps a clock in every
+# direction it sends is TestPacedChainKeepsTheClockBothWays in relay
+check_paced() {
+  local before="$1" after="$2" relay key value moved padded count=0 mailbox=""
+  local -A grew
+  for relay in $relay_list; do
+    for key in forwarded delivered padding; do
+      value=$(counter "$after" "$relay" "$key")
+      if [ -z "$value" ] || [ -z "$(counter "$before" "$relay" "$key")" ]; then
+        echo "$relay shows no $key counter" >&2
+        return 1
+      fi
+      grew[$key]=$((value - $(counter "$before" "$relay" "$key")))
+    done
+    moved=$((grew[forwarded] + grew[delivered]))
+    padded=${grew[padding]}
+    [ "$moved" -ge 100 ] || continue
+    if [ "$padded" -le 0 ]; then
+      echo "$relay carried $moved cells and sent no padding: its circuits have no clock" >&2
+      return 1
+    fi
+    count=$((count + 1))
+    [ "$relay" != "$MAILBOX_RELAY" ] || mailbox=yes
+  done
+  if [ "$count" -lt 3 ] || [ -z "$mailbox" ]; then
+    echo "$count relays carried 100 cells, want three with $MAILBOX_RELAY among them: nothing shows their clocks" >&2
+    return 1
+  fi
+  echo "paced: each of the $count relays on the chains sent padding"
+}
+
+# the info port is open to the namespace: it answers its four documented paths
+# and gives 404 for the paths of the admin ports and of the usual debug
+# handlers. A path not asked here would pass, so TestInfoMuxServesItsPathsAlone
+# in cmd/relay holds the list of routes. GET on a path that only takes another
+# method would be 405
+check_info_ports() {
+  local relay pod port log path want code
+  port=$((CHECK_PORT_BASE + 3))
+  for relay in $relay_list; do
+    pod=$(current_pod "$relay") || return 1
+    log=$(mktemp)
+    kubectl_exec -n "$NAMESPACE" port-forward --address 127.0.0.1 "pod/$pod" "$port:9100" >"$log" 2>&1 &
+    forwards+=("$!")
+    wait_forward "$!" "$log" "$port" || return 1
+    rm -f "$log"
+    for path in /healthz /descriptor /descriptors /descriptors/peer \
+      / /stats /csr /cert /roster /card /contact /status /metrics /debug/vars /debug/pprof/; do
+      case "$path" in
+        /healthz|/descriptor*) want=200 ;;
+        *) want=404 ;;
+      esac
+      code=$(curl -q --noproxy '*' -sS --max-time 10 -w '\n%{http_code}' "http://127.0.0.1:$port$path" | tail -n 1) || true
+      if [ "$code" != "$want" ]; then
+        echo "the info port of $relay answers ${code:-nothing} to GET $path, want $want" >&2
+        return 1
+      fi
+    done
+    stop_forwards
+  done
+  echo "info ports: the documented paths answer, the admin and debug paths asked give 404"
 }
 
 # the card goes to curl on standard input, not on its command line

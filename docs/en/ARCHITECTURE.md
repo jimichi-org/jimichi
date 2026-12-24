@@ -2888,6 +2888,11 @@ is indistinguishable from it.
 - deploy/kind sets networking.dnsSearch to the empty list: the nodes and their pods take no search
   domain from the host. kind reads it when it creates a cluster, so on an earlier cluster it takes
   effect after make down and make up.
+- deploy/kind turns the ContainerCheckpoint gate off: a checkpoint is the memory of a container
+  written to the disk of its node, and the kubelet takes them by default. kind reads the gate when it
+  creates a cluster too, and scripts/e2e.sh neither removes the running testbed nor deploys
+  anything until the configuration every running kubelet shows (configz) has it off, so an earlier
+  cluster needs make down and make up.
 - The images and the profile of the relays are for linux/amd64: the testbed needs a Docker host of
   that architecture, elsewhere a relay under strict does not start.
 - deploy/seccomp/relay.json: the calls a node needs to start and to run, ENOSYS for the rest. It needs
@@ -2901,6 +2906,27 @@ is indistinguishable from it.
   the relay runs. Then a control pod that keeps writing is read the same way, and its count has to
   grow. The same step checks the open descriptors and the threads: each has NoNewPrivs and one
   seccomp filter more than the control pod, which has the filter of its container alone.
+- At the end scripts/e2e.sh reads in /proc of the kind node what the kernel holds each of the five relays
+  and both clients to; the log of a process does not count:
+
+| Measure | What has to hold |
+|---|---|
+| locked memory | VmLck above zero, and by smaps no page in memory (Rss) lies in a region without the lo flag, except the clock code of the kernel itself (vdso, vvar) and a droppable region (dp: the state of getrandom since Linux 6.11, which the kernel drops and never swaps). VmLck alone does not show it: it also counts reserved address space. Swap over all regions is zero: Rss does not count a page in swap |
+| no dump | the files of the process in /proc belong to root while it runs as 65532: so the kernel shows a process that is not dumpable |
+| no core file | Max core file size 0, soft and hard. For a core_pattern that is a program the kernel does not apply this limit, there the row above alone holds; the script prints core_pattern |
+| privileges | in every thread NoNewPrivs 1, Seccomp 2 and all five capability sets empty |
+| GOTRACEBACK | unset, none or single: other values print more stacks, and crash ends in a signal that dumps |
+
+  The control pod, which has neither locking nor hardening, has to read as dumpable and unlocked,
+  otherwise the reading counts as blind.
+- scripts/e2e.sh also checks that every relay that carried at least 100 cells sent padding, at least
+  three relays with relay-5 among them. The counter adds up both directions of a circuit, so this shows
+  the clock on, not that each direction has one: the relay test TestPacedChainKeepsTheClockBothWays
+  shows one frame per period, with cells and without, each way on every link between relays and from
+  the entry to the client.
+- The info port of each relay has to answer /healthz, /descriptor, /descriptors and /descriptors/peer
+  and to give 404 for the admin and debug paths the script asks. That the node registers no other route
+  there is checked by the cmd/relay test TestInfoMuxServesItsPathsAlone.
 - The Dockerfile has no cache mounts: modules and compiled packages stay in the layers of the
   build, and `go mod verify` holds the modules to their checksums in the step that compiles them.
 - Memory locking: a node by default and every pod of the manifests run with `-keymem all,lockall`
@@ -3047,7 +3073,7 @@ is indistinguishable from it.
 - Each relay Service exposes the cell port 9000 and the info port 9100. A client uses both ports
   of its entry only; nodes use the info port of every roster node for the peer descriptors and
   the cell port of the next node of a circuit.
-- CI retains the c25519 conversation gate. Separate mandatory delivery evidence checks c25519,
+- CI runs scripts/e2e.sh in full on c25519 and then on GOST in the same cluster. Separate mandatory delivery evidence checks c25519,
   GOST and c25519 restoration in sequence, each with the complete barrier and a fresh CA.
   artifacts records the revision, images, suite assertions, barrier completion and full E2E
   result. Restoration is attempted after GOST failure too and does not mask that failure. This

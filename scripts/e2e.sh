@@ -5,7 +5,10 @@
 # a client holding a foreign anchor refuses to build a chain, each client
 # asked one relay alone for descriptors, a client that pinned its contact
 # refuses another card and stays stopped until it is introduced again, no
-# relay wrote a byte to a disk all the while, and no other pod reaches a cell port
+# relay wrote a byte to a disk all the while, the kernel holds every process to
+# its measures, no kubelet checkpoints a container, relays on a chain send
+# padding, the info ports serve their documented paths and no admin or debug
+# path, and no other pod reaches a cell port
 set -euo pipefail
 
 . "$(dirname "$0")/lib.sh"
@@ -28,6 +31,10 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 net_rule || exit 1
+# asked before the barrier deletes anything: a cluster that fails here keeps
+# the testbed it runs
+deployment_context || exit 1
+check_no_checkpoints || exit 1
 deployment_barrier
 lift_memlock || exit 1
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
@@ -235,6 +242,7 @@ done
 check_every_relay_crossed "$cross_0" "$cross_2" || exit 1
 check_none_refused "$stats" "while the clients ran" || exit 1
 echo "consistency: every relay cross-read its peers, none refused"
+check_paced "$stats_0" "$stats" || exit 1
 
 # only a new introduction, which restarts both clients, brings the
 # conversation back after the refusal
@@ -244,6 +252,9 @@ net_apply || exit 1
 await_round_trip || exit 1
 
 check_confined "$writes_0" || exit 1
+check_hardened || exit 1
+# after the last reading of the counters, which its requests change
+check_info_ports || exit 1
 
 # a hardened pod that is neither a client nor a relay must not reach any cell
 # port; reaching every info port shows that a refusal comes from the policy and
