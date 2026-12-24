@@ -53,7 +53,7 @@ Pink marks what an observer can use, here and in every picture.
 
 - **Three relays, drawn at random.** The client draws the chain from the nodes it lists; in a conversation the last one is fixed, it holds the mailbox. Each relay takes off one layer and sees only its neighbours.
 - **One size.** Real and cover cells have the same size and header on the way to the exit. A message has to fit in one cell, a longer one is refused.
-- **Keys in memory only.** Session keys are ephemeral and kept in locked buffers that are wiped after use. The copies that the crypto libraries keep on the ordinary heap are not covered and can reach swap ([LIMITATIONS](docs/en/LIMITATIONS.md)). A relay writes nothing to disk itself.
+- **Keys in memory only.** Session keys are ephemeral and kept in locked buffers that are wiped after use. The copies that the crypto libraries keep on the ordinary heap are not covered: only locking the whole process, the default of a relay and a flag of the client, keeps them out of swap ([LIMITATIONS](docs/en/LIMITATIONS.md)). A relay writes nothing to disk itself.
 - **A mailbox that cannot read.** Two clients talk through queues on the last relay, under an end-to-end layer of their own. The mailbox can tell that the two queues belong together. Without `-peer` there is no such layer, and the last relay reads the message.
 
 <a id="results"></a><a id="network-profile-results"></a><a id="bounds-of-these-numbers"></a>
@@ -129,6 +129,13 @@ bash scripts/sweep.sh -set paced -flows 10 -duration 30s -repeats 3 -bins 10ms,1
 ```
 
 `make up` ends with checks: a round trip through the mailbox, and a client with a foreign trust anchor that refuses the chain. Memory locking is Linux only: with the default settings a relay refuses to start elsewhere. Deployment in detail: [ARCHITECTURE](docs/en/ARCHITECTURE.md#deployment).
+
+A relay by default lets no page of its process reach swap (`-keymem all,lockall`), and for that it needs an unlimited `RLIMIT_MEMLOCK`: `--ulimit memlock=-1` in Docker, `LimitMEMLOCK=infinity` in systemd. Without such a limit `-keymem all` remains, and then swap is better off:
+
+- Linux: `sudo swapoff -a`, check with `swapon --show`, which should print nothing; the same on a CI runner
+- WSL2: `swap=0` in the `[wsl2]` section of `.wslconfig`; this does not cover the page file of Windows itself
+
+`bash scripts/swapcheck.sh` shows the difference on one relay; that check needs swap on.
 
 <a id="status"></a>
 

@@ -52,7 +52,7 @@ func main() {
 	suiteName := flag.String("suite", suite.Default.String(), "primitive suite: gost or c25519, must match the nodes")
 	linkKEM := flag.String("link-kem", link.KEMDefault.String(), "KEM of the link handshake: suite, mlkem1024 or none; suite is mlkem1024 on c25519 and none on gost, which has no KEM; it must be the same at every node and client, a side set otherwise is refused and nothing falls back; none leaves a recorded link of c25519 to X25519 alone")
 	harden := flag.Bool("harden", true, "disable core dumps and ptrace access for the process")
-	keymem := flag.String("keymem", "all", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero, secret")
+	keymem := flag.String("keymem", "all", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero, secret, lockall; all,lockall adds lockall to all: every page of the process stays out of swap, which needs an unlimited RLIMIT_MEMLOCK")
 	auth := flag.Bool("auth", true, "verify the descriptor of every listed node against -ca before building the circuit; false takes the keys unverified")
 	ca := flag.String("ca", "", "trust anchor <suite>:<base64>, the CA public key printed by jimichi enroll")
 	skew := flag.Duration("skew", pki.Skew, "tolerated lag of this clock behind the nodes' clocks")
@@ -98,6 +98,12 @@ func main() {
 		if err := secmem.HardenProcess(); err != nil {
 			logger.Fatalf("harden: %v", err)
 		}
+	}
+	if err := secmem.LockProcess(policy); err != nil {
+		logger.Fatal(err)
+	}
+	if line := secmem.SwapNotice(policy); line != "" {
+		logger.Print(line)
 	}
 	// the circuit keys come later, so a probe buffer tells now whether locking
 	// works at all; a client that asked for it must not run without it

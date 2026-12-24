@@ -43,8 +43,9 @@ type config struct {
 	// refuse to run with keys in memory that could not be locked
 	lock bool
 	// for the startup line only
-	keymem string
-	harden bool
+	keymem  string
+	lockAll bool
+	harden  bool
 	// the KEM of its links, resolved against the suite
 	linkKEM link.KEM
 	// only the limit fields are set, straight from the flags
@@ -102,7 +103,14 @@ func main() {
 			logger.Fatalf("harden: %v", err)
 		}
 	}
+	if err := secmem.LockProcess(policy); err != nil {
+		logger.Fatal(err)
+	}
+	if line := secmem.SwapNotice(policy); line != "" {
+		logger.Print(line)
+	}
 	cfg.lock = policy.Lock
+	cfg.lockAll = policy.LockAll
 	cfg.keymem = policy.String()
 
 	chosen, err := suite.Parse(*suiteName)
@@ -135,7 +143,7 @@ func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, linkKEM, peers *st
 	fs.BoolVar(&cfg.harden, "harden", true, "disable core dumps and ptrace access for the process")
 	suiteName = fs.String("suite", suite.Default.String(), "primitive suite: gost or c25519")
 	linkKEM = fs.String("link-kem", link.KEMDefault.String(), "KEM of the link handshake: suite, mlkem1024 or none; suite is mlkem1024 on c25519 and none on gost, which has no KEM; it must be the same at every node and client, a side set otherwise is refused and nothing falls back; none leaves a recorded link of c25519 to X25519 alone")
-	fs.StringVar(&cfg.keymem, "keymem", "all", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero; secret is n/a")
+	fs.StringVar(&cfg.keymem, "keymem", "all,lockall", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero, lockall; all,lockall adds lockall to all: every page of the process stays out of swap, which needs an unlimited RLIMIT_MEMLOCK; secret is n/a")
 	fs.StringVar(&cfg.exit, "exit", exitEcho, "as an exit: echo sends the payload back along the circuit, mailbox keeps queues of end-to-end records and answers every request, none sends a cover reply")
 	cfg.mailbox = mailbox.DefaultLimits()
 	fs.DurationVar(&cfg.mailbox.TTL, "mailbox-ttl", cfg.mailbox.TTL, "with -exit mailbox: how long a record waits for its fetch, and how long a queue nobody fetches is held against eviction")
@@ -342,9 +350,16 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 	}
 
 	// no work of a relay runs under Secret, so the measure is not applicable
-	logger.Printf("relay listening on %s, info on %s, suite=%s, link_kem=%s, keymem=%s, secret=n/a, locked=%v, harden=%v, period=%v, delay=%v, auth=%v, onion_rotate=%v, consistency=%v, exit=%s",
-		cells.Addr(), infoLn.Addr(), provider.Suite(), cfg.linkKEM, cfg.keymem, staticPriv.Locked(), cfg.harden, cfg.period, cfg.delay, cfg.auth, cfg.onionRotate, n.check, cfg.exit)
+	logger.Printf("relay listening on %s, info on %s, suite=%s, link_kem=%s, keymem=%s, lockall=%s, secret=n/a, locked=%v, harden=%v, period=%v, delay=%v, auth=%v, onion_rotate=%v, consistency=%v, exit=%s",
+		cells.Addr(), infoLn.Addr(), provider.Suite(), cfg.linkKEM, cfg.keymem, onOff(cfg.lockAll), staticPriv.Locked(), cfg.harden, cfg.period, cfg.delay, cfg.auth, cfg.onionRotate, n.check, cfg.exit)
 	return untilStopped(stop, served, logger)
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 // a node that no longer accepts must not stay up looking ready: the error makes

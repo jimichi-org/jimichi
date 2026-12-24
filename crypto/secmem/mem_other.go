@@ -2,7 +2,10 @@
 
 package secmem
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // falls back to the Go heap and reports Locked() == false: usable for tests,
 // never for a node that must guarantee keys stay in RAM
@@ -18,6 +21,10 @@ func free(mem []byte, _ bool, p Policy) {
 
 func HardenProcess() error {
 	return errors.New("secmem: process hardening requires linux")
+}
+
+func lockProcess() error {
+	return fmt.Errorf("%w: requires linux; pass -keymem without it", ErrLockAll)
 }
 
 func MemlockBudget() (uint64, error) {

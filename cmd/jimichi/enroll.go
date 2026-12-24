@@ -154,7 +154,7 @@ func runEnroll(args []string, stdout, stderr io.Writer) error {
 	fs.Var(&nodes, "node", "one relay as name=host:port,admin=host:port,info=host:port,identity=hash: name and address go into its certificate, admin reaches its loopback listener, info its descriptor, identity is the identity_hash it logged at start; repeat per relay")
 	timeout := fs.Duration("timeout", 30*time.Second, fmt.Sprintf("deadline for the whole enrollment, at most %v: a relay accepts its certificate only that long after its request", pki.InstallWindow))
 	namespace := fs.String("namespace", "jimichi", "namespace named in restart hints; deployments are taken to be named after the relays")
-	keymem := fs.String("keymem", "all", "key memory measures for the CA key: all, none, or a list of offheap, lock, dontdump, zero")
+	keymem := fs.String("keymem", "all", "key memory measures for the CA key: all, none, or a list of offheap, lock, dontdump, zero, lockall; all,lockall adds lockall to all: every page of the process stays out of swap, which needs an unlimited RLIMIT_MEMLOCK")
 	harden := fs.Bool("harden", true, "disable core dumps and ptrace access for the process")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -211,6 +211,9 @@ func protectKeyMemory(keymem string, harden bool, stderr io.Writer) error {
 	if len(missing) > 0 {
 		fmt.Fprintf(stderr, "WARNING: the CA key is held without %s while it issues the certificates\n", strings.Join(missing, " and "))
 	}
+	if line := secmem.SwapNotice(secmem.CurrentPolicy()); line != "" {
+		fmt.Fprintln(stderr, line)
+	}
 	return nil
 }
 
@@ -230,6 +233,9 @@ func keyMemory(keymem string, harden, secret bool, refusal string) ([]string, er
 			return nil, fmt.Errorf("harden: %v%s", err, fallback)
 		}
 	}
+	if err := secmem.LockProcess(policy); err != nil {
+		return nil, err
+	}
 	if policy.Lock {
 		probe, err := secmem.New(32)
 		if err != nil {
@@ -247,7 +253,7 @@ func keyMemory(keymem string, harden, secret bool, refusal string) ([]string, er
 		}
 	}
 	var missing []string
-	if !policy.Lock {
+	if !policy.Lock && !policy.LockAll {
 		missing = append(missing, "locked memory")
 	}
 	if !harden {

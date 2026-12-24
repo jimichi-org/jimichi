@@ -30,7 +30,8 @@ const recordCall = `{ printf '=== %s' "${0##*/}"; printf ' %s' "$@"; printf '\n'
 // container a log of its own, a claim brings a volume and a directory on
 // jimichi-worker, and $STAND/order lists the steps that change the testbed.
 // CONTEXT replaces the current context, EARLIER leaves the claims and the
-// files of a run before
+// files of a run before, SWAP_LINE is the first line of every start of client-a
+// from its generation SWAP_FROM on
 const vaultKubectl = `PATH="$STUB_PATH"
 [ "$1" = --context ] && shift 2
 args="$*"
@@ -48,6 +49,7 @@ start() {
   echo 0 >"$STAND/$c.restarts"
   rm -f "$STAND/$c.vol" "$STAND/$c.paired"
   if [ "$(st mode)" = vault ]; then
+    if [ "$c" = a ] && [ -n "${SWAP_LINE:-}" ] && [ "$(st a.gen)" -ge "${SWAP_FROM:-0}" ]; then line a "$SWAP_LINE"; fi
     line "$c" "admin listening on 127.0.0.1:9201"
     line "$c" "vault locked"
   else
@@ -102,7 +104,7 @@ case "$args" in
     for c in a b; do [ -e "$STAND/$c.deployed" ] && echo "client-$c-$(st $c.gen 0)"; done; true ;;
   *"get pod relay-"*"-o go-template"*) printf '1|relay|-suite;$(JIMICHI_SUITE);-link-kem;$(JIMICHI_LINK_KEM);|jimichi-config/suite|jimichi-config/link_kem' ;;
   *"get pod client-"*"-o go-template"*) printf '1|client|-suite;$(JIMICHI_SUITE);-link-kem;$(JIMICHI_LINK_KEM);|jimichi-config/suite|jimichi-config/link_kem' ;;
-  *"logs pod/relay-"*) echo "2026/11/27 12:00:00 relay listening on 0.0.0.0:9000 suite=c25519, link_kem=mlkem1024, roster 5" ;;
+  *"logs pod/relay-"*) echo "2026/11/27 12:00:00 relay listening on 0.0.0.0:9000 suite=c25519, link_kem=mlkem1024, keymem=all,lockall, lockall=on, roster 5" ;;
   *"get deployment client-"*)
     [ -e "$STAND/$which.deployed" ] || exit 1
     printf 'app=client,client=%s,' "$which" ;;
@@ -776,6 +778,40 @@ func TestVaultDemoComparesTheRuns(t *testing.T) {
 	r = vaultDemo(t, nil, "RELAY_LINE=yes")
 	if r.status != 0 || !strings.Contains(r.stdout, "a line from the chain, outside the comparison: 2026/11/27 12:00:01 circuit rebuilt through the same entry") {
 		t.Errorf("a rebuild in run 5 alone: status %d, want 0 and the line printed:\n%s\n%s", r.status, r.stdout, r.stderr)
+	}
+}
+
+// swap belongs to the node: its line may stand in one run and not in the
+// other, but a client that is not under lockall still fails the demonstration
+func TestVaultDemoKeepsTheSwapLineOutOfTheComparison(t *testing.T) {
+	skipShort(t)
+	t.Parallel()
+	const notice = "swap is on, lockall keeps every page of this process out of it"
+	source, err := os.ReadFile(filepath.Join("..", "crypto", "secmem", "swap.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(source), `"`+notice+`"`) {
+		t.Fatalf("secmem does not log %q any more", notice)
+	}
+	const kinds = "kinds of line, run 5: admin circuit locked novolume opened pinned; run 6: admin circuit locked novolume opened pinned"
+	for _, c := range []struct {
+		from  string
+		lines int
+	}{{"0", 3}, {"4", 1}} {
+		r := vaultDemo(t, nil, "SWAP_LINE="+notice, "SWAP_FROM="+c.from)
+		if n := strings.Count(r.stdout, "a line about the host, outside the comparison: 2026/11/27 12:00:00 "+notice+"\n"); r.status != 0 || n != c.lines || !strings.Contains(r.stdout, kinds) {
+			t.Errorf("swap from start %s: status %d, %d lines about the host, want 0, %d and the kinds unchanged:\n%s\n%s", c.from, r.status, n, c.lines, r.stdout, r.stderr)
+		}
+	}
+	for _, line := range []string{
+		notice + " for card_hash=00ff",
+		"WARNING: swap is on, and without lockall key material outside the locked buffers can be written to it",
+	} {
+		r := vaultDemo(t, nil, "SWAP_LINE="+line)
+		if r.status != 1 || !strings.Contains(r.stderr, "vault-demo: step 7: a line outside the kinds of a client with -vault: 2026/11/27 12:00:00 "+line) {
+			t.Errorf("%q: status %d, want 1 and step 7:\n%s", line, r.status, r.stderr)
+		}
 	}
 }
 

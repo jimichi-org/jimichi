@@ -728,15 +728,6 @@ func secret(t *testing.T, s string) *secmem.Buffer {
 }
 
 func TestPagingWarning(t *testing.T) {
-	w := pagingWarning("windows")
-	for _, name := range []string{"pagefile.sys", "hiberfil.sys", "WSL2"} {
-		if !strings.Contains(w, name) {
-			t.Fatalf("the Windows warning %q does not name %s", w, name)
-		}
-	}
-	if w := pagingWarning("linux"); w != "" {
-		t.Fatalf("a paging warning on linux: %q", w)
-	}
 	useCheap(t)
 	s := jcrypto.SuiteC25519
 	_, errOut, _ := vaultCmd("pw\n", showArgs(s, vaultAt(t)))

@@ -311,6 +311,28 @@ jobs:
           go test -race -count=1 -v -run '^(TestProtectedPagesAreLockedAndUndumpable|TestOffHeapWithoutMeasuresIsPlainMapping)$' ./crypto/secmem > "$log" || { cat "$log"; exit 1; }
           cat "$log"
           test "$(grep -c -- '--- PASS' "$log")" -eq 2
+      # lockall needs no limit at all, and without the race detector, whose
+      # shadow memory the tests would count
+      - name: every page of the process locked
+        env:
+          GOEXPERIMENT: runtimesecret
+        run: |
+          sudo prlimit --pid "$$" --memlock=unlimited:unlimited
+          log="$RUNNER_TEMP/lockall.log"
+          go test -count=1 -v -run '^(TestLockProcessCoversEveryPage|TestLockProcessLeavesUntouchedPagesOut|TestMlockallTakesTheThreeFlags|TestLockProcessComesBeforeEveryKey|TestRelayRefusesLockallUnderALimit|TestRelayStartsWithLockall|TestClientRefusesLockall|TestPeersTalkUnderLockall|TestLockallRefusedBeforeAnySecret)$' ./crypto/secmem ./cmd/relay ./cmd/client ./cmd/jimichi > "$log" || { cat "$log"; exit 1; }
+          cat "$log"
+          if grep -Fq -- '--- SKIP' "$log"; then exit 1; fi
+          test "$(grep -c -- '--- PASS' "$log")" -eq 15
+      - name: lockall against swap
+        run: |
+          if [ -z "$(swapon --show)" ]; then
+            sudo fallocate -l 1G /swapfile-check
+            sudo chmod 600 /swapfile-check
+            sudo mkswap /swapfile-check
+            sudo swapon /swapfile-check
+          fi
+          swapon --show
+          bash scripts/swapcheck.sh
 
   # a few seconds of every fuzz target over its corpus; fuzz.yml runs them long
   fuzz:

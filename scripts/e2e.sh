@@ -29,6 +29,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 net_rule || exit 1
 deployment_barrier
+lift_memlock || exit 1
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 docker image inspect --format '{{.RepoTags}} {{.Id}}' jimichi/relay:dev jimichi/client:dev
 kind load docker-image jimichi/relay:dev jimichi/client:dev --name "$CLUSTER" >/dev/null
@@ -181,7 +182,7 @@ overrides=$(cat <<JSON
       "name": "badca",
       "image": "jimichi/client:dev",
       "imagePullPolicy": "Never",
-      "args": ["-nodes", "$nodes", "-suite", "$SUITE", "-link-kem", "$LINK_KEM", "-ca", "$foreign", "-count", "1"],
+      "args": ["-nodes", "$nodes", "-suite", "$SUITE", "-link-kem", "$LINK_KEM", "-keymem", "all,lockall", "-ca", "$foreign", "-count", "1"],
       "securityContext": {"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": {"drop": ["ALL"]}}
     }]
   }

@@ -51,8 +51,13 @@ func TestPreludeChecksTheLinkKEM(t *testing.T) {
 		}
 		var out logBuffer
 		set, code := prelude(peerFlags{keymem: "none", suite: tc.suite, linkKEM: tc.kem}, log.New(&out, "", 0))
-		if set != nil || code != tc.code || strings.TrimSpace(out.String()) != tc.line {
-			t.Errorf("-suite %s -link-kem %s: code %d, %q; want %d, %q", tc.suite, tc.kem, code, out.String(), tc.code, tc.line)
+		want := tc.line
+		// on a host with swap the memory policy comes first, with its warning
+		if notice := secmem.SwapNotice(secmem.Baseline); notice != "" {
+			want = notice + "\n" + want
+		}
+		if set != nil || code != tc.code || strings.TrimSpace(out.String()) != want {
+			t.Errorf("-suite %s -link-kem %s: code %d, %q; want %d, %q", tc.suite, tc.kem, code, out.String(), tc.code, want)
 		}
 	}
 }

@@ -123,9 +123,9 @@ English | [Русский](../ru/LIMITATIONS.md)
 - Go runtime: libraries keep their own copies of keys on the heap. The AEAD working key in
   x/crypto stays there for the life of the circuit or link; Destroy clears it at close unless
   zeroing is off, but until then it lies on the heap. Every Seal and Open of XChaCha20 also derives
-  an HChaCha20 subkey into a new heap struct that no Destroy wipes; it opens one layer of one cell
-  and lives until the heap memory is reused. secmem protects only its own buffers; CRYPTO lists the
-  copies.
+  an HChaCha20 subkey into a struct on the stack of the goroutine that no Destroy wipes; it opens one
+  layer of one cell and lives until that part of the stack is overwritten. secmem protects only its own
+  buffers; CRYPTO lists the copies.
   Building the AEAD state per call from the secmem key is planned
   ([#39](https://github.com/jimichi-org/jimichi/issues/39)).
 - The cooperative `keymem` assay (EXPERIMENT, block 4) matches only the three selected client
@@ -146,11 +146,17 @@ English | [Русский](../ru/LIMITATIONS.md)
   end-to-end and ratchet secrets remain unmeasured, and of the vault secrets only the password, the
   H0 block, the HMAC states and the output W are measured (the stretch target, below);
   broader work is deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
-- mlock keeps only the secmem buffers out of swap. The heap copies listed above lie on ordinary
-  pages and can be written to swap; locking all process memory is planned
-  ([#36](https://github.com/jimichi-org/jimichi/issues/36)). mlock does not stop reading by a
-  process with sufficient privileges either. Against root on the machine hosting a node,
-  process-level measures do not work; that is the expected result.
+- mlock keeps only the secmem buffers out of swap. The heap and stack copies of the Go runtime item lie
+  on ordinary pages and can be written to swap when the process runs without `lockall`, as the client and
+  jimichi do by default. A node by default and every manifest run with `lockall`.
+- `lockall` keeps every page of the process in memory. It does not cover hibernation, a
+  snapshot or a migration of the virtual machine, or a host that pages out the memory of its guest, WSL2
+  included. It does not stop root from reading memory.
+- `lockall` needs an unlimited RLIMIT_MEMLOCK. Under a finite limit the process does not start, and what
+  remains is to lift the limit or to run it with `-keymem all` on a host without swap. Windows and macOS
+  have no such measure.
+- mlock and mlockall do not stop reading by a process with sufficient privileges. Against root on the
+  machine hosting a node, process-level measures do not work; that is the expected result.
 - Plaintext and the fetch capability F are not wiped everywhere. Under zeroing these are zeroed: a
   body the full inbox of a conversation does not take; the copies of a request in the fixed-schedule
   queue of the client (after the seal, when a full queue drops one, at Close); the frame
@@ -981,10 +987,12 @@ English | [Русский](../ru/LIMITATIONS.md)
     (CRYPTO, "Known gaps");
   - an init with two blocks carries the password of the second volume through the port-forward
     (the kube API, the kubelet), the net/http buffers and the heap of a process that never runs
-    that volume, and possibly through the swap of the node; the claim about the second volume
-    holds for a -peer client only with a generated password of the second volume and says nothing
-    about copies on a running device. The recommended path for two volumes: `jimichi vault init`
-    outside the pod, the file in the pod's storage, and only the unlock over the network;
+    that volume, and possibly through the swap of the node: `lockall` keeps the pages of the client
+    out of it, but not those of the kubelet and containerd, which relay the port-forward; the claim
+    about the second volume holds for a -peer client only with a generated password of the second
+    volume and says nothing about copies on a running device. The recommended path for two volumes:
+    `jimichi vault init` outside the pod, the file in the pod's storage, and only the unlock over
+    the network;
   - guessing passwords without the file is open to whoever holds the right pods/portforward on the
     client's pod; its speed is bounded by the cost of PasswordKey, one operation at a time and the
     unlock pause, about one guess in 64 s after nine refusals; a restart of the process (the right
@@ -1002,8 +1010,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   before they return; copies of the password, the Argon2id matrix and the PBKDF2 state on the heap
   during the stretch, k_s in HMAC buffers and the identity key in library copies (on c25519 the
   unclamped key in the hkdf reader and the scalar in crypto/ecdh, on GOST the candidate in the
-  Streebog buffers and the math/big scalar) live until that collection and can reach swap, the page
-  file and the hibernation file ([#36](https://github.com/jimichi-org/jimichi/issues/36)). The
+  Streebog buffers and the math/big scalar) live until that collection and can reach swap and the page
+  file without `lockall`, and the hibernation file under any policy. The
   end-to-end layer, the handshake and every record, also runs under secmem.Secret, with no forced
   collection: the copies of the identity key and the handshake ck made there are erased at the next
   natural collection. Without the measure secret, in a build without GOEXPERIMENT=runtimesecret and

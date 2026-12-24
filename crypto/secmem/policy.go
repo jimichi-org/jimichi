@@ -20,6 +20,9 @@ type Policy struct {
 	Zero bool
 	// Secret runs the work handed to Secret under runtime/secret
 	Secret bool
+	// LockAll keeps every page of the process out of swap, through LockProcess.
+	// all leaves it out: it needs an unlimited RLIMIT_MEMLOCK
+	LockAll bool
 }
 
 var (
@@ -52,18 +55,26 @@ func CurrentPolicy() Policy {
 	return current
 }
 
-// ParsePolicy reads "all", "none" or a comma list of offheap, lock, dontdump,
-// zero and secret naming the measures that stay on
+// ParsePolicy reads "all", "all,lockall", "none" or a comma list of offheap,
+// lock, dontdump, zero, secret and lockall naming the measures that stay on
 func ParsePolicy(s string) (Policy, error) {
-	switch strings.TrimSpace(s) {
+	names := strings.Split(s, ",")
+	for i := range names {
+		names[i] = strings.TrimSpace(names[i])
+	}
+	switch strings.Join(names, ",") {
 	case "all":
 		return Protected, nil
+	case "all,lockall":
+		p := Protected
+		p.LockAll = true
+		return p, nil
 	case "none":
 		return Baseline, nil
 	}
 	var p Policy
-	for _, f := range strings.Split(s, ",") {
-		switch strings.TrimSpace(f) {
+	for _, f := range names {
+		switch f {
 		case "offheap":
 			p.OffHeap = true
 		case "lock":
@@ -74,6 +85,8 @@ func ParsePolicy(s string) (Policy, error) {
 			p.Zero = true
 		case "secret":
 			p.Secret = true
+		case "lockall":
+			p.LockAll = true
 		default:
 			return Policy{}, fmt.Errorf("secmem: unknown measure %q", f)
 		}
@@ -91,11 +104,18 @@ func (p Policy) String() string {
 	case Baseline:
 		return "none"
 	}
+	if p.LockAll {
+		rest := p
+		rest.LockAll = false
+		if rest == Protected {
+			return "all,lockall"
+		}
+	}
 	var on []string
 	for _, m := range []struct {
 		name string
 		set  bool
-	}{{"offheap", p.OffHeap}, {"lock", p.Lock}, {"dontdump", p.DontDump}, {"zero", p.Zero}, {"secret", p.Secret}} {
+	}{{"offheap", p.OffHeap}, {"lock", p.Lock}, {"dontdump", p.DontDump}, {"zero", p.Zero}, {"secret", p.Secret}, {"lockall", p.LockAll}} {
 		if m.set {
 			on = append(on, m.name)
 		}

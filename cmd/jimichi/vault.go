@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime"
 	"strings"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
@@ -304,7 +303,7 @@ func vaultFile(fs *flag.FlagSet) (string, error) {
 }
 
 func keyMemoryFlags(fs *flag.FlagSet) (keymem *string, harden *bool) {
-	keymem = fs.String("keymem", "all", "key memory measures for the passwords and keys: all, none, or a list of offheap, lock, dontdump, zero, secret")
+	keymem = fs.String("keymem", "all", "key memory measures for the passwords and keys: all, none, or a list of offheap, lock, dontdump, zero, secret, lockall; all,lockall adds lockall to all: every page of the process stays out of swap, which needs an unlimited RLIMIT_MEMLOCK")
 	harden = fs.Bool("harden", true, "disable core dumps and ptrace access for the process")
 	return keymem, harden
 }
@@ -317,19 +316,10 @@ func protectVaultMemory(keymem string, harden bool, stderr io.Writer) error {
 	if len(missing) > 0 {
 		fmt.Fprintf(stderr, "WARNING: the passwords and the keys they give are held without %s\n", strings.Join(missing, " and "))
 	}
-	if w := pagingWarning(runtime.GOOS); w != "" {
-		fmt.Fprintln(stderr, w)
+	if line := secmem.SwapNotice(secmem.CurrentPolicy()); line != "" {
+		fmt.Fprintln(stderr, line)
 	}
 	return nil
-}
-
-// Windows locks none of these pages, and the stretch works on the heap
-// whatever the policy
-func pagingWarning(goos string) string {
-	if goos != "windows" {
-		return ""
-	}
-	return "WARNING: on Windows the password, its stretch and the keys can be paged out to pagefile.sys and written to hiberfil.sys; the locked path is WSL2"
 }
 
 func newPassword() (*secmem.Buffer, error) {

@@ -242,6 +242,27 @@ deployment_barrier() {
   echo "deployment barrier complete: old Pod UIDs and all workload controllers gone"
 }
 
+# the nodes of kind get the memlock limit of docker, 8 MiB on most linux hosts,
+# containerd hands it on to every pod, and -keymem lockall needs none. prlimit
+# lifts it for the containerd that runs, the drop-in for the next start of the
+# node; a node without a limit stays as it is
+lift_memlock() {
+  local node
+  [ -n "${JIMICHI_HEALTHY_NODES:-}" ] || { echo "no nodes to lift the memlock limit of" >&2; return 1; }
+  for node in $JIMICHI_HEALTHY_NODES; do
+    MSYS_NO_PATHCONV=1 docker exec "$node" sh -ec '
+      pid=$(systemctl show -p MainPID --value containerd)
+      grep -Eq "^Max locked memory +unlimited +unlimited" "/proc/$pid/limits" && exit 0
+      mkdir -p /etc/systemd/system/containerd.service.d
+      printf "[Service]\nLimitMEMLOCK=infinity\n" >/etc/systemd/system/containerd.service.d/memlock.conf
+      systemctl daemon-reload
+      prlimit --pid "$pid" --memlock=unlimited:unlimited
+      echo "memlock limit of containerd lifted on $1"' sh "$node" </dev/null || {
+      echo "the memlock limit of containerd on $node could not be lifted" >&2; return 1;
+    }
+  done
+}
+
 assert_suite_pods() {
   local class="$1" count="$2" config pods pod row logs state name args source kem_source extra link_kem
   local arguments=()
@@ -270,6 +291,9 @@ assert_suite_pods() {
       logs=$(kubectl -n "$NAMESPACE" logs "pod/$pod" -c relay) || return 1
       printf '%s\n' "$logs" | grep -E "relay listening on .* suite=$SUITE, link_kem=$link_kem," >/dev/null || {
         echo "Pod/$pod startup log does not identify suite=$SUITE with link_kem=$link_kem" >&2; return 1;
+      }
+      printf '%s\n' "$logs" | grep -E "relay listening on .* lockall=on," >/dev/null || {
+        echo "Pod/$pod startup log does not say lockall=on" >&2; return 1;
       }
     fi
   done
