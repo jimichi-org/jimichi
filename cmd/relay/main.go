@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -30,6 +31,7 @@ import (
 
 type config struct {
 	listen, info, stats string
+	counters            counterMode
 	logEvery            time.Duration
 	exit                string
 	mailbox             mailbox.Limits
@@ -150,8 +152,9 @@ func main() {
 func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, linkKEM, peers *string) {
 	fs.StringVar(&cfg.listen, "listen", ":9000", "address for cells")
 	fs.StringVar(&cfg.info, "info", ":9100", "address for the node descriptor and health check")
-	fs.StringVar(&cfg.stats, "stats", "127.0.0.1:9101", "loopback address for counters and enrollment")
-	fs.DurationVar(&cfg.logEvery, "log-every", time.Minute, "print aggregated counters to stdout this often; 0 disables")
+	fs.StringVar(&cfg.stats, "stats", "127.0.0.1:9101", "loopback address for the node state, counters and enrollment")
+	fs.Var(&cfg.counters, "counters", fmt.Sprintf("what the node tells about its traffic in /stats and on stdout: off, the default, tells nothing and /stats keeps the state of the node alone; coarse tells once per %v the bins of that period, and nothing but that circuits were few when any sample of it found fewer than %d open; exact tells every counter at any moment, for a testbed only", coarsePeriod, minCircuits))
+	fs.DurationVar(&cfg.logEvery, "log-every", time.Minute, "with -counters exact: print the counters to stdout this often; 0 disables")
 	fs.BoolVar(&cfg.harden, "harden", true, "disable core dumps and ptrace access for the process")
 	fs.StringVar(&cfg.sandboxFlag, "sandbox", sandbox.Strict.String(), "rights the running node gives up for good: strict refuses with Landlock to open, create or remove any file but for reading the resolver configuration, and with seccomp every system call outside a list, and does not start where either is missing; auto takes what the system has and warns about the rest; landlock or seccomp takes one layer; off is the baseline for measurements")
 	suiteName = fs.String("suite", suite.Default.String(), "primitive suite: gost or c25519")
@@ -256,6 +259,11 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 		fetchMirror: mirrorFetcher(fetch.NewClient(), cfg.peerInfoPort),
 		check:       cfg.auth && cfg.consistency,
 		crossEvery:  cfg.consistencyEvery,
+		counters:    cfg.counters,
+		coarse:      coarseCounters{since: time.Now()},
+	}
+	if cfg.counters == countersExact {
+		logger.Print("WARNING: -counters exact, with few circuits the counters of this node describe single users")
 	}
 	if cfg.consistency && !cfg.auth {
 		logger.Print("WARNING: -consistency needs -auth, the check is off")
@@ -369,13 +377,18 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 		go n.keepOnion(stopped)
 	}
 	go n.keepPeers(nil)
-	if cfg.logEvery > 0 {
+	switch {
+	case cfg.counters == countersCoarse:
+		stopped := make(chan struct{})
+		defer close(stopped)
+		go n.keepCoarse(r, stopped, logger)
+	case cfg.counters == countersExact && cfg.logEvery > 0:
 		go logCounters(r, n, cfg.logEvery, logger)
 	}
 
 	// no work of a relay runs under Secret, so the measure is not applicable
-	logger.Printf("relay listening on %s, info on %s, suite=%s, link_kem=%s, keymem=%s, lockall=%s, secret=n/a, locked=%v, harden=%v, sandbox=%v, %v, period=%v, delay=%v, auth=%v, onion_rotate=%v, consistency=%v, exit=%s",
-		cells.Addr(), infoLn.Addr(), provider.Suite(), cfg.linkKEM, cfg.keymem, onOff(cfg.lockAll), staticPriv.Locked(), cfg.harden, cfg.sandbox, box, cfg.period, cfg.delay, cfg.auth, cfg.onionRotate, n.check, cfg.exit)
+	logger.Printf("relay listening on %s, info on %s, suite=%s, link_kem=%s, keymem=%s, lockall=%s, secret=n/a, locked=%v, harden=%v, sandbox=%v, %v, period=%v, delay=%v, auth=%v, onion_rotate=%v, consistency=%v, counters=%v, exit=%s",
+		cells.Addr(), infoLn.Addr(), provider.Suite(), cfg.linkKEM, cfg.keymem, onOff(cfg.lockAll), staticPriv.Locked(), cfg.harden, cfg.sandbox, box, cfg.period, cfg.delay, cfg.auth, cfg.onionRotate, n.check, cfg.counters, cfg.exit)
 	return untilStopped(stop, served, logger)
 }
 
@@ -515,6 +528,10 @@ func checkMemlock() error {
 }
 
 func serve(ln net.Listener, srv *http.Server, logger *log.Logger) {
+	// left to itself the server reports to stderr each accept that failed for want
+	// of file descriptors, which open circuits use up, and a panic of a handler
+	// with the address of the client
+	srv.ErrorLog = log.New(io.Discard, "", 0)
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		logger.Printf("http %s: %v", ln.Addr(), err)
 	}

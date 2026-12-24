@@ -188,7 +188,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   in its log). For resolv.conf, options no-reload in the file itself helps. In a pod the files are not
   replaced.
 - A node the kernel ended for a refused call restarts with a new identity and waits for a new certificate.
-  The readiness probe does not show that, cert=none in the counters does.
+  The readiness probe does not show that, cert=none in /stats does.
 - Only a relay has the sandbox. The client runs without it.
 - The cost of the sandbox is not measured. The nodes of the lab, the child node of the perf set
   included, run without it, so the published performance is not that of a node under strict.
@@ -867,13 +867,25 @@ English | [Русский](../ru/LIMITATIONS.md)
   memory dump gives an upper bound on the number of circuits set up under the keys the node
   holds, and together with the onion key and a kept control cell it confirms that the node
   carried that circuit.
-- The node counters are exact sums, printed to stdout once a minute by default and served on the
-  loopback admin port. They carry no circuit identifiers, but with few circuits a sum describes
-  single ones: on the testbed, with two clients, the nodes whose cell counters grow are the nodes
-  of their chains, the entries shown by mirror_requests and the mailbox by delivered. Whoever
-  reads the node output learns that; the mailbox counters are on loopback only. Protection of the
-  counters is planned
-  ([#64](https://github.com/jimichi-org/jimichi/issues/64)).
+- Node counters (ARCHITECTURE, "Node counters"):
+  - by default (-counters off) a node tells nothing about its traffic, and its operator sees neither
+    the load nor the refusals by the limits. The exception, in every mode, is a process out of
+    resources that open circuits hold. Without locked memory, which a finite RLIMIT_MEMLOCK without
+    lockall allows, a rotation fails: onion_rotate_failed and the log show that the node is loaded, and
+    so does the epoch of the published descriptor, which anyone on the network can read. Without file
+    descriptors the node loses touch with the other nodes: peers and the log can show it;
+  - coarse tells bins over 24 h. They carry no guarantee in numbers: the threshold of 128 circuits
+    counts circuits, not people, a party that keeps that many of its own open for the whole period
+    lifts it, and a sum at the edge of a bin changes with a single circuit. Past the entry one client
+    address can hold that many, through four entries. The threshold has to hold at every sample, one a
+    minute, so a drop between samples goes unseen, and a node with a quiet hour every day never tells
+    its sums. Without -period frames are cells alone, and one active client may make a visible part
+    of the sum;
+  - exact is what the testbed runs. The counters carry no circuit identifiers, but with few circuits
+    a sum describes single ones: with two clients the nodes whose cell counters grow are the nodes of
+    their chains, the entries shown by mirror_requests and the mailbox by delivered. Whoever reads
+    the node output learns that; the mailbox counters are on loopback only;
+  - in every mode the exact sums lie in ordinary memory of the process, and a dump of it shows them.
 - Trust in certificate issuance rests on the operator's kubeconfig and the path from the kube API
   through the kubelet into the pod: both the port-forward that carries the request and the
   certificate and the container log that gives the hash of the node signing key take that path.
@@ -906,8 +918,8 @@ English | [Русский](../ru/LIMITATIONS.md)
 - Every node restart needs scripts/enroll.sh, and enrollment needs fresh processes of all nodes:
   a process takes one certificate and one roster. The new process gets a new signing key, no
   certificate and no roster. Until then clients refuse the node and it extends no circuit, and
-  readiness does not show it; it shows as a 503 on /descriptor, as cert=none and roster=0 in the
-  counters line and in the client log.
+  readiness does not show it; it shows as a 503 on /descriptor, as cert=none and roster=0 in
+  /stats and in the client log.
 - Whoever holds the CA key, that is the operator or someone who stole it during issuance, can
   certify an identity of their own for any name and address and, with a position in the network,
   substitute nodes. A node certified by another CA joins no chain of the testbed's echo client while

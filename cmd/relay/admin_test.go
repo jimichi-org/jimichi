@@ -107,6 +107,7 @@ func newNode(t *testing.T, p jcrypto.CryptoProvider, ca *pki.CA, clock *clock, n
 
 func (f *fixture) serve(t *testing.T) {
 	t.Helper()
+	f.n.counters = countersExact
 	f.info = httptest.NewServer(f.n.infoMux())
 	t.Cleanup(f.info.Close)
 	f.admin = httptest.NewServer(f.n.adminMux(func() relay.Counters { return relay.Counters{Accepted: 7} }, nil))

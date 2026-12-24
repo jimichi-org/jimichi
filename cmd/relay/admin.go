@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -95,6 +96,8 @@ type node struct {
 	peerMirrorRequests atomic.Uint64
 	// connections the info port closed over its limits
 	infoRefused atomic.Uint64
+	counters    counterMode
+	coarse      coarseCounters
 
 	// replaced only by a signing that succeeded, so a failed re-signing leaves
 	// the last good bundle in service until it expires
@@ -271,62 +274,24 @@ func (n *node) serveMirror(w http.ResponseWriter) {
 	_, _ = w.Write(b)
 }
 
-// counters polled every few milliseconds would show which ticks of a paced
-// circuit carried a real cell, so they stay off the network the clients use;
-// enrollment shares the loopback listener and is reached by port-forward.
-// mailboxStats is nil unless the node is a mailbox
+// exact counters polled every few milliseconds would show which ticks of a
+// paced circuit carried a real cell, so they need -counters exact and stay off
+// the network the clients use; enrollment shares the loopback listener and is
+// reached by port-forward. mailboxStats is nil unless the node is a mailbox
 func (n *node) adminMux(counters func() relay.Counters, mailboxStats func() mailbox.Counters) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/stats", func(w http.ResponseWriter, _ *http.Request) {
-		s := counters()
-		roster, held, refused := n.peerState()
-		out := map[string]any{
-			"accepted":             s.Accepted,
-			"forwarded":            s.Forwarded,
-			"delivered":            s.Delivered,
-			"dropped":              s.Dropped,
-			"padding":              s.Padding,
-			"delayed":              s.Delayed,
-			"delay_held":           s.DelayHeld,
-			"broken":               s.Broken,
-			"accept_retries":       s.AcceptRetries,
-			"refused_links":        s.RefusedLinks,
-			"refused_busy":         s.RefusedBusy,
-			"refused_source":       s.RefusedSource,
-			"refused_rate":         s.RefusedRate,
-			"refused_setups":       s.RefusedSetups,
-			"refused_no_circuit":   s.RefusedNoCircuit,
-			"slowed_frames":        s.SlowedFrames,
-			"refused_extend":       s.RefusedExtend,
-			"failed_extend":        s.FailedExtend,
-			"failed_local":         s.FailedLocal,
-			"timed_out":            s.TimedOut,
-			"expired":              s.Expired,
-			"cert":                 n.certState(),
-			"roster":               roster,
-			"peers":                held,
-			"descriptor_requests":  n.descriptorRequests.Load(),
-			"mirror_requests":      n.mirrorRequests.Load(),
-			"peer_mirror_requests": n.peerMirrorRequests.Load(),
-			"refused_info":         n.infoRefused.Load(),
-			"peers_refused":        refused,
-			"onion_epoch":          n.onionEpoch(),
-			"onion_rotate_failed":  n.onionFailures(),
-		}
-		if mailboxStats != nil {
-			m := mailboxStats()
-			out["mailbox_requests"] = m.Requests
-			out["mailbox_queues"] = m.Queues
-			out["mailbox_records"] = m.Records
-			out["mailbox_bindings"] = m.Bindings
-			out["mailbox_puts"] = m.Puts
-			out["mailbox_put_full"] = m.PutFull
-			out["mailbox_put_refused"] = m.PutRefused
-			out["mailbox_fetches"] = m.Fetches
-			out["mailbox_hits"] = m.Hits
-			out["mailbox_expired"] = m.Expired
-			out["mailbox_evicted"] = m.Evicted
-			out["mailbox_bad"] = m.Bad
+		out := n.state()
+		switch n.counters {
+		case countersCoarse:
+			if last := n.coarse.last.Load(); last != nil {
+				maps.Copy(out, last.fields())
+			}
+		case countersExact:
+			maps.Copy(out, n.exactCounters(counters()))
+			if mailboxStats != nil {
+				maps.Copy(out, mailboxCounters(mailboxStats()))
+			}
 		}
 		writeJSON(w, out)
 	})
@@ -336,6 +301,70 @@ func (n *node) adminMux(counters func() relay.Counters, mailboxStats func() mail
 		mux.HandleFunc("PUT /roster", n.handleRoster)
 	}
 	return mux
+}
+
+// what every mode shows: it follows from enrollment, the other nodes, the clock
+// and the resources of this node. Open circuits hold locked pages and file
+// descriptors, so once either runs out a failed rotation or a lost peer also
+// tells that the node is loaded
+func (n *node) state() map[string]any {
+	roster, held, refused := n.peerState()
+	return map[string]any{
+		"counters":            n.counters.String(),
+		"cert":                n.certState(),
+		"roster":              roster,
+		"peers":               held,
+		"peers_refused":       refused,
+		"onion_epoch":         n.onionEpoch(),
+		"onion_rotate_failed": n.onionFailures(),
+	}
+}
+
+func (n *node) exactCounters(s relay.Counters) map[string]any {
+	return map[string]any{
+		"accepted":             s.Accepted,
+		"forwarded":            s.Forwarded,
+		"delivered":            s.Delivered,
+		"dropped":              s.Dropped,
+		"padding":              s.Padding,
+		"delayed":              s.Delayed,
+		"delay_held":           s.DelayHeld,
+		"broken":               s.Broken,
+		"accept_retries":       s.AcceptRetries,
+		"refused_links":        s.RefusedLinks,
+		"refused_busy":         s.RefusedBusy,
+		"refused_source":       s.RefusedSource,
+		"refused_rate":         s.RefusedRate,
+		"refused_setups":       s.RefusedSetups,
+		"refused_no_circuit":   s.RefusedNoCircuit,
+		"slowed_frames":        s.SlowedFrames,
+		"refused_extend":       s.RefusedExtend,
+		"failed_extend":        s.FailedExtend,
+		"failed_local":         s.FailedLocal,
+		"timed_out":            s.TimedOut,
+		"expired":              s.Expired,
+		"descriptor_requests":  n.descriptorRequests.Load(),
+		"mirror_requests":      n.mirrorRequests.Load(),
+		"peer_mirror_requests": n.peerMirrorRequests.Load(),
+		"refused_info":         n.infoRefused.Load(),
+	}
+}
+
+func mailboxCounters(m mailbox.Counters) map[string]any {
+	return map[string]any{
+		"mailbox_requests":    m.Requests,
+		"mailbox_queues":      m.Queues,
+		"mailbox_records":     m.Records,
+		"mailbox_bindings":    m.Bindings,
+		"mailbox_puts":        m.Puts,
+		"mailbox_put_full":    m.PutFull,
+		"mailbox_put_refused": m.PutRefused,
+		"mailbox_fetches":     m.Fetches,
+		"mailbox_hits":        m.Hits,
+		"mailbox_expired":     m.Expired,
+		"mailbox_evicted":     m.Evicted,
+		"mailbox_bad":         m.Bad,
+	}
 }
 
 func (n *node) handleRequest(w http.ResponseWriter, r *http.Request) {
