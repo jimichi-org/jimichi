@@ -2911,7 +2911,7 @@ is indistinguishable from it.
 
 | Measure | What has to hold |
 |---|---|
-| locked memory | VmLck above zero, and by smaps no page in memory (Rss) lies in a region without the lo flag, except the clock code of the kernel itself (vdso, vvar). VmLck alone does not show it: it also counts reserved address space. Swap over all regions is zero: Rss does not count a page in swap |
+| locked memory | VmLck above zero, and by smaps no page in memory (Rss) lies in a region without the lo flag, except the clock code of the kernel itself (vdso, vvar) and a droppable region (dp: the state of getrandom since Linux 6.11, which the kernel drops and never swaps). VmLck alone does not show it: it also counts reserved address space. Swap over all regions is zero: Rss does not count a page in swap |
 | no dump | the files of the process in /proc belong to root while it runs as 65532: so the kernel shows a process that is not dumpable |
 | no core file | Max core file size 0, soft and hard. For a core_pattern that is a program the kernel does not apply this limit, there the row above alone holds; the script prints core_pattern |
 | privileges | in every thread NoNewPrivs 1, Seccomp 2 and all five capability sets empty |

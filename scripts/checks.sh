@@ -230,13 +230,15 @@ sed -n 's/^write_bytes: /wrote /p' "$p/io"
 echo "owner $(stat -c %u "$p/environ") $(awk '/^Uid:/ { print $3 }' "$p/status")"
 # VmLck counts reserved address space, so what is resident comes from the
 # regions; those of the kernel's own clock code cannot be locked and hold no
-# data of the process
+# data of the process. A droppable region (dp, the state of getrandom in the
+# vdso since Linux 6.11) takes no lock and never goes to swap: the kernel drops
+# its pages instead
 awk 'function done() { r += rss; if (!held && name != "[vdso]" && name !~ /^\[vvar/) u += rss }
   FNR == NR { if ($1 == "VmLck:") l = $2; next }
   /^[0-9a-f]+-[0-9a-f]+ / { done(); rss = held = 0; name = $6 }
   $1 == "Rss:" { rss = $2 }
   $1 == "Swap:" { s += $2 }
-  $1 == "VmFlags:" { held = / lo( |$)/ }
+  $1 == "VmFlags:" { held = / (lo|dp)( |$)/ }
   END { done(); print "memory", l, r + 0, u + 0; print "swap", s }' "$p/status" "$p/smaps"
 sed -n 's/^Max core file size  *\([^ ]*\)  *\([^ ]*\) .*/core-limit \1 \2/p' "$p/limits"
 echo "core-pattern $(cat /proc/sys/kernel/core_pattern)"

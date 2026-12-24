@@ -193,8 +193,9 @@ done`)
 }
 
 // the regions of a process whose unlocked pages have all gone to swap: resident
-// 8420 + 4 = 8424 kB, none of it loose, since the 4 kB are the kernel's clock
-// code, and 67864 + 136 = 68000 kB in swap, a locked region counted too
+// 8420 + 4 + 4 = 8428 kB, none of it loose, since 4 kB are the kernel's clock
+// code and 4 kB a droppable region, and 67864 + 136 = 68000 kB in swap, a
+// locked region counted too
 func TestProcessFactsCountTheSwap(t *testing.T) {
 	region := func(at, name string, rss, swap int, flags string) string {
 		return at + " rw-p 00000000 00:00 0 " + name + "\nRss: " + strconv.Itoa(rss) + " kB\nSwap: " + strconv.Itoa(swap) + " kB\nSwapPss: 9 kB\nVmFlags: " + flags + "\n"
@@ -207,6 +208,7 @@ func TestProcessFactsCountTheSwap(t *testing.T) {
 		"status":  "Uid:\t65532\t65532\t65532\t65532\nVmLck:\t 1190068 kB\n",
 		"smaps": region("c000000000-c000400000", "", 8420, 136, "rd wr mr mw me lo ac") +
 			region("7f0000000000-7f0004400000", "", 0, 67864, "rd wr mr mw me ac") +
+			region("7f0010000000-7f0010001000", "", 4, 0, "rd wr mr mw me nr wf dd dp") +
 			region("7ffd00000000-7ffd00001000", "[vdso]", 4, 0, "rd ex mr mw me de"),
 	} {
 		if err := os.WriteFile(filepath.Join(proc, name), []byte(text), 0o644); err != nil {
@@ -228,7 +230,7 @@ func TestProcessFactsCountTheSwap(t *testing.T) {
 process_facts it`, "bash", script(t, "lib.sh"), script(t, "checks.sh"))
 	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "FAKE_PROC="+filepath.ToSlash(proc), "JIMICHI_CONTEXT=")
 	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "\nmemory 1190068 8424 0\nswap 68000\n") {
+	if err != nil || !strings.Contains(string(out), "\nmemory 1190068 8428 0\nswap 68000\n") {
 		t.Fatalf("%v: %s", err, out)
 	}
 }
