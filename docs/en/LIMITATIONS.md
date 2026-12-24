@@ -313,9 +313,11 @@ English | [Русский](../ru/LIMITATIONS.md)
   - with a 60 s wait for kk2 the request period is at most 1.5 s: the handshake needs up to 40 periods
     of the slower client. A client checks its own period only: an initiator with a shorter wait than 40
     periods of its peer can start over without end, with no session and no error;
-  - there is no ready proof of KKhfs itself with X25519 and ML-KEM, the argument is a composition, and no
-    formal model ([#138](https://github.com/jimichi-org/jimichi/issues/138)). Conformance to FIPS 203 is not
-    claimed, and the client keeps the same library copies as a node (CRYPTO, "Known gaps");
+  - there is no ready proof of KKhfs itself with X25519 and ML-KEM, the argument is a composition. The
+    symbolic model ([formal/README.md](../../formal/README.md)) covers the secrecy of the session keys with
+    either X25519 or ML-KEM given to the adversary, not the agreement of the two sides on the transcript,
+    the parts or their tags ([#138](https://github.com/jimichi-org/jimichi/issues/138)). Conformance to
+    FIPS 203 is not claimed, and the client keeps the same library copies as a node (CRYPTO, "Known gaps");
   - the cost of the handshake and the lag of the request after the last part are not measured, the
     conversation series ([#23](https://github.com/jimichi-org/jimichi/issues/23)) is planned.
 - A peer entry is checked once at admission under the existing time policy: roster membership, certificate and descriptor
@@ -733,9 +735,10 @@ English | [Русский](../ru/LIMITATIONS.md)
 - The classical end-to-end handshake is a Noise-shaped machine, not an instance of Noise. The hybrid one
   follows the rules of Noise for KKhfs under a cipher name of its own, and no interoperability with stock
   Noise libraries is claimed. The symbolic model
-  ([formal/README.md](../../formal/README.md)) covers the classical KK handshake over CryptoProvider
-  and not the hybrid one, takes the record keys from a hash chain and not from the key tree, perfect
-  primitives and two records in each direction, and the GOST composition is checked by a harness
+  ([formal/README.md](../../formal/README.md)) covers the classical KK handshake over CryptoProvider with
+  the record keys from a hash chain and two records in each direction, the hybrid one with an abstract
+  KEM for the secrecy of the session keys and not the agreement of the two sides, and the key tree at
+  depth 3, all with perfect primitives, and the GOST composition is checked by a harness
   matched on c25519 and by a separate Python implementation (CRYPTO).
 - Deniable authentication between clients is offline only (THREAT_MODEL, "Deniability"). Not
   claimed: online deniability, against a judge acting together with the recipient during the

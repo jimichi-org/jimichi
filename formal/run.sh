@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # runs every model with all protections and once more without each of them;
 # usage: run.sh [model...], JOBS sets how many runs go at once, RUN_TIMEOUT
-# the limit of one run
+# the limit of one run; each line ends with the seconds the run took
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# model, protection taken out, results of the queries in the order of the file:
-# T true, F false (a trace), N not proved, and a trace distinguishes the two sides
+# model, protections or assumptions taken out (several joined by commas),
+# results of the queries in the order of the file: T true, F false (a trace),
+# N not proved, and a trace distinguishes the two sides
 cases='
 setup -                           TTTFF
 setup with_cache                  TTFFF
@@ -26,26 +27,48 @@ kk    with_ring                   TTTTTFFF
 deny  -                           T
 deny  with_unsigned               N
 deny  with_receiver_key           N
+kkhfs -                           TTTTFF
+kkhfs with_dh                     FFTTFF
+kkhfs with_kem                    TTTTFF
+kkhfs with_dh,with_kem            FFFFFF
+kkhfs with_dh,with_ekem1          FFFFFF
+kkhfs with_es                     FTTTFF
+kkhfs with_ss                     TFTTFF
+kkhfs with_se                     FTTTFF
+kkhfs with_ee                     TTTTFF
+kkhfs with_ekem1                  TTTTFF
+kkhfs with_kem,with_ee            FTFFFF
+kkhfs with_cards_in_prologue      TFTTFF
+kkhfs with_confirmation           FTTTFF
+tree  -                           TTFF
+tree  with_erasure                FFFF
+tree  with_two_children           FFFF
 '
 
 run_case() {
-	local model=$1 flag=$2 want=$3 dir out got libs
+	local model=$1 flags=$2 want=$3 dir out got flag files start
+	local -a libs args
+	start=$SECONDS
 	dir=$(mktemp -d)
 	trap 'rm -rf "$dir"' RETURN
 	cp ./*.pv ./*.pvl "$dir"
-	if [ "$flag" != - ]; then
-		if [ "$(grep -l "^letfun $flag = true\.$" "$dir"/*.pv "$dir"/*.pvl | wc -l)" != 1 ]; then
-			echo "FAIL $model $flag: no single definition of the protection"
-			return 1
-		fi
-		sed -i "s/^letfun $flag = true\.$/letfun $flag = false./" "$dir"/*.pv "$dir"/*.pvl
-	fi
 	case $model in
-	setup) libs=(-lib primitives) ;;
-	*) libs=(-lib primitives -lib kk) ;;
+	kk | deny) libs=(primitives kk) ;;
+	*) libs=(primitives) ;;
 	esac
-	out=$(cd "$dir" && timeout "${RUN_TIMEOUT:-60m}" proverif "${libs[@]}" "$model.pv" 2>&1) || {
-		[ $? != 124 ] || { echo "FAIL $model $flag: no result in ${RUN_TIMEOUT:-60m}"; return 1; }
+	files=("$dir/$model.pv")
+	for lib in "${libs[@]}"; do files+=("$dir/$lib.pvl") args+=(-lib "$lib"); done
+	if [ "$flags" != - ]; then
+		for flag in ${flags//,/ }; do
+			if [ "$(grep -l "^letfun $flag = true\.$" "${files[@]}" | wc -l)" != 1 ]; then
+				echo "FAIL $model $flags: no single definition of $flag"
+				return 1
+			fi
+			sed -i "s/^letfun $flag = true\.$/letfun $flag = false./" "${files[@]}"
+		done
+	fi
+	out=$(cd "$dir" && timeout "${RUN_TIMEOUT:-60m}" proverif "${args[@]}" "$model.pv" 2>&1) || {
+		[ $? != 124 ] || { echo "FAIL $model $flags: no result in ${RUN_TIMEOUT:-60m}"; return 1; }
 	}
 	got=$(printf '%s\n' "$out" | sed -n \
 		-e 's/^RESULT .* is true\.$/T/p' \
@@ -53,10 +76,10 @@ run_case() {
 		-e 's/^RESULT .* cannot be proved\.$/?/p' | tr -d '\n')
 	if [ "${#got}" = "${#want}" ] && matches "$want" "$got" &&
 		{ [[ $want != *N* ]] || grep -q '^A trace has been found\.$' <<<"$out"; }; then
-		printf 'ok   %-5s %-28s %s\n' "$model" "$flag" "$got"
+		printf 'ok   %-5s %-28s %-8s %ss\n' "$model" "$flags" "$got" "$((SECONDS - start))"
 		return 0
 	fi
-	printf 'FAIL %-5s %-28s want %s got %s\n' "$model" "$flag" "$want" "$got"
+	printf 'FAIL %-5s %-28s want %s got %s %ss\n' "$model" "$flags" "$want" "$got" "$((SECONDS - start))"
 	printf '%s\n' "$out" | grep -E '^(RESULT|Error)|rror:' | sed 's/^/     /'
 	return 1
 }

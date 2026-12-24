@@ -443,14 +443,16 @@ or PasswordKey, and the source checks of noise, e2e and conversation hold this.
   and data cells on every link of a circuit (wire/testdata/chain.json), on both suites. The formats and
   the list of all vectors are in [PROTOCOL](PROTOCOL.md).
 - Symbolic ProVerif models in formal/ ([formal/README.md](../../formal/README.md)) describe the
-  circuit setup with its tag cache and onion key epochs, the classical KK handshake with the ratchet, and
-  deniability. A change to the setup transcript or keys, the tag cache, the rotation of the onion
-  key, the tokens, prologue or Split of the KK handshake, the ratchet step or the confirmation of
-  the responder updates the model first, and `make formal` must pass: every property with all
-  protections, and every protection taken out on its own breaks its properties. Two changes went in
-  before their models, as exceptions to this rule: the models derive the record keys from a hash chain and
-  not from the key tree, and the hybrid KK handshake, the default on c25519, is not modelled. Until they
-  are, `make formal` says nothing about these two parts.
+  circuit setup with its tag cache and onion key epochs, the classical KK handshake with the ratchet,
+  deniability, the hybrid KK handshake and the key tree of a direction. A change to the setup transcript
+  or keys, the tag cache, the rotation of the onion key, the tokens, prologue or Split of either KK
+  handshake, the KEM step, the key tree or the confirmation of the responder updates the model first,
+  and `make formal` must pass: every property with all protections, and every protection taken out on
+  its own breaks its properties (ee and MixKey(K), for which the KEM and DH stand in, are taken out with
+  the other one given to the adversary as well). One change went in before its model, as an exception
+  to this rule: the classical models still derive the record keys from a hash chain; the tree has a
+  model of its own, at depth 3. Of the hybrid handshake the five tagged parts and the agreement of the
+  two sides on the transcript are not modelled, and `make formal` says nothing about them.
 - The derivation `pair/1` and the cost `password/1` are fixed: another pair derivation or another
   cost gets a new purpose (`pair/2`, `password/2`), not a new scheme version.
 - The DerivePair vectors (both suites: th, priv, pub; in the internal tests also the unclamped raw
@@ -1081,8 +1083,12 @@ The security argument follows that of the link; C is ck before ekem1, that is af
 | Result | the contents stay closed | no worse than the classical KK |
 
 - Under the keys derived before K go only ek, ct and zero payloads, no data.
-- The assumptions are those of the link; there is no proof of KKhfs itself with X25519 and ML-KEM, and no
-  formal model.
+- The assumptions are those of the link; there is no computational proof of KKhfs itself with X25519 and
+  ML-KEM. The symbolic model formal/kkhfs.pv ([formal/README.md](../../formal/README.md)) checks both
+  columns for the session keys: with every agreement given to the adversary the keys of a session both
+  sides agree on stay secret, with every decapsulation key given secrecy, forward secrecy and the origin
+  of kk1 hold. The agreement of the two sides on the transcript, the parts and their tags are not
+  modelled.
 - Identities are not hidden from an adversary who broke the curve, as in the classical KK. Whoever knows s_I
   or s_R, from an opened volume as well, or broke the curve, can check that records belong to a pair of
   cards. For kk1 it was so in the classical handshake too; kk2 is now checked by its tag without an
@@ -1118,7 +1124,9 @@ inner   = flags (bit 0: dummy, bit 1: ask, the rest 0) | u16be(length) | body | 
   beside the path go into a new buffer, the nodes of the path are released as soon as their children
   are derived, and the skipped left ones are never derived. The old buffer is released on success.
 - After record n the buffers of the session hold nothing from which the key of number n or a lower one
-  derives. The copies the libraries make on the heap are under "Known gaps".
+  derives. The copies the libraries make on the heap are under "Known gaps". The symbolic model
+  formal/tree.pv checks this at depth 3: a disclosed record key or leaf opens its own record only, a
+  disclosed state no record up to its number and every later one.
 - The sender assigns n when it seals and never uses it twice; a repeated record is a copy of the
   same bytes. The last number is 2^32 - 2: past it the session ends and the initiator starts a new
   handshake.
