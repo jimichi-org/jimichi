@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jimichi-org/jimichi/client"
@@ -395,24 +396,27 @@ func TestTheNextNodeIsHeldToTheRateToo(t *testing.T) {
 // of padding both ways and 20 answers. The default burst would carry all of
 // that alone, so it is set to 100 frames: at the 1 frame per period of a
 // neighbour a rate under (400 - 100) / 400 = 0.75 of it would run the burst
-// dry, while a stall of the machine up to 100 * 5 ms = 500 ms still passes
+// dry
 func TestAChainOnTheClockMeetsNoFrameLimit(t *testing.T) {
-	const (
-		period = 5 * time.Millisecond
-		burst  = 100
-	)
-	exit := serveRelay(t, Config{Period: period, LinkFrameBurst: burst, Deliver: echo})
-	middle := serveRelay(t, Config{Period: period, LinkFrameBurst: burst})
-	entry := serveRelay(t, Config{Period: period, LinkFrameBurst: burst})
-	nodes := []*served{entry, middle, exit}
-	cl := dialChain(t, nodes, client.Config{})
-	for range 20 {
-		roundTrip(t, cl)
-	}
-	waitUntil(t, "padding sent", 30*time.Second, func() bool { return entry.r.Stats().Snapshot().Padding >= 800 })
-	for i, s := range nodes {
-		if st := s.r.Stats().Snapshot(); st.SlowedFrames != 0 || st.RefusedNoCircuit != 0 || st.Broken != 0 {
-			t.Errorf("node %d: slowed %d, refused %d, broken %d; want none", i+1, st.SlowedFrames, st.RefusedNoCircuit, st.Broken)
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			period = 5 * time.Millisecond
+			burst  = 100
+		)
+		mem := NewMemNet()
+		exit := serveMem(t, mem, Config{Period: period, LinkFrameBurst: burst, Deliver: echo})
+		middle := serveMem(t, mem, Config{Period: period, LinkFrameBurst: burst})
+		entry := serveMem(t, mem, Config{Period: period, LinkFrameBurst: burst})
+		nodes := []*served{entry, middle, exit}
+		cl := dialChain(t, nodes, client.Config{Dial: mem.Dial})
+		for range 20 {
+			roundTrip(t, cl)
 		}
-	}
+		waitUntil(t, "padding sent", 30*time.Second, func() bool { return entry.r.Stats().Snapshot().Padding >= 800 })
+		for i, s := range nodes {
+			if st := s.r.Stats().Snapshot(); st.SlowedFrames != 0 || st.RefusedNoCircuit != 0 || st.Broken != 0 {
+				t.Errorf("node %d: slowed %d, refused %d, broken %d; want none", i+1, st.SlowedFrames, st.RefusedNoCircuit, st.Broken)
+			}
+		}
+	})
 }
