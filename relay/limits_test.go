@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jimichi-org/jimichi/client"
@@ -58,6 +59,13 @@ func serveRelay(t *testing.T, cfg Config) *served {
 	t.Helper()
 	s, _ := serveCounted(t, cfg)
 	return s
+}
+
+// for a test inside a synctest bubble, whose clients dial through mem as well
+func serveMem(t *testing.T, mem *MemNet, cfg Config) *served {
+	t.Helper()
+	cfg.Dial = mem.Dial
+	return serveOn(t, c25519.New(), cfg, mem.Listen())
 }
 
 // counts the operations that cost a node CPU before anyone is authenticated
@@ -337,15 +345,18 @@ func TestLinksWithoutSetupAreClosed(t *testing.T) {
 }
 
 func TestSetupDeadlineEndsWithTheSetup(t *testing.T) {
-	setup := 150 * time.Millisecond
-	s := serveRelay(t, Config{SetupTimeout: setup, Deliver: echo})
-	cl := dialExit(t, s, client.Config{})
-	roundTrip(t, cl)
-	time.Sleep(3 * setup)
-	roundTrip(t, cl)
-	if n := s.r.Stats().Snapshot().TimedOut; n != 0 {
-		t.Fatalf("%d timeouts on a link that carries a circuit", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		setup := 150 * time.Millisecond
+		mem := NewMemNet()
+		s := serveMem(t, mem, Config{SetupTimeout: setup, Deliver: echo})
+		cl := dialExit(t, s, client.Config{Dial: mem.Dial})
+		roundTrip(t, cl)
+		time.Sleep(3 * setup)
+		roundTrip(t, cl)
+		if n := s.r.Stats().Snapshot().TimedOut; n != 0 {
+			t.Fatalf("%d timeouts on a link that carries a circuit", n)
+		}
+	})
 }
 
 // a next hop that finishes its handshake, takes the setup and then never reads
@@ -828,37 +839,40 @@ func TestSourceTableIsBounded(t *testing.T) {
 
 // the limited node is either the exit or a node that forwards, the other one
 // has no limit of its own
-func limitedChain(t *testing.T, where string, limited Config) (*served, []*served) {
+func limitedChain(t *testing.T, mem *MemNet, where string, limited Config) (*served, []*served) {
 	t.Helper()
 	unlimited := Config{IdleTimeout: -1, CircuitLifetime: -1}
 	if where == "exit" {
 		limited.Deliver = echo
-		exit := serveRelay(t, limited)
+		exit := serveMem(t, mem, limited)
 		return exit, []*served{exit}
 	}
 	unlimited.Deliver = echo
-	exit := serveRelay(t, unlimited)
-	entry := serveRelay(t, limited)
+	exit := serveMem(t, mem, unlimited)
+	entry := serveMem(t, mem, limited)
 	return entry, []*served{entry, exit}
 }
 
 func TestIdleCircuitExpires(t *testing.T) {
 	for _, where := range []string{"exit", "forwarding"} {
 		t.Run(where, func(t *testing.T) {
-			idle := 200 * time.Millisecond
-			node, chain := limitedChain(t, where, Config{IdleTimeout: idle, CircuitLifetime: -1})
+			synctest.Test(t, func(t *testing.T) {
+				idle := 200 * time.Millisecond
+				mem := NewMemNet()
+				node, chain := limitedChain(t, mem, where, Config{IdleTimeout: idle, CircuitLifetime: -1})
 
-			busy := dialChain(t, chain, client.Config{CoverRate: 20 * time.Millisecond})
-			quiet := dialChain(t, chain, client.Config{})
-			roundTrip(t, quiet)
-			time.Sleep(idle / 2)
-			roundTrip(t, quiet)
-			waitClosed(t, quiet, 3*time.Second)
-			roundTrip(t, busy)
-			// an expired circuit is not one the node closed over a fault
-			if st := node.r.Stats().Snapshot(); st.Expired != 1 || st.Broken != 0 {
-				t.Fatalf("%d circuits expired and %d counted as closed, want only the quiet one and 0", st.Expired, st.Broken)
-			}
+				busy := dialChain(t, chain, client.Config{Dial: mem.Dial, CoverRate: 20 * time.Millisecond})
+				quiet := dialChain(t, chain, client.Config{Dial: mem.Dial})
+				roundTrip(t, quiet)
+				time.Sleep(idle / 2)
+				roundTrip(t, quiet)
+				waitClosed(t, quiet, 3*time.Second)
+				roundTrip(t, busy)
+				// an expired circuit is not one the node closed over a fault
+				if st := node.r.Stats().Snapshot(); st.Expired != 1 || st.Broken != 0 {
+					t.Fatalf("%d circuits expired and %d counted as closed, want only the quiet one and 0", st.Expired, st.Broken)
+				}
+			})
 		})
 	}
 }
@@ -866,21 +880,24 @@ func TestIdleCircuitExpires(t *testing.T) {
 func TestOldCircuitExpires(t *testing.T) {
 	for _, where := range []string{"exit", "forwarding"} {
 		t.Run(where, func(t *testing.T) {
-			lifetime := 500 * time.Millisecond
-			node, chain := limitedChain(t, where, Config{IdleTimeout: -1, CircuitLifetime: lifetime})
+			synctest.Test(t, func(t *testing.T) {
+				lifetime := 500 * time.Millisecond
+				mem := NewMemNet()
+				node, chain := limitedChain(t, mem, where, Config{IdleTimeout: -1, CircuitLifetime: lifetime})
 
-			start := time.Now()
-			cl := dialChain(t, chain, client.Config{CoverRate: 20 * time.Millisecond})
-			roundTrip(t, cl)
-			time.Sleep(lifetime / 4)
-			roundTrip(t, cl)
-			waitClosed(t, cl, 3*time.Second)
-			if age := time.Since(start); age < lifetime {
-				t.Fatalf("circuit closed after %v, before its lifetime of %v", age, lifetime)
-			}
-			if st := node.r.Stats().Snapshot(); st.Expired != 1 || st.Broken != 0 {
-				t.Fatalf("%d circuits expired and %d counted as closed, want 1 and 0", st.Expired, st.Broken)
-			}
+				start := time.Now()
+				cl := dialChain(t, chain, client.Config{Dial: mem.Dial, CoverRate: 20 * time.Millisecond})
+				roundTrip(t, cl)
+				time.Sleep(lifetime / 4)
+				roundTrip(t, cl)
+				waitClosed(t, cl, 3*time.Second)
+				if age := time.Since(start); age != lifetime {
+					t.Fatalf("circuit closed after %v, want its lifetime of %v", age, lifetime)
+				}
+				if st := node.r.Stats().Snapshot(); st.Expired != 1 || st.Broken != 0 {
+					t.Fatalf("%d circuits expired and %d counted as closed, want 1 and 0", st.Expired, st.Broken)
+				}
+			})
 		})
 	}
 }
