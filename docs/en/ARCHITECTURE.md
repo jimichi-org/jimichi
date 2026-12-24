@@ -158,7 +158,8 @@ The -peer client:
 
 ## Cell format
 
-Every cell is 512 bytes, payload and cover cells alike.
+Every cell is 512 bytes, payload and cover cells alike. All wire formats byte by byte, with the states
+and the refusals of each layer: [PROTOCOL](PROTOCOL.md).
 
 | Field | Size | Purpose |
 |---|---|---|
@@ -2244,7 +2245,7 @@ statistical conditions and model-release limits.
 | crypto/gost, crypto/c25519 | primitive suites | crypto, secmem, external libraries |
 | crypto/suite | picks a suite by name for entry points and the testbed | crypto/gost, crypto/c25519 |
 | crypto/secmem | key memory | x/sys/unix |
-| crypto/providertest | contract conformance tests, fixed keys and a count of live secrets for the fuzz targets | crypto, crypto/secmem |
+| crypto/providertest | contract conformance tests, public keys that must be refused, fixed keys and a count of live secrets for the fuzz targets | crypto, crypto/secmem |
 | wire | cell format, layers, counter order | crypto, crypto/secmem |
 | link | link encryption between neighbours, the choice of the link KEM, frames of one size | crypto, crypto/secmem, noise, pki, wire |
 | pki | certificate, descriptor and request of a node, roster and mirror formats, issuing and checking, descriptor consistency rules and the proof of inconsistency | crypto, crypto/secmem, wire |

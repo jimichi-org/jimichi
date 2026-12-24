@@ -48,8 +48,10 @@ import (
 // HChaCha20 example of draft-irtf-cfrg-xchacha-03, 2.2.1. The GOST values come
 // from a composition harness over the providers of this module that reproduced
 // every c25519 value of the Python one byte for byte; each GOST primitive is
-// held by a standard example in crypto/gost and providertest. The KEK of each
-// GOST agreement, for whoever recomputes VKO: es 7f7d0775.., ss c839e7ad..,
+// held by a standard example in crypto/gost and providertest. A separate Python
+// implementation of both suites, with Streebog, Kuznyechik, MGM and VKO written
+// from the standards, has since given the same values. The KEK of each GOST
+// agreement, for whoever recomputes VKO: es 7f7d0775.., ss c839e7ad..,
 // ee a5846aae.., se 14e803b4...
 type e2eVector struct {
 	suite                  jcrypto.Suite

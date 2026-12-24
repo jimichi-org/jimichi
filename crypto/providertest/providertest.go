@@ -26,6 +26,7 @@ func Run(t *testing.T, newProvider func() jcrypto.CryptoProvider) {
 	t.Run("AgreeMatches", func(t *testing.T) { testAgreeMatches(t, newProvider()) })
 	t.Run("AgreeContextSeparates", func(t *testing.T) { testAgreeContext(t, newProvider()) })
 	t.Run("AgreeRejectsBadInput", func(t *testing.T) { testAgreeBadInput(t, newProvider()) })
+	t.Run("BadPoints", func(t *testing.T) { testBadPoints(t, newProvider()) })
 	t.Run("DeriveKeyPurposeSeparates", func(t *testing.T) { testDeriveKey(t, newProvider()) })
 	t.Run("DeriveKeyRejectsBadInput", func(t *testing.T) { testDeriveKeyBadInput(t, newProvider()) })
 	t.Run("MixKey", func(t *testing.T) { testMixKey(t, newProvider()) })
