@@ -595,8 +595,8 @@ func TestANewEpochNeedsNoReplacement(t *testing.T) {
 
 // by hand: the requests of a silent circuit go out on 50 ticks, 10 s of 200 ms,
 // before the oldest has waited the reply timeout, and on the tick that finds it
-// late, and a, which puts on every
-// tick, has a record waiting for each. So b loses the 51 numbers handed into a
+// late, and a, which puts on every tick, has a record waiting for each. So b loses
+// the 51 numbers handed into a
 // circuit silent from its first request, and over two circuits every number
 // that was handed out and did not come, and no other
 func TestASilentCircuitLosesOneRecordPerRequest(t *testing.T) {

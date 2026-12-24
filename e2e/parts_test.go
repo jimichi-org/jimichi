@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -964,5 +965,177 @@ func TestTheWaitForKK2StartsWithTheWholeSet(t *testing.T) {
 	pr.clock.Add(time.Second)
 	if !pr.ini.Tick() {
 		t.Fatal("no restart at the timeout")
+	}
+}
+
+// a confirmed responder with an initiator that answers it, and the first four parts
+// of kk1s that never come whole
+func withheld(t *testing.T, count int) (pr *pair, sets [][][]byte) {
+	t.Helper()
+	p := hybrid(t)
+	pr = newPair(t, p, Options{})
+	pr.handshake(t)
+	pr.confirm(t)
+	for range count {
+		sets = append(sets, message(t, newSession(t, p, pr.idI, pr.idR.Card(), Options{}))[:partCount-1])
+	}
+	return pr, sets
+}
+
+// hands the part out as a mailbox does: the reply with it is a fetch
+func (pr *pair) part(t *testing.T, rec []byte) {
+	t.Helper()
+	mustReceive(t, pr.resp, rec, EventPart)
+	pr.resp.Fetched()
+}
+
+// the fetches until a message may go
+func (pr *pair) heldFor() int {
+	for n := 0; ; n++ {
+		if pr.resp.CanSealReal() {
+			return n
+		}
+		pr.resp.Fetched()
+	}
+}
+
+// the parts of an honest kk1 come as slowly as the initiator puts them: each one
+// starts the 32 fetches again
+func TestEveryPartHoldsTheMessages(t *testing.T) {
+	pr, sets := withheld(t, 1)
+	for i, rec := range sets[0] {
+		pr.part(t, rec)
+		if i == partCount-2 {
+			break
+		}
+		for range partFetches - 1 {
+			pr.resp.Fetched()
+		}
+		if pr.resp.CanSealReal() {
+			t.Fatalf("part %d: a message before 32 fetches", i)
+		}
+	}
+	if got := pr.heldFor(); got != 32 {
+		t.Fatalf("%d fetches after the last part, want 32", got)
+	}
+}
+
+// the initiator puts nothing under the old session behind its kk1, so its record
+// shows a part to be a replay
+func TestARecordEndsTheHoldOfAPart(t *testing.T) {
+	pr, sets := withheld(t, 4)
+	for i, set := range sets {
+		pr.part(t, set[0])
+		if got, want := !pr.resp.CanSealReal(), i < 3; got != want {
+			t.Fatalf("kk1 %d: held %v, want %v", i+1, got, want)
+		}
+		mustReceive(t, pr.resp, sealDummy(t, pr.ini), EventDummy)
+		if !pr.resp.CanSealReal() {
+			t.Fatalf("kk1 %d: held after a record of the initiator", i+1)
+		}
+	}
+}
+
+// parts of two kk1s in turn replace each other and are never copies. By hand: the
+// three holds of the epoch go to the first three parts, one every 20 fetches, so the
+// last ends 32 fetches after the part of fetch 40
+func TestPartsInTurnDoNotHoldForever(t *testing.T) {
+	pr, sets := withheld(t, 2)
+	free := 0
+	for n := range 400 {
+		if n%20 == 0 {
+			pr.part(t, sets[n/20%2][n/40%2])
+		} else {
+			pr.resp.Fetched()
+		}
+		if pr.resp.CanSealReal() {
+			free = n
+			break
+		}
+	}
+	if free != 72 {
+		t.Fatalf("a message may go after fetch %d, want 72", free)
+	}
+}
+
+// the fetches of a hold belong to the session it began in: the next one counts its own
+// from zero and starts free
+func TestTheHoldOfAPartEndsWithItsSession(t *testing.T) {
+	p := hybrid(t)
+	pr := newPair(t, p, Options{StaleFetches: 5})
+	pr.handshake(t)
+	pr.confirm(t)
+	pr.part(t, message(t, newSession(t, p, pr.idI, pr.idR.Card(), Options{}))[0])
+	for range 4 {
+		pr.resp.Fetched()
+	}
+	if pr.resp.State() != StateStale || !pr.resp.Held() {
+		t.Fatalf("a session gone %v holds the messages: %v", pr.resp.State(), pr.resp.Held())
+	}
+	deliver(t, pr.resp, message(t, newSession(t, p, pr.idI, pr.idR.Card(), Options{})))
+	if pr.resp.State() != StateEstablished || pr.resp.Held() {
+		t.Fatalf("the next session, %v, holds the messages: %v", pr.resp.State(), pr.resp.Held())
+	}
+}
+
+// a session gone stale takes the next whole kk1, so a part of one holds its copies for
+// as long as the rest takes, whether the part came before or after and whether the
+// session was confirmed or not
+func TestAPartHoldsAStaleSession(t *testing.T) {
+	p := hybrid(t)
+	for _, confirmed := range []bool{true, false} {
+		for _, before := range []bool{true, false} {
+			t.Run(fmt.Sprintf("confirmed %v/before %v", confirmed, before), func(t *testing.T) {
+				pr := newPair(t, p, Options{StaleFetches: 50})
+				pr.handshake(t)
+				if confirmed {
+					pr.confirm(t)
+				}
+				kk1 := message(t, newSession(t, p, pr.idI, pr.idR.Card(), Options{}))
+				if before {
+					pr.part(t, kk1[0])
+				}
+				for pr.resp.State() != StateStale {
+					pr.resp.Fetched()
+				}
+				if pr.resp.Held() != before {
+					t.Fatalf("gone stale: held %v, want %v", !before, before)
+				}
+				if !before {
+					pr.part(t, kk1[0])
+				}
+				for range 2 * partFetches {
+					pr.resp.Fetched()
+				}
+				if !pr.resp.Held() {
+					t.Fatal("free before the kk1 is whole")
+				}
+				mustReceive(t, pr.resp, sealDummy(t, pr.ini), EventDummy)
+				if pr.resp.Held() {
+					t.Fatal("held after a record of the initiator")
+				}
+				for pr.resp.State() != StateStale {
+					pr.resp.Fetched()
+				}
+				deliver(t, pr.resp, kk1[1:])
+				if pr.resp.State() != StateEstablished || pr.resp.Held() {
+					t.Fatalf("the next session, %v, holds the messages: %v", pr.resp.State(), pr.resp.Held())
+				}
+			})
+		}
+	}
+}
+
+// a kk1 whose parts hold the messages is one hold when it comes whole
+func TestAWholeKK1IsOneHold(t *testing.T) {
+	p := hybrid(t)
+	pr, _ := withheld(t, 0)
+	for i := range 3 {
+		kk1 := message(t, newSession(t, p, pr.idI, pr.idR.Card(), Options{}))
+		wantErr(t, "a fresh kk1", feed(t, pr.resp, kk1), ErrRefusedHandshake)
+		if got := pr.resp.view(); got.Holds != i+1 || !got.Doubted {
+			t.Fatalf("kk1 %d: %d holds, doubted %v", i+1, got.Holds, got.Doubted)
+		}
+		mustReceive(t, pr.resp, sealDummy(t, pr.ini), EventDummy)
 	}
 }

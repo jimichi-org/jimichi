@@ -379,7 +379,10 @@ func TestARepeatGoesBeforeALaterStickyRecord(t *testing.T) {
 // them by their number, would go stale. By hand: 30 s are 150 ticks of 200 ms, so
 // with every reply to a put spoiled the requests 0, 150, 300 and 450 of 570 bring
 // a new record, for a dummy as for a message, and all the others from the second on a
-// copy
+// copy. A responder puts no copy from 90 s, 450 ticks, after its last put with an
+// answer, 25 ticks before a message here and 150 before a keepalive: that is from
+// request 425 or 300 on, and its new record of request 450 is a dummy. The message
+// after waits for the seal of request 600 and 32 replies more
 func TestCopiesEndAtTheKeepalive(t *testing.T) {
 	eachRepeat(t, func(t *testing.T, n *testNet, to, from *testPeer, message bool) {
 		on := n.spoilPuts(to)
@@ -389,9 +392,12 @@ func TestCopiesEndAtTheKeepalive(t *testing.T) {
 		n.run(569)
 		got := puts()
 		got = got[slices.IndexFunc(got, func(rec []byte) bool { return rec != nil }):]
-		first := number(got[0])
+		first, cutOff := number(got[0]), len(got)
+		if to.state() == e2e.StateConfirmed {
+			cutOff = 450 - map[bool]int{true: 25, false: 150}[message]
+		}
 		for i, rec := range got {
-			if (rec == nil) != (i == 1) || rec != nil && number(rec) != first+uint32(i/150) {
+			if (rec == nil) != (i == 1 || i >= cutOff && i%150 != 0) || rec != nil && number(rec) != first+uint32(i/150) {
 				t.Fatalf("request %d puts %v, the first record is %d", i, rec != nil, first)
 			}
 		}
@@ -400,7 +406,7 @@ func TestCopiesEndAtTheKeepalive(t *testing.T) {
 		}
 		*on = false
 		to.send(t, "after")
-		n.until("the message after", 60, func() bool { return from.count("after") == 1 })
+		n.until("the message after", 80, func() bool { return from.count("after") == 1 })
 		if want := map[bool]int{true: 4, false: 0}[message]; from.count("m") != want {
 			t.Fatalf("the peer got %q", from.got)
 		}

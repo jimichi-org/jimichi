@@ -408,7 +408,8 @@ func TestDefaults(t *testing.T) {
 	if DefaultWindow != 16 || DefaultKeepalive != 30*time.Second || DefaultStaleAfter != 90*time.Second ||
 		DefaultReplyTimeout != 10*time.Second || DefaultRebuildFor != 10*time.Minute || DefaultMaxRefusals != 3 ||
 		DefaultOutbox != 256 || DefaultHold != 16 || DefaultInbox != 256 ||
-		firstPause != time.Second || maxPause != time.Minute || replyBuffer != 256 {
+		firstPause != time.Second || maxPause != time.Minute || replyBuffer != 256 ||
+		catchUpReplies != 2*mailbox.DefaultLimits().Depth {
 		t.Fatal("the documented values changed")
 	}
 	p := c25519(t)

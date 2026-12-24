@@ -369,9 +369,9 @@ The numbers are the node's own and are not sent; here are the defaults (ARCHITEC
 
 So a side that dials sends the setup as its first frame, and then on average no more than one cell per
 period of the node: faster ones fill its queues, which closes the circuit. A sender whose frames wait
-sees only that its writes block. If it has a write deadline of its own, as a node and the client do, a write blocked
-past it fails and the sender closes the circuit: a neighbour whose period is shorter than half of the
-reader's loses circuits this way (ARCHITECTURE, "Node limits").
+sees only that its writes block. If it has a write deadline of its own, as a node and the client do, a write
+blocked past it fails and the sender closes the circuit: a neighbour whose period is shorter than half of
+the reader's loses circuits this way (ARCHITECTURE, "Node limits").
 
 ## Mailbox
 
@@ -555,7 +555,7 @@ Numbers end at 2^32 - 2; after that the initiator starts a new handshake. No num
 | initiator | handshaking | kk2 opened | established: puts a data record at once, a dummy if there is no message |
 | responder | none, unconfirmed or stale | a new kk1 opened | established, not confirmed: puts kk2 until it is stored or a data record came; may send dummies, each with flags 3 |
 | responder | not confirmed | a data record opened | confirmed: may send messages |
-| responder | confirmed | a new kk1 opened | refuses it and keeps the session |
+| responder | confirmed | a new kk1 opened | refuses it and keeps the session, but sends dummies only until a data record opens: the initiator may hold the session no more. At most 3 times per session, the parts below included |
 | both | established or confirmed | no data record of the peer opened for 90 s of answered fetches; a part of a handshake does not count | stale: seals nothing |
 | initiator | stale, or out of numbers | | handshaking with a new kk1 |
 | both | stale | a record opened | as before it went stale |
@@ -599,6 +599,24 @@ the end of the circuit before the reply, leaves the outcome unknown. What the pe
   a seal.
 - A side with nothing to say puts a dummy at least every 30 s, or the peer goes stale.
 - The peer drops a copy by its number. A message sealed again can arrive twice.
+- A responder whose puts got no reply for 90 s, a sleep of the host included, sends dummies only for the next 32
+  replies: the kk1 of an initiator that went stale meanwhile may wait in its queue. A refused kk1 and data
+  records that open do not end this wait. A message without a 01 when those 90 s are over is sealed again after
+  the wait, not put as a copy: a client that does not put a record in every request puts no copy from then until
+  its next record is due by the 30 s above. All this holds whether the session was confirmed by then, was not yet
+  or had gone stale: an old data record may confirm or revive it before the kk1 comes. A stale responder puts no
+  copy until one does.
+- A confirmed responder that sends dummies only after a refused kk1, or after a part of one (below), puts no
+  copy either, if it does not put a record in every request. The copies go on if the wait ends before its next
+  record is due by the 30 s above; if not, the message is sealed again after the wait. The session may go stale
+  meanwhile, and the wait does not end with that. A client that puts a record in every request goes on with the
+  one record it was putting until stored.
+- 32 replies cover the kk1, or its next part, only while they take longer than a period of the initiator and two
+  round trips.
+- A confirmed responder that took a part of a hybrid kk1, with the rest still to come, sends dummies only for
+  the next 32 replies. Each further part of the same kk1 starts them over, and a data record that opens ends
+  the wait: the initiator puts no data record behind its kk1. A stale responder with a part of a kk1 puts no
+  copy until a data record opens or a new session comes, if it does not put a record in every request.
 - The period of requests is 3 s at most: with a longer one a silent circuit makes the peer stale.
 
 ### Refusals

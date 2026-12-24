@@ -48,6 +48,9 @@ func (c *Conversation) request(now time.Time) {
 				_ = c.session.Discard()
 			}
 		} else {
+			if c.isCutOff(now) {
+				c.catchUp = catchUpReplies
+			}
 			p = c.choosePut(now)
 		}
 	}
@@ -127,6 +130,12 @@ func (c *Conversation) choosePut(now time.Time) *put {
 		return &put{rec: rec, epoch: c.epoch, handshake: true}
 	case copySticky:
 		if !c.copiesEnd(now) {
+			if !c.cfg.CoverPuts && (c.isCutOff(now) || c.session.Held()) {
+				// the peer may have started over, and no key would open the copy. The body
+				// goes back at the keepalive and not now, or a seal would show the moment
+				// of the bound or of the kk1
+				return nil
+			}
 			if c.lastSlot() {
 				c.n.windowFull.Add(1)
 				return nil
@@ -189,9 +198,30 @@ func (c *Conversation) wanted(now time.Time) (need, ask, answer bool) {
 	return false, false, false
 }
 
+// by the running time or the wall clock, whichever shows more: the running time
+// stands still while the host sleeps, and the peer counts on meanwhile
+func since(now, then time.Time) time.Duration {
+	return max(now.Sub(then), now.Round(0).Sub(then.Round(0)))
+}
+
+// the initiator may have started over and hold the session no more: the mailbox would
+// take a message and no key would open it. Its kk1 comes behind the records the
+// queue held, and in a full queue it takes the first place freed, so the messages
+// wait for two queues of replies. The exit may have a deeper queue, which the client
+// does not learn. A kk1 refused or in parts meanwhile does not end the wait: the
+// mailbox may have put an old one before those records
+const catchUpReplies = 32
+
+// none of the puts of a responder reached the mailbox for the stale bound, so the
+// initiator has gone stale. In any state of the session: an old record of the
+// initiator, handed out next, makes an unconfirmed or a stale one confirmed
+func (c *Conversation) isCutOff(now time.Time) bool {
+	return c.session.Role() == e2e.RoleResponder && since(now, c.reachedAt) >= c.cfg.StaleAfter
+}
+
 func (c *Conversation) fresh(now time.Time, need bool) *put {
 	s := c.session
-	if s.CanSealReal() {
+	if c.catchUp == 0 && s.CanSealReal() {
 		if it := c.takeBody(); it != nil {
 			rec, err := s.Seal(it.body)
 			if err == nil {
@@ -200,7 +230,7 @@ func (c *Conversation) fresh(now time.Time, need bool) *put {
 			c.giveBack(it)
 		}
 	}
-	if !c.cfg.CoverPuts && !need && now.Sub(c.lastSealed) < c.cfg.Keepalive {
+	if !c.cfg.CoverPuts && !need && since(now, c.lastSealed) < c.cfg.Keepalive {
 		return nil
 	}
 	rec, err := s.SealDummy()
@@ -251,8 +281,9 @@ func (c *Conversation) send(p *put, now time.Time) {
 }
 
 // a send also fails once the far side has closed, maybe right after its last
-// replies, and the mailbox no longer has what they bring: they are taken up to the
-// end of the circuit, or for half a period from one that does not end
+// replies, and the mailbox no longer has what they bring: those already read from
+// the connection, which the failure closed, are taken up to the end of the circuit,
+// or for half a period from one that does not end
 func (c *Conversation) lastReplies() {
 	if !c.async {
 		return
@@ -307,7 +338,13 @@ func (c *Conversation) onReply(b []byte) {
 		c.n.badReplies.Add(1)
 		c.unknown(r.put)
 	case r.put != nil:
+		if r.put.epoch == c.epoch && r.sentAt.After(c.reachedAt) {
+			c.reachedAt = r.sentAt
+		}
 		c.outcome(r.put, rep.Status&mailbox.PutMask)
+	}
+	if err == nil && c.catchUp > 0 {
+		c.catchUp--
 	}
 	// a record in a reply that parsed has left the queue even when the reply
 	// fails Answers, and the session authenticates it and drops a repeat
@@ -455,10 +492,14 @@ func (c *Conversation) nextRepeat() {
 
 // the peer opens no copy of a number it has taken, so copies alone would make it
 // stale. Without cover puts they end when a keepalive would be sealed anyway, and
-// lastSlot keeps held replies from moving that moment
+// lastSlot keeps held replies from moving that moment. With cover puts they end
+// only for a side cut off, whose message no key may open any more
 func (c *Conversation) copiesEnd(now time.Time) bool {
-	if c.cfg.CoverPuts || now.Sub(c.lastSealed) < c.cfg.Keepalive {
+	if since(now, c.lastSealed) < c.cfg.Keepalive {
 		return false
+	}
+	if c.cfg.CoverPuts {
+		return c.isCutOff(now)
 	}
 	st := c.session.State()
 	return st == e2e.StateEstablished || st == e2e.StateConfirmed
@@ -510,5 +551,5 @@ func (c *Conversation) syncEpoch(now time.Time) {
 			r.put.body = nil
 		}
 	}
-	c.lastSealed = now
+	c.lastSealed, c.reachedAt, c.catchUp = now, now, 0
 }

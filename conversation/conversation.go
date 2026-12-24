@@ -224,14 +224,19 @@ type Conversation struct {
 	asksInEpoch    int
 	answersInEpoch int
 	lastSealed     time.Time
-	held           [][]byte
-	refusedAt      []time.Time
-	rebuildSince   time.Time
-	pause          time.Duration
-	nextDial       time.Time
-	dialing        bool
-	finished       bool
-	tornDown       bool
+	// when the last put of this epoch whose outcome came back was sent, a refused one
+	// too, or the start of the epoch before the first; and how many more replies a
+	// responder cut off for long takes before it seals a message (isCutOff)
+	reachedAt    time.Time
+	catchUp      int
+	held         [][]byte
+	refusedAt    []time.Time
+	rebuildSince time.Time
+	pause        time.Duration
+	nextDial     time.Time
+	dialing      bool
+	finished     bool
+	tornDown     bool
 
 	events   chan circuitEvent
 	dialed   chan dialResult
@@ -650,7 +655,7 @@ func (c *Conversation) onPair(peer e2e.Card) error {
 	c.shared = s
 	c.mu.Unlock()
 	peer.Static = bytes.Clone(peer.Static)
-	c.session, c.peer, c.epoch, c.lastSealed = s, peer, s.Epoch(), now
+	c.session, c.peer, c.epoch, c.lastSealed, c.reachedAt = s, peer, s.Epoch(), now, now
 	held := c.held
 	c.held = nil
 	for _, rec := range held {

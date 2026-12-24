@@ -211,7 +211,8 @@ and the refusals of each layer: [PROTOCOL](PROTOCOL.md).
   active observer a free timing mark, and a gap or a reorder would carry on to every later link.
 - The exit knows the counter the first forward cell arrives with: the client puts that value in
   the exit's setup layer. Cells lost at the start of a circuit at any node reach the exit as a
-  break in the order, and the exit closes the circuit.
+  break in the order, and the exit closes the circuit. The nodes before it take the first counter as
+  it comes and pass such a circuit on, so this check rests on the exit alone (LIMITATIONS).
 - A node opens a forward cell first and checks its counter after. A cell that does not open is
   dropped and does not affect the order.
 - The client assigns the counter when it writes the cell to the link, after the random delay, so
@@ -696,6 +697,7 @@ Tick:
 | the session offers a handshake record (kk1 at the initiator, kk2 at the responder) | that record, the same bytes; in the hybrid handshake the next one not yet stored, in turn |
 | without CoverPuts: there is a sticky data record, 30 s have passed since the last sealed record, and the session can seal | a new record in place of the data records put as copies (Unknown outcome), which becomes sticky |
 | without CoverPuts: there is a sticky data record, and W - 1 requests with a put are in flight | none: the last place in the window is kept for the seal due at the keepalive |
+| without CoverPuts: there is a sticky data record, and a responder has learned the outcome of no put for 90 s or its messages wait after a kk1 or a part of one | none: the initiator may hold the session no more (Unknown outcome) |
 | there is a sticky record of the current epoch | a copy of it, the same bytes |
 | the initiator has not yet sealed its first record after kk2 | a new record, which becomes sticky (the confirming record) |
 | without CoverPuts: an unconfirmed responder with an ask raised | a new dummy record with the ask, which becomes sticky |
@@ -760,7 +762,8 @@ Window and sticky record:
     out before the rest are queued, and the initiator would wait for the kk2 of a set that is gone. The wait
     for kk2 starts when the set is stored;
   - a part of the peer's set is taken, but it does not change the session and does not count as a record of
-    the peer: such a reply is an answered fetch for the staleness rule;
+    the peer: such a reply is an answered fetch for the staleness rule. At a confirmed responder the messages
+    wait after it (Staleness and a new handshake);
   - what is left of kk2 is dropped once the initiator's first data record opened;
   - the handshake takes 8 ticks with a put more than the classical one, four records more on each side. The
     number, the size and the schedule of the requests do not change.
@@ -825,16 +828,28 @@ Unknown outcome (a bad reply, or the end of the circuit before the reply):
 - Without CoverPuts the copies of data records end 30 s after the last sealed record, when a keepalive would
   be sealed anyway. Holding replies back does not move that moment, since the copies leave a place in the
   window. Without a circuit at that moment the seal goes with the first request of the next one, so a node
-  that closes the circuit can put it off that far. All data records put as copies are taken off, the sticky
+  that closes the circuit can put it off that far. The 30 s of the copies and of the keepalive go by the
+  running time or the wall clock, whichever shows more. All data records put as copies are taken off, the sticky
   one and those behind it, and the bodies go back to the outbox. The first new record becomes sticky. A stale
-  session can seal nothing, so its copies go on.
+  session can seal nothing, so its copies go on, except in the next case.
+- A responder without CoverPuts that learned the outcome of no put for 90 s by the same two clocks puts no
+  copies from then until that seal, and none while its messages wait after a refused kk1 or a part of one: the
+  initiator may have dropped the session, and a copy the mailbox takes would be lost. The seal does not come
+  earlier for it, and the record it gives while the messages wait is a dummy (Staleness and a new handshake).
+  In a stale session, which has no such seal, the copies stop until a record of the initiator opens or a new
+  session comes, and after a part of a kk1 too, however long the other parts take.
+- With CoverPuts a sticky record stays until 01 or the end of the circuit, with one exception: a responder that
+  learned the outcome of no put for 90 s by the same two clocks takes it off, once 30 s have passed since the
+  last sealed record. A refused kk1 does not stop its copies, so one message may still go out under the session
+  the initiator dropped.
 - As many new records are sealed as were taken off, there and after a silent circuit: the first at once, the
   others from its 01 on, one per tick, a dummy when no message waits. Fewer would tell the mailbox that
   some of the records were dummies.
 - So without CoverPuts a mailbox that spoils replies and a node that closes circuits get no new seal of a
   record already sealed before the keepalive, however often they do it, and the mailbox cannot tell a message
-  from a dummy by what follows a spoiled reply. Two other seals are left to them: the asks of an unconfirmed
-  responder, at most 2 per epoch (Rebuild), and the messages sent meanwhile. Those wait behind the copies and
+  from a dummy by what follows a spoiled reply. Three other seals are left to them: the asks of an unconfirmed
+  responder, at most 2 per epoch (Rebuild), the messages of a confirmed responder that wait for a new session
+  (Staleness and a new handshake), and the messages sent meanwhile. The last wait behind the copies and
   are sealed from the 01 of the last copied record on, one per tick, and the mailbox or a node picks that
   moment by letting the 01 through. The peer drops the copies by their number, so no duplicate comes of a
   copy.
@@ -905,8 +920,44 @@ Staleness and a new handshake:
   Staleness, no kk2 within 60 s, a kk1 older than 7.5 min, the last record number and a failed kk2
   (Epochs above) do.
 - If the requests do not reach the mailbox either, the peer goes stale after 90 s: an initiator
-  starts a new handshake, and a live responder refuses its kk1 until it goes stale itself. Some
-  messages are lost.
+  starts a new handshake, and a live responder refuses its kk1 until it goes stale itself.
+- Such a responder does not know that the initiator no longer holds the session: the mailbox would take its
+  messages, and nobody could open them. So its messages wait in the outbox, those of an unknown outcome are not
+  put as copies, and it puts dummies as before:
+  - after a refused kk1 that opened, until a record of the initiator opens or a new session comes, also when
+    the session goes stale meanwhile. A replayed old kk1 or one forged by KCI therefore holds the messages
+    back until the next record of the initiator and resets nothing;
+  - after a part of a hybrid kk1, for 32 replies more, and each further part of the same kk1 starts the 32
+    over: the parts come as slowly as the initiator puts them. A record of the initiator that opens ends this
+    wait too: an initiator that starts over puts its kk1 behind its last record, so from a mailbox that keeps
+    the order the part was a replay. A stale session takes the kk1 once it is whole, so there the wait does not
+    end after 32 replies;
+  - when for 90 s, by the running time or the wall clock, no reply told the outcome of a put, for another 32
+    replies from the first that does: kk1 comes behind the records the queue held, and in a full queue it
+    takes the first place freed. That is two default queue depths; the client does not learn a larger
+    -mailbox-depth. Neither a refused kk1 nor a record of the initiator ends this wait: the mailbox may hand
+    out an old kk1 before the records the queue held. The state the session was in when the 90 s began does not
+    matter: an old record of the initiator confirms an unconfirmed session and revives a stale one before the
+    kk1 behind it comes.
+- Whoever holds back the reply that ends a wait picks the moment the messages are sealed. So a session has at
+  most 3 waits after a kk1 or its part, and the parts of one kk1 and its refusal are one wait unless 32 replies
+  pass between them. An honest new handshake takes one, two when a set before it lost a part. After the third
+  the messages go out as before: a mailbox that spent the waits on old kk1s can then have messages sealed under
+  a session the initiator holds no more, that is lost, which it can do by dropping them as well. The wait after
+  90 s comes at most once in 90 s.
+- What the responder sealed or put as a copy between the moment the initiator dropped the session and the
+  arrival of its kk1 is lost. After an outage of the responder that is nothing while 32 periods of the
+  responder are longer than a period of the initiator and two round trips, but for an outage that ends within
+  about a round trip of the 90 s: a message sent just before the bound may come after the initiator went stale.
+  It also takes an initiator that has a circuit when the responder comes back. If its kk1 found no room in the
+  full queue and it then lost its own circuit, no kk1 comes within the 32 replies, and the messages sealed after
+  them are lost.
+  After a restart of the initiator under the same identity it is the messages of that time.
+- That condition comes of counting the waits in replies: the initiator may go stale only after the responder is
+  back, and it puts its kk1, or the next part of it, once in a period of its own. At a period of 200 ms on both
+  sides 32 replies take 6.4 s, enough for a round trip of up to 3 s. With slower circuits, or a responder with a
+  period some 30 times shorter than that of the initiator, the 32 replies may be over before the kk1 comes, and
+  messages go out under the session the initiator dropped.
 
 Rebuild:
 
@@ -916,8 +967,8 @@ Rebuild:
 - The driver closes over the reply timeout only when the same request is late on a second tick, at least half
   a period after the first. A process that stood still for 10 s (SIGSTOP, a frozen container) finds its
   requests late while the replies wait in the socket, and the mailbox no longer has the records in them.
-- After a failed send the replies that came before the end of the circuit are taken first, for at most half a
-  period.
+- After a failed send the replies the client had already read from the connection are taken first, for at most
+  half a period. Those still in the socket are gone: a failed write closes the connection.
 - A send waits at most 5 s for an entry that does not read (client.DefaultWriteTimeout); then it fails. The
   loop of the conversation stands in the send meanwhile, so the wait is half the reply timeout. The end of
   the conversation does not wait for it: Close closes the circuit from the goroutine of its caller.
@@ -1423,7 +1474,8 @@ Restart and exit:
   from the first circuit of the restarted side after the unlock, with the default -handshake-timeout
   of 60 s and stale bound of 90 s. A restarted initiator waits for the confirmed session of the
   contact to go stale (90 s) and for one more handshake timeout (60 s) plus the delivery, about
-  150 s; a restarted responder waits for the initiator to go stale and start over. Records of the
+  150 s, and the messages of the contact wait from the moment it opened the new kk1 (subsection
+  "Conversation"); a restarted responder waits for the initiator to go stale and start over. Records of the
   old session in the queue do not open and count as bad. An old kk1 replayed to a restarted
   responder opens again, since the identity is the same, but gives a session that is never
   confirmed; a mailbox that replays old kk1s after every fresh one delays the recovery for as long
