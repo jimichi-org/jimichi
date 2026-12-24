@@ -12,7 +12,7 @@ next to its key, and a client on another suite refuses to start.
 | Operation | GOST (crypto/gost) | Default suite (crypto/c25519) |
 |---|---|---|
 | Ephemeral pair | GOST R 34.10-2012, 256 bit, paramSetA (TC26) | X25519 |
-| Key agreement | VKO_GOSTR3410_2012_256 (R 50.1.113-2016; RFC 7836, 4.3.1), UKM from the transcript hash, then the KDF | X25519, then HKDF-SHA-256 with the transcript hash |
+| Key agreement | VKO_GOSTR3410_2012_256 (R 50.1.113-2016; RFC 7836, 4.3.1), UKM from the transcript hash, then the KDF; in the link handshake UKM=1, without this KDF | X25519, then HKDF-SHA-256 with the transcript hash; in the link handshake raw X25519, without this HKDF |
 | KEM | none, ErrNoKEM | ML-KEM-1024 (FIPS 203) |
 | KDF | KDF_GOSTR3411_2012_256 (R 50.1.113-2016; RFC 7836, 4.5) | HKDF-SHA-256 (RFC 5869) |
 | AEAD | Kuznyechik-MGM (R 1323565.1.026-2019), 16-byte nonce, 16-byte tag | XChaCha20-Poly1305, 24-byte nonce, 16-byte tag |
@@ -355,7 +355,8 @@ The GOST profile:
   more when at least one side uses a static key. gogost multiplies the shared point by the UKM
   in a separate scalar multiplication, and a wider factor would lengthen it. This holds for Agree;
   the link handshake calls NoiseDH, whose UKM is the constant 1, with the static keys of NK and KK
-  too, so there the recommendation is not followed.
+  too, so there the recommendation is not followed, deliberately: the argument and its limits are in
+  "Production Noise profile".
 - In MixKey the second secret takes the seed position. The function is the same, but the seed is
   not a public value here: this departs from the usual use of KDF_GOSTR3411_2012_256. The
   reasoning: HMAC is treated as a pseudorandom function in the key chain and as an extractor in
@@ -730,8 +731,54 @@ The engine validates names and sizes before allocating secrets:
 
 `NoiseDH` borrows live inputs and returns a fresh 32-byte secmem buffer. c25519 returns raw
 X25519, rejecting all-zero output. GOST returns validated VKO-2012-256 with fixed UKM=1,
-encoded `01 00 00 00 00 00 00 00`, without contextual UKM or an outer labeled KDF.
-[RFC 7836, section 4.3.1](https://www.rfc-editor.org/rfc/rfc7836.html#section-4.3.1)
+encoded `01 00 00 00 00 00 00 00`, without contextual UKM or an outer labeled KDF. This keeps
+the Noise DH signature (Noise, section 4.1): only the own private key and the peer public key; the
+public key is 64 bytes and the output 32, where Noise takes one DHLEN for both.
+
+UKM=1 in the link. [RFC 7836, section 4.3.1](https://www.rfc-editor.org/rfc/rfc7836.html#section-4.3.1)
+recommends a UKM of 64 bits or more when at least one party uses a static key, as in NK and KK. The
+departure is deliberate:
+
+| Argument | Source |
+|---|---|
+| The UKM is public: a UKM from the transcript would come from h, and in RFC 9189 it comes from randoms sent in the clear. It only diversifies the output: `K(x, y, u) = u * K(x, y, 1)`, where K is the point before the hash, since y * P lies in the subgroup of order q; this holds in gogost as well, which multiplies d * Q by cofactor * u. Whoever knows K under UKM=1, the default of RFC 7836, knows it under any u | the K formula and the default UKM = 1, RFC 7836, 4.3.1; RFC 9189, 8.3.1 |
+| Diversification keeps the KEK of a pair of static keys from being the same in every session: many keys under one KEK may reveal it | [RFC 4357](https://www.rfc-editor.org/rfc/rfc4357.html), 6.1 and 6.3 |
+| In the link a DH output is never a key: MixKey takes it as HKDF input keying material with ck as the salt, and keys come only from ck | [Noise](https://noiseprotocol.org/noise.html), 4.3 and 5.2 |
+| Only ss in KK has a constant output, and before it ck has already absorbed es with the initiator's fresh ephemeral key. Besides ss, ck takes es (needs the initiator's ephemeral or the responder's static private key), ee (needs an ephemeral private key) and se (needs the initiator's static or the responder's ephemeral private key), and in the hybrid c25519 link the ML-KEM secret between ee and se; the GOST link has no KEM. The transcript (the prologue with the header and the identities, the static and ephemeral keys, the ciphertexts) enters h, the AD of the handshake messages; Split derives the keys from ck alone | Noise, 5.2 and 7.5 |
+| Noise gets session uniqueness from one-time ephemeral keys and needs no explicit nonces | Noise, 15.3 |
+| In standard Noise_KK_25519 and in the c25519 link, ss is constant for a pair as well | Noise, 4.1 and 12.1 |
+| The GOST profiles of TLS 1.3 and IKEv2 take the x coordinate of (cofactor * d) * Q with neither VKO nor UKM, and the key schedule binds it to the session. DH in them is ephemeral (IKEv2 allows reuse of the exponentials, RFC 7296, 2.12), and their key schedules also mix explicit session randoms (Ni \| Nr in SKEYSEED, the ClientHello and ServerHello randoms in the transcript hash), which Noise replaces with one-time ephemeral keys: they show that such a schedule works without a UKM, are no precedent for static keys and a weaker analogy for Noise. A UKM from the session randoms appears in TLS 1.2, where the server key is static and the KEG output encrypts the premaster secret directly | [RFC 9367](https://www.rfc-editor.org/rfc/rfc9367.html), 6.1.1; [RFC 9385](https://www.rfc-editor.org/rfc/rfc9385.html), 6; key schedules: [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446.html), 7.1, [RFC 7296](https://www.rfc-editor.org/rfc/rfc7296.html), 2.12 and 2.14; [RFC 9189](https://www.rfc-editor.org/rfc/rfc9189.html), 8.3.1 |
+
+Limits:
+- The ss output is one per pair of nodes until either node restarts, in both dial directions. A
+  leak of the 32-byte ss output gives it for every link of that pair; with a UKM from the
+  transcript that leak would stay in one session. ss alone does not open a link: the keys of the
+  first KK message depend on es as well. It does forge the sender authentication of the first KK
+  message, which rests on ss (Noise, 7.7, property 1): with its own e the attacker computes es
+  itself and passes as either node of the pair to the other while their keys live. The handshake
+  still does not complete, because se needs the static key of the initiator or the ephemeral key
+  of the responder; the responder only sends the second message and holds an unconfirmed link, and
+  the first payload is zeros. With a UKM from the transcript that ss would fit no new message.
+- The shared point before the hash and d * Q, which gogost leaves on the heap ("Known gaps"), give
+  the VKO result for any UKM, so a UKM from the transcript would not confine a leak of them.
+- RFC 7836 gives no reason for the recommendation. The reason above is taken from RFC 4357, which
+  states it for a KEK from VKO GOST R 34.10-94 and key wrap; applying it to the recommendation of
+  RFC 7836 is an inference of this document.
+- The RFCs of the TLS 1.3 and IKEv2 profiles do not say why they have no UKM; the explanation by the
+  key schedule is an inference as well, and the link has no session randoms like theirs.
+- Disclosure of a link static key gives ss and the static half of es or se under any UKM, so UKM=1
+  changes nothing here. With the responder's key, es and ss of every recorded KK session to it open
+  the zero payload of the first message, and the attacker can pass as that node to every peer; with
+  the initiator's key, ss and se open nothing passively, but it can pass as the initiator. Recorded
+  transport keeps forward secrecy: ee needs an ephemeral private key, and the handshake releases
+  those when it is done.
+- The link key also works outside Noise: in the key pair check (`relay/keycheck`) and, with
+  -onion-rotate 0, in Agree of the circuit setup. Noise, 14 (Static key reuse) advises against it.
+  The outputs differ: Agree takes the UKM from the transcript hash and applies the KDF with a label.
+  The argument here does not cover this use.
+- The argument is informal. Noise requires the Gap-DH problem to be hard for the DH function; for
+  hashed VKO this is an assumption. The models in formal/ do not cover the link handshake
+  ([formal/README.md](../../formal/README.md)).
 
 `NoiseKDF2(ck, input)` takes a live 32-byte ck and nil or a live 32-byte input. Released,
 non-nil empty and incorrectly sized inputs fail. Inputs are unchanged; outputs are distinct
@@ -1484,9 +1531,9 @@ The measure secret (secmem.Secret over runtime/secret):
   of 4 is cleared inside VKO.
 - In Agree the UKM for VKO is the first 8 bytes of the transcript hash as a little-endian number,
   zero replaced by one; the whole hash seeds the KDF. NoiseDH, the DH of the link handshake, uses
-  the constant 1. The technique of Agree follows KEG (RFC 9189, section 8.3.1), where the UKM is the
-  first 16 bytes of a hash and zero is replaced by one in the same way. The provider takes no other
-  UKM length.
+  the constant 1. Agree is not KEG (RFC 9189, section 8.3.1): there the UKM also comes from the start
+  of a hash, but it is 16 bytes as a big-endian number, and the KDF takes the next 8 bytes, not the
+  whole hash. Replacing zero by one is the same. The provider takes no other UKM length.
 - Signing feeds the Streebog digest in gogost's byte order. Only this system verifies the
   signatures, so interoperability with other implementations is not claimed.
 - c25519: golang.org/x/crypto (curve25519, chacha20poly1305, hkdf). Ed25519 signing follows

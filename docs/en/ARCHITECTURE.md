@@ -237,9 +237,9 @@ Noise_<NN|NK|KK>_JimichiVKO1_JimichiKuznyechikMGM_Streebog256
 The first name is the hybrid link, the default on c25519; the second is the same suite with the KEM
 of the link off; the third is GOST, which has no KEM. The combinations are custom; no stock Noise wire
 interoperability is claimed. GOST additionally
-uses VKO with UKM=1 and separate public-key and agreement-output sizes. End-to-end KK retains its
-legacy contextual formulas and exact card, record, SID, Split and ratchet bytes; the link profile
-does not fall back to those formulas.
+uses VKO with UKM=1 (the argument is in CRYPTO, "Production Noise profile") and separate public-key
+and agreement-output sizes. End-to-end KK retains its legacy contextual formulas and exact card,
+record, SID, Split and ratchet bytes; the link profile does not fall back to those formulas.
 
 | Mode | Use | Pre-messages | Initiator | Responder |
 |---|---|---|---|---|

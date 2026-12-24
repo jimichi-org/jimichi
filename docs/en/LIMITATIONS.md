@@ -328,8 +328,9 @@ English | [Русский](../ru/LIMITATIONS.md)
   in the separate compatible profile of the classical end-to-end KK with exact previous bytes; the hybrid
   end-to-end handshake runs through the production profile. c25519 uses the custom JimichiXChaChaPoly name,
   and the hybrid handshake adds the hfs modifier and 25519+MLKEM1024 to it; GOST combines JimichiVKO1,
-  JimichiKuznyechikMGM and Streebog256, VKO with UKM=1 and separate public-key and agreement-output sizes.
-  The combinations are custom; stock Noise interoperability is not claimed (CRYPTO).
+  JimichiKuznyechikMGM and Streebog256, VKO with UKM=1 (a departure from the recommendation of RFC 7836,
+  4.3.1, argued in CRYPTO) and separate public-key and agreement-output sizes. The combinations are
+  custom; stock Noise interoperability is not claimed (CRYPTO).
 - A noisevectors build runs Cacophony through public NewNoise and SplitTransport and production
   initialisation, hashing, KDF, CipherState and Split. The adapter changes only deterministic
   ephemeral generation, standard ChaChaPoly and cipher metadata. This checks the real transitions,
