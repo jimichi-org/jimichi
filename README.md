@@ -153,6 +153,7 @@ Relay clocks are a setting, so that their price can be measured. The full list i
 |---|---|
 | [RESULTS](docs/en/RESULTS.md) | every series with its bounds: [the attack](docs/en/RESULTS.md#results), [network profiles](docs/en/RESULTS.md#network-profile-results), [timing mark](docs/en/RESULTS.md#timing-mark-results), [key memory](docs/en/RESULTS.md#cooperative-key-memory-results), [node observations](docs/en/RESULTS.md#controlled-node-observations), [client container](docs/en/RESULTS.md#client-container-results), [performance](docs/en/RESULTS.md#performance-results); [how to reproduce](docs/en/RESULTS.md#reproduce) |
 | [ARCHITECTURE](docs/en/ARCHITECTURE.md) | components, cell format, how a chain is built, [package layout](docs/en/ARCHITECTURE.md#package-layout) |
+| [PROTOCOL](docs/en/PROTOCOL.md) | the wire formats byte by byte, states, refusals, test vectors |
 | [THREAT_MODEL](docs/en/THREAT_MODEL.md) | assets, adversaries, deniability |
 | [CRYPTO](docs/en/CRYPTO.md) | the two suites, c25519 by default and GOST, and the handshakes |
 | [EXPERIMENT](docs/en/EXPERIMENT.md) | the attack, metrics, method of every block |

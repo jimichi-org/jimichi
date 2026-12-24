@@ -618,7 +618,7 @@ English | [Русский](../ru/LIMITATIONS.md)
 - The end-to-end layer is a Noise-shaped machine, not an instance of Noise; the symbolic model of
   the KK handshake over CryptoProvider ([formal/README.md](../../formal/README.md)) takes perfect
   primitives and two records in each direction, and the GOST composition is checked by a harness
-  matched on c25519 (CRYPTO).
+  matched on c25519 and by a separate Python implementation (CRYPTO).
 - Deniable authentication between clients is offline only (THREAT_MODEL, "Deniability"). Not
   claimed: online deniability, against a judge acting together with the recipient during the
   session; deniability of metadata: the mailbox sees which circuit puts a record into which queue

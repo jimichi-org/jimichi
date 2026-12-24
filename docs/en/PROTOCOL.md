@@ -1,0 +1,538 @@
+# Protocol
+
+English | [Русский](../ru/PROTOCOL.md)
+
+What goes over the wire, byte by byte, and what a side must refuse: enough to write another node or
+client that works with this one. The reasons are in [ARCHITECTURE](ARCHITECTURE.md) and
+[CRYPTO](CRYPTO.md), the threats in [THREAT_MODEL](THREAT_MODEL.md). Values to check an
+implementation against: "Test vectors" at the end.
+
+| Layer | Between | Unit | Version now |
+|---|---|---|---|
+| link | neighbours | handshake message of 2112 or 528 bytes, frame of 528 | 5 hybrid, 4 classical |
+| cell | client and the nodes of a circuit | 512 bytes | 2 |
+| mailbox | client and the exit | request of 427 bytes, reply of 396 | 1 |
+| end-to-end | two clients | record of 392 bytes | card 1, prologue 1 |
+
+- Not here: how a client gets the keys of the nodes (certificates, descriptors, roster, mirror:
+  ARCHITECTURE, "Formats") and the client container (ARCHITECTURE, "Client container").
+- The end-to-end section describes the layer as it is now. It will change: a session has to outlive
+  silent circuits ([#264](https://github.com/jimichi-org/jimichi/issues/264)) and its handshake is to
+  become hybrid ([#258](https://github.com/jimichi-org/jimichi/issues/258)), the latter with a new
+  version of the card.
+- No version is negotiated at any layer. A side that reads another version refuses.
+
+## Conventions
+
+| Notation | Meaning |
+|---|---|
+| `a \|\| b` | concatenation |
+| `u8`, `u16be`, `u32be`, `u64be`, `u64le` | an unsigned integer of that width, big or little endian |
+| `0^n` | n zero bytes |
+| `x[a:b]` | bytes a to b - 1, counted from zero |
+| `H`, `HMAC(key, data)` | the hash of the suite and HMAC over it |
+| P | the length of a public key of the suite |
+
+All integers are big endian except the frame number inside a link nonce and the numbers of the GOST
+curve.
+
+### Suites
+
+A network uses one suite. Its name is not sent; it enters every key.
+
+| | c25519 | gost |
+|---|---|---|
+| suite byte in a card | 2 | 1 |
+| private key | 32 bytes, any | 32 bytes, d little endian, 0 < d < q |
+| public key, P | X25519 (RFC 7748), 32 | the point d·G on id-tc26-gost-3410-2012-256-paramSetA (RFC 7836, A.2) in Weierstrass form, x little endian \|\| y little endian, 64 |
+| `DH(d, Q, ukm)` | X25519(d, Q), ukm unused | VKO_GOSTR3410_2012_256 (RFC 7836, 4.3.1): Streebog-256 of x \|\| y, both little endian, of the point 4·(ukm·(d·Q)) |
+| H | SHA-256 | Streebog-256 (RFC 6986) |
+| AEAD | XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03), nonce 24 | Kuznyechik in MGM (RFC 9058), nonce 16 with the top bit 0 |
+| tag | 16, after the ciphertext | 16, after the ciphertext |
+| KEM | ML-KEM-1024 (FIPS 203), in the link only | none |
+
+ukm is 8 bytes read as a little endian number; zero counts as one. RFC 7836 writes the factor 4·ukm·d
+modulo q. For a point of the prime order subgroup it is the same; a point with a component of order 2
+or 4 gives another result, so a side that reduces does not agree with one that does not.
+
+A public key from outside is refused when:
+
+| Suite | Refused |
+|---|---|
+| c25519 | length not 32; an all-zero X25519 result. The top bit and values from p up are taken as RFC 7748 says |
+| gost | length not 64; a coordinate not below p; a point off the curve; a point of order 2 or 4 |
+
+Keys enter the transcripts as the bytes received, so another encoding of the same point gives other
+keys.
+
+### Key derivation
+
+Everything but the link handshake derives keys this way.
+
+```
+label(purpose)    = "jimichi/v2/" || suite || "/" || purpose           suite: "c25519" or "gost"
+T(name, p1..pn)   = "jimichi/v2/" || suite || "/transcript/" || name || 00 || u8(n)
+                    || u16be(len(p1)) || p1 || ... || u16be(len(pn)) || pn
+th                = H(T(name, p1..pn))
+```
+
+n is 1 to 255 and no part is empty.
+
+| Operation | c25519 | gost |
+|---|---|---|
+| `Agree(d, Q, th)` | `HMAC(HMAC(th, DH(d, Q)), label("agree") \|\| 00 \|\| th \|\| 01)` | `KDF(DH(d, Q, th[0:8]), label("agree"), th)` |
+| `Mix(ck, s, th)` | `HMAC(HMAC(ck, s), label("mix") \|\| 00 \|\| th \|\| 01)` | `KDF(ck, label("mix"), th \|\| s)` |
+| `Derive(k, purpose, th, size)` | `HMAC(k, label(purpose) \|\| 00 \|\| th \|\| 01)[0:size]` | `KDF(k, label(purpose), th)[0:size]` |
+
+`KDF(k, l, seed) = HMAC(k, 01 || l || 00 || seed || 01 00)`, KDF_GOSTR3411_2012_256 of RFC 7836, 4.5.
+Size is 32 where it is not given.
+
+## Link
+
+One TCP connection between neighbours: a handshake of one message each way, then frames. The
+initiator is the side that dialled. A link carries one circuit.
+
+### First message
+
+```
+u8 version | u8 mode | u8 n | address, n bytes | Noise message
+```
+
+| Mode | Pattern | Used | Address |
+|---|---|---|---|
+| 0 | NN | only where both sides allow links without authentication | n = 0 |
+| 1 | NK | a client to its entry | n = 0 |
+| 2 | KK | a node to a node | the initiator's address from the roster, n = 1 to 64 |
+
+| Version | Handshake | Size of each message | Suite |
+|---|---|---|---|
+| 5 | hybrid, hfs with ML-KEM-1024 | 2112 | c25519 |
+| 4 | classical | 528 | gost; c25519 with the KEM of the link off |
+
+The address is `host:port`, at most 64 bytes, in one spelling; any other is refused.
+
+| Part | Spelling |
+|---|---|
+| IPv4 host | four decimal numbers without leading zeroes; never as IPv6 (`::ffff:a.b.c.d`) |
+| IPv6 host | the canonical form of RFC 5952, without a zone, in square brackets; nothing else stands in brackets |
+| DNS name | labels of a-z, 0-9 and the hyphen joined by dots, none empty, none starting or ending with a hyphen, the last neither all digits nor starting with 0x; no dot at the end |
+| port | decimal, 1 to 65535, without a sign or leading zeroes |
+
+The address names the key the responder should expect and proves nothing.
+
+The second message is a Noise message with no header, of the same size.
+
+### Handshake
+
+Noise (revision 34) with these names. The cipher and, on gost, the DH and the hash are not those of
+the Noise specification, so stock libraries do not fit without a change. The hfs patterns follow the
+extension [noise_hfs_spec](https://github.com/noiseprotocol/noise_hfs_spec), revision 1; the order of
+KKhfs is the one below and not that of its table (CRYPTO, "Hybrid link handshake").
+
+```
+Noise_<NN|NK|KK>hfs_25519+MLKEM1024_JimichiXChaChaPoly_SHA256
+Noise_<NN|NK|KK>_25519_JimichiXChaChaPoly_SHA256
+Noise_<NN|NK|KK>_JimichiVKO1_JimichiKuznyechikMGM_Streebog256
+```
+
+| Pattern | Pre-messages | First | Second |
+|---|---|---|---|
+| NN | | e | e, ee |
+| NK | <- s | e, es | e, ee |
+| KK | -> s, <- s | e, es, ss | e, ee, se |
+| NNhfs | | e, e1 | e, ee, ekem1 |
+| NKhfs | <- s | e, es, e1 | e, ee, ekem1 |
+| KKhfs | -> s, <- s | e, es, e1, ss | e, ee, ekem1, se |
+
+| Step | Computation |
+|---|---|
+| start | h = H(name), as every name is longer than 32 bytes; ck = h; no key; then MixHash(prologue) and MixHash of the static keys of the pre-messages, the initiator's first |
+| MixHash(d) | h = H(h \|\| d) |
+| MixKey(x) | prk = HMAC(ck, x); ck = HMAC(prk, 01); k = HMAC(prk, ck \|\| 02) with the new ck; n = 0 |
+| Enc(d) | without a key d itself, else AEAD(k, nonce(n), d, associated data h) and n = n + 1; then MixHash of the result |
+| e | a fresh public key as it is; MixHash |
+| ee, es, se, ss | MixKey(DH(own, theirs, 01 \|\| 0^7)); the first letter is the initiator's key, the second the responder's |
+| e1 | the initiator sends Enc(ek) of a fresh ML-KEM-1024 pair |
+| ekem1 | the responder encapsulates to ek and sends Enc(ct); then both MixKey(K). The key of Enc is the one before MixKey |
+| payload | Enc of zero bytes that fill the message to its size |
+| Split | prk = HMAC(ck, empty); i2r = HMAC(prk, 01); r2i = HMAC(prk, i2r \|\| 02) |
+
+`nonce(n)` is zeroes followed by u64le(n), to the nonce length of the suite.
+
+```
+prologue = "jimichi/link/v1/" || suite || "/" || <"nn"|"nk"|"kk"> || 00 || 02
+           || u16be(len(header)) || header
+           || 01 || u16be(len(idI)) || idI || 02 || u16be(len(idR)) || idR
+```
+
+- header is `version | mode | n | address`, 02 is the cell version.
+- idI and idR are the identity keys of the initiator and the responder: the signing keys their
+  certificates certify, 32 bytes on c25519 and 64 on gost. idI is empty in NN and NK, idR in NN.
+  Without node authentication an identity is empty on both sides. The sides do not tell each other
+  what they put here: a difference is a failed handshake.
+
+Sizes, with D the length of the header:
+
+| | NN | NK, KK |
+|---|---|---|
+| zero bytes, first message, classical | 528 - D - P | 528 - D - P - 16 |
+| zero bytes, first message, hybrid | 2112 - D - 32 - 1568 | 2112 - D - 32 - 1584 - 16 |
+| zero bytes, second message, classical | 528 - P - 16 | 528 - P - 16 |
+| zero bytes, second message, hybrid | 2112 - 32 - 1584 - 16 | 2112 - 32 - 1584 - 16 |
+
+### Frames
+
+A frame is a cell under the key of its direction, i2r from the initiator and r2i from the responder:
+`AEAD(key, nonce(n), cell, no associated data)`, 528 bytes. n starts at zero in each direction and
+grows by one per frame; it is not sent.
+
+Link padding is a frame whose cell starts with 02 04; the sender leaves the rest zero. The receiver
+drops it after opening it.
+
+### States
+
+| Side | State | Event | Next |
+|---|---|---|---|
+| initiator | start | wrote the first message | waits for the second |
+| initiator | waits | the second message opened, its payload is zeroes | open: may write and read |
+| responder | start | read 3 bytes of a known version and mode with a fitting n | reads the rest |
+| responder | reads | the first message opened, its payload is zeroes | writes the second, then unconfirmed |
+| responder | unconfirmed | a frame opened, padding included | open |
+| either | any | a refusal, a short read or write, a deadline | closed for good |
+
+An unconfirmed responder reads and does not write: a first message of KK or NK can be a copy, and
+only the first frame proves that the initiator holds the keys.
+
+### Refusals
+
+The answer to each is to close the connection. Nothing is written before that and no reason is given.
+
+| Who | What |
+|---|---|
+| responder, after 3 bytes | another version; mode above 2; n above 64; n = 0 in mode 2 or n > 0 in modes 0 and 1 |
+| responder | an address out of form or not in its roster; mode 0 where it is not allowed; mode 1 or 2 without a static key of its own |
+| responder | a bad ephemeral key; ek that fails the modulus check of FIPS 203, 7.2; a tag that does not verify; a payload that is not zeroes |
+| initiator | a bad ephemeral key; a tag that does not verify; a payload that is not zeroes. A hybrid initiator does not try another second message: its ML-KEM key serves one |
+| both | a frame that does not open: altered, copied, lost, reordered or of the other direction |
+| both | a message or a frame cut short |
+
+A side never tries again with a weaker mode or without the KEM.
+
+## Cell
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | version, 2 |
+| 1 | 1 | kind: 1 data, 3 control, 4 link padding |
+| 2 | 8 | circuit, the identifier on this link |
+| 10 | 8 | counter |
+| 18 | 494 | body |
+
+Payload and cover have one kind. Kind 2 is not used and is refused.
+
+The nonce of a layer comes from the direction (0 forward, 1 backward), the circuit and the counter:
+
+| Suite | Nonce |
+|---|---|
+| c25519 | `u8(direction) \|\| u64be(circuit) \|\| u64be(counter) \|\| 0^7` |
+| gost | `u64be(counter + direction·2^62) \|\| u64be(circuit)` |
+
+A counter is below 2^62; a cell with a larger one does not open. Counter arithmetic below is modulo
+2^62.
+
+## Circuit setup
+
+The client picks hops 0 to h - 1, the last one the exit, and a random 64-bit identifier link_i for the
+link into each. One control cell then builds the whole circuit. A cell carries at most 4 hops on
+c25519 and 3 on gost.
+
+### Keys of a hop
+
+The client makes a fresh pair (e_i, E_i) for each hop; O_i is the hop's onion key and id_i its identity
+key.
+
+```
+th_i     = H(T("setup", 02, u8(i), u64be(link_i), O_i, E_i [, id_i]))
+s_i      = Agree(e_i, O_i, th_i)  at the client,  Agree(o_i, E_i, th_i)  at the node
+setup_i  = Derive(s_i, "setup", th_i)              the key of the setup layer
+cell_i   = Derive(s_i, "cell", th_i)               the key of the data cells, both directions
+tag_i    = Derive(s_i, "setup/replay", th_i, 16)   the node only
+f_i, b_i = Derive(s_i, "counter/fwd" and "counter/bwd", th_i, 8), u64be, the top two bits cleared
+```
+
+The part id_i is there when nodes are authenticated and is left out, not sent empty, otherwise.
+
+### Layer
+
+A layer is `E_i || AEAD(setup_i, nonce, plain_i, associated data 02 03 u8(i))`, the nonce forward for
+link_i and counter 0.
+
+| Offset in plain_i | Size | Field |
+|---|---|---|
+| 0 | 1 | 1: there is a next hop; 0: this is the exit |
+| 1 | 64 | address of the next hop: not empty, no zero byte inside, zeroes behind it to the end of the field; at the exit zeroes only |
+| 65 | 8 | link_(i+1), any value; at the exit the counter of the first forward cell, f_0 + ... + f_(h-2), below 2^62 |
+| 73 | the rest | the layer of the next hop; at the exit random bytes |
+
+- The first 73 bytes have this one encoding. A node refuses a layer with any other, and a client builds
+  none with a zero byte in an address.
+- Layer i has 494 - i·(P + 89) bytes, so layer 0 fills the body.
+- The client writes the cell with kind 3, circuit link_0 and counter 0. In a control cell the counter
+  is the hop index.
+
+### Node
+
+On a control cell that arrives on link L with identifier c and counter i:
+
+1. L already carries a circuit: drop the cell, keep the link.
+2. i must be below 8 and layer i longer than P + 16 bytes.
+3. Derive the keys from the first P bytes of the body and open the first 494 - i·(P + 89) bytes. A
+   node that rotates its onion key tries the current one and the one before. The first 73 bytes must be
+   in their one encoding ("Layer").
+4. tag_i must be new for that onion key. Remember it as long as the key lives, whatever happens next.
+5. c must not be in use at the node.
+6. At the exit the circuit is up. Otherwise connect to the next address, make a link, and send the
+   control cell: circuit link_(i+1), counter i + 1, body plain_i[73:] and random bytes up to 494.
+
+A node with a roster connects only to its members, by KK, and compares the address with theirs byte
+for byte. Any failure in steps 2 to 6 closes L without an answer. So do two limits of the node's own:
+setups that come too fast from one address, checked before step 2, and no room for another tag in step 4
+(ARCHITECTURE, "Node limits"). The client gets no confirmation of a setup: the first reply is one.
+
+## Data cells
+
+### Forward
+
+The client numbers its data cells n = 0, 1, 2, ..., below 2^60. The counter on the link into hop i is
+`v_i = n + f_0 + ... + f_(i-1)`, so v_0 = n.
+
+```
+frame   = u16be(length, 0x8000 added for cover) || payload || random bytes, 494 - 16·h bytes in all
+body_h  = frame
+body_i  = AEAD(cell_i, nonce(forward, link_i, v_i), body_(i+1), associated data 02 01 u64be(v_i) u8(i))
+```
+
+for i from h - 1 down to 0. The client sends circuit link_0, counter n, body_0. A payload has at most
+492 - 16·h bytes; a cover cell has none.
+
+| Hop | Does |
+|---|---|
+| i < h - 1 | opens the first 494 - 16·i bytes of the body with the circuit and the counter v of the header; sends circuit link_(i+1), counter v + f_i, the opened bytes and 16·(i + 1) random ones |
+| h - 1 | opens its layer and reads the frame |
+
+Bytes behind a layer are filler: no key covers them, and a node drops them.
+
+### Backward
+
+The exit answers every data cell it takes with one cell, cover with cover, and numbers them
+r = 0, 1, 2, ....
+
+```
+w_(h-1)  = r + b_(h-1),   w_i = w_(i+1) + b_i          the counter on the link into hop i
+layer_(h-1) = AEAD(cell_(h-1), nonce(backward, link_(h-1), w_(h-1)), frame, 02 01 u64be(w_(h-1)) u8(h-1))
+layer_i     = AEAD(cell_i, nonce(backward, link_i, w_i), layer_(i+1), 02 01 u64be(w_i) u8(i))
+```
+
+- The frame has the form and the length of a forward one. A payload that does not fit goes as cover.
+- Hop i takes the first 494 - 16·(i + 1) bytes of the body that came, adds its layer, fills the body
+  to 494 with random bytes and sends circuit link_i, counter w_i.
+- The client opens layers 0 to h - 1, the counter for hop i + 1 being w_i - b_i; what is left after hop
+  h - 1 is r.
+
+### Order and refusals
+
+Counters on a link follow one after another, separately each way. Whoever takes the first one as it
+comes takes every next one plus one. Two sides know the first: the exit forward, from its setup layer,
+and the client backward, r = 0.
+
+| Where | What | Outcome |
+|---|---|---|
+| node, forward | another version or kind; an unknown circuit, or one of another link | dropped |
+| node, forward | the layer does not open; at the exit a length past the frame, or cover with a length | dropped, the expected counter stays |
+| node, forward | the layer opens and the counter is not the next | the circuit closes |
+| node, backward | another version, a kind other than data, a counter that is not the next | the circuit closes; the node cannot check more |
+| node | no room in a queue, a failed write | the circuit closes |
+| client | another version, kind or circuit; a layer that does not open; r not the next; r not below the number of cells sent | the circuit closes |
+
+A circuit closes by closing its links; there is no message for it. A node that loses either link closes
+the other.
+
+### Limits of a node
+
+The numbers are the node's own and are not sent; here are the defaults (ARCHITECTURE, "Node limits").
+
+| What | Default | Outcome |
+|---|---|---|
+| no circuit on a link by a deadline after its handshake | 10 s | the link closes |
+| no circuit on a link within its first frames; every frame counts, link padding and dropped cells too, and the setup is one of them | 8 | the link closes |
+| frames of one link, one way, above a rate: twice one per sending period of the node, after a burst; no rate at a node without a period | 10.5 per second at a period of 190 ms, burst 162 | a frame over the rate waits, the link is not read meanwhile, no frame is lost and the reading node closes nothing for the rate |
+| a circuit without a cell either way; link padding does not count | 5 min | the circuit closes |
+| age of a circuit | 24 h | the circuit closes |
+
+So a side that dials sends the setup as its first frame, and then on average no more than one cell per
+period of the node: faster ones fill its queues, which closes the circuit. A sender whose frames wait
+sees only that its writes block. If it has a write deadline of its own, as a node does, a write blocked
+past it fails and the sender closes the circuit: a neighbour whose period is shorter than half of the
+reader's loses circuits this way (ARCHITECTURE, "Node limits").
+
+## Mailbox
+
+An exit that is a mailbox reads the payload of a data cell as a request and answers with a reply.
+
+Whoever holds the fetch capability F, 16 random bytes, takes records from a queue; whoever knows its
+identifier `Q = H(T("mailbox/queue", F))[0:16]` puts records into it.
+
+| Request, 427 bytes | Size | Field |
+|---|---|---|
+| 0 | 1 | version, 1 |
+| 1 | 2 | tag, u16be: the number of the request on its circuit modulo 2^16 |
+| 3 | 16 | F of the queue to fetch from; zeroes: no fetch |
+| 19 | 16 | Q of the queue to put into; zeroes: no put |
+| 35 | 392 | record; zeroes without a put |
+
+| Reply, 396 bytes | Size | Field |
+|---|---|---|
+| 0 | 1 | version, 1 |
+| 1 | 2 | tag of the request; 0 when the request is shorter than 3 bytes |
+| 3 | 1 | status |
+| 4 | 392 | record or zeroes |
+
+| Status | Meaning |
+|---|---|
+| 0x80 | the request was refused as a whole; no other bit is set |
+| bits 0 and 1 | 0 no put asked, 1 stored, 2 no room for the record, 3 no room for a new queue |
+| 0x04 | the record is the head of the queue, and the mailbox has forgotten it |
+| 0x78 | zero |
+
+The mailbox:
+
+- refuses a request of another length or version;
+- binds a circuit to the queue of its first fetch and to the queue of its first put, and refuses a
+  request that names another one in either field;
+- does the put first and then the fetch, in order of arrival within a queue; a fetch makes no queue;
+- forgets a record after its lifetime, by default 5 minutes. A fetched record is gone even if the reply
+  is lost.
+
+The client matches a reply to its oldest request without one. It refuses a reply of another length or
+version; a status with a bit of 0x78, or 0x80 with any other bit; a record that is not zeroes without
+0x04; another tag; 0x80; a put outcome other than what the request asked for (0 with a put, 1 to 3
+without); 0x04 without a fetch. After a refused reply the outcome of the put is unknown and the circuit
+stays. When the length, the version, the status bits and the empty record are in order and the reply is
+refused for the rest, a record under 0x04 still goes to the session: the mailbox has already forgotten
+it, and the session checks it by itself.
+
+## End-to-end records
+
+The layer as it is now; see the note at the top on what will change.
+
+### Card
+
+What two people exchange before they talk, by means outside this protocol:
+
+```
+01 | u8 suite | u8 n | address of the mailbox, n bytes | Q, 16 bytes | static key, P bytes
+```
+
+As text: `<suite>:<base64 with padding>`. Only this one spelling is taken: no bytes after the key, the
+address in its form (see "First message"), Q not all zeroes, the suite in the prefix and in the card the
+same. A static key the suite refuses is refused with its card.
+
+The side whose static key is smaller, byte by byte, is the initiator. Equal keys or equal queues are
+refused.
+
+### Record
+
+Every record has 392 bytes; the mailbox sees the first byte, and in a data record the number.
+
+| Record | Bytes |
+|---|---|
+| kk1 | `01 \|\| E_I \|\| c1` |
+| kk2 | `02 \|\| E_R \|\| c2` |
+| data | `03 \|\| u32be(n) \|\| AEAD(mk_n, 0^nonce, inner, associated data 03 u32be(n))` |
+
+### Handshake
+
+KK of Noise over the derivation of this document and not that of the link. MixHash(d) is
+`h = H(T("noise/hash", h, d))`.
+
+| Step | Computation |
+|---|---|
+| start | `h = H(T("noise/e2e/kk", 01, card of the initiator, card of the responder))`; MixHash(S_I); MixHash(S_R) |
+| kk1 | MixHash(01); MixHash(E_I); es, ss; c1 = Seal |
+| kk2 | MixHash(02); MixHash(E_R); ee, se; c2 = Seal |
+| a DH token | `th = H(T("noise/dh", h, u8(token)))`; `s = Agree(own, theirs, th)`; the first time ck = s, later `ck = Mix(ck, s, th)`. Tokens: ee 3, es 4, se 5, ss 6 |
+| Seal | `k = Derive(ck, "noise/key", H(T("noise/key", h)))`; `c = AEAD(k, 0^nonce, 0^(375 - P), associated data h)`; MixHash(c) |
+| Split | `th = H(T("noise/split", h))`; `i2r = Derive(ck, "noise/split/i2r", th)`, `r2i = Derive(ck, "noise/split/r2i", th)`; SID = h |
+
+### Ratchet
+
+Each direction d (1 from the initiator, 2 from the responder) has a chain key, at first i2r or r2i, and
+a number n from zero:
+
+```
+th_n   = H(T("e2e/step", SID, u8(d), u32be(n)))
+mk_n   = Derive(ck_n, "e2e/step/key", th_n)
+ck_n+1 = Derive(ck_n, "e2e/step/next", th_n)
+
+inner  = u8 flags || u16be(length) || body || zeroes, 371 bytes
+```
+
+| Flags | Record |
+|---|---|
+| 0 | a message, 0 to 368 bytes |
+| 1 | a dummy, length 0 |
+| 3 | a dummy that asks for a record; only from a responder not yet confirmed |
+
+Numbers end at 2^32 - 2; after that the initiator starts a new handshake.
+
+### States
+
+| Side | State | Event | Next |
+|---|---|---|---|
+| initiator | handshaking | puts kk1 until it is stored | waits for kk2 for 60 s, then a new kk1 with a fresh E_I |
+| initiator | handshaking | kk2 opened | established: puts a data record at once, a dummy if there is no message |
+| responder | none, unconfirmed or stale | a new kk1 opened | established, not confirmed: puts kk2 until it is stored or a data record came; may send dummies, each with flags 3 |
+| responder | not confirmed | a data record opened | confirmed: may send messages |
+| responder | confirmed | a new kk1 opened | refuses it and keeps the session |
+| both | established or confirmed | no record of the peer opened for 90 s of answered fetches | stale: seals nothing |
+| initiator | stale, or out of numbers | | handshaking with a new kk1 |
+| both | stale | a record opened | as before it went stale |
+
+A side that is not sure a record was stored puts the same bytes again, and the receiver drops the copy
+by its number. A message whose outcome stays unknown is sealed again as a new record, so it can arrive
+twice.
+
+### Refusals
+
+None of these changes the session, and the peer is told nothing.
+
+| Record | Refused |
+|---|---|
+| any | a length other than 392; a first byte other than 1, 2 or 3; kk1 at an initiator, kk2 at a responder; a data record without a session |
+| kk1 | the bytes of the accepted one, as a copy; an E_I among those of the last 64 that opened, as a replay; a bad key; a tag; a payload that is not zeroes |
+| kk2 | after the session is up; a bad key; a tag; a payload that is not zeroes. The initiator goes on waiting for the genuine one |
+| data | a number below the next expected: a copy or a late one, the keys are gone; a number more than 64 above it; a tag |
+| inner | flags other than 0, 1 and 3; 3 from the initiator; a length above 368; a dummy with a length; bytes after the body that are not zeroes |
+
+To take a record with a number above the expected one, step the chain on to it on a copy and keep the
+result only if the record opens. The numbers in between are lost.
+
+## Test vectors
+
+The messages come from separate implementations in Python and not from the code under test, the
+primitives from published sets and the examples of their standards. The exception is
+XChaCha20-Poly1305: one case is the example of its draft, the other 70 come from a separate
+implementation in Python, and no published set is run.
+
+| File | What it holds |
+|---|---|
+| [link/testdata/link.json](../../link/testdata/link.json) | the three modes of the three links: keys, prologue, both messages, h, the Split keys, two frames each way |
+| [noise/testdata/hybrid.json](../../noise/testdata/hybrid.json) | the hybrid patterns step by step, with the ML-KEM values the link vectors use |
+| [wire/testdata/chain.json](../../wire/testdata/chain.json) | three circuits, the longest of each suite among them: the keys of every hop, the setup cell on every link, data and cover cells both ways on every link |
+| [e2e/vectors_test.go](../../e2e/vectors_test.go) | the card, the handshake and the first records with every value in between; the records as hashes |
+| [mailbox/codec_test.go](../../mailbox/codec_test.go) | queue identifiers and the layout of requests and replies |
+| [crypto/c25519/testdata](../../crypto/c25519/testdata) | Wycheproof for X25519, Ed25519 and ML-KEM-1024; XChaCha20-Poly1305: the example of its draft and cases of a separate Python implementation, among them ones that must not open |
+| [crypto/providertest](../../crypto/providertest) | Agree, Mix and Derive on both suites; public keys that must be refused (points.go) |
+
+An implementation that reproduces link.json and chain.json talks to the nodes; with the values of
+vectors_test.go it talks to a client.

@@ -153,6 +153,7 @@ bash scripts/sweep.sh -set paced -flows 10 -duration 30s -repeats 3 -bins 10ms,1
 |---|---|
 | [RESULTS](docs/ru/RESULTS.md) | все серии с границами: [атака](docs/ru/RESULTS.md#результаты), [профили сети](docs/ru/RESULTS.md#результаты-профилей-сети), [временная метка](docs/ru/RESULTS.md#результаты-временной-метки), [память ключей](docs/ru/RESULTS.md#результаты-кооперативной-проверки-памяти-ключей), [наблюдения узлов](docs/ru/RESULTS.md#кооперативные-наблюдения-узлов), [контейнер клиента](docs/ru/RESULTS.md#результаты-контейнера-клиента), [производительность](docs/ru/RESULTS.md#результаты-производительности); [как воспроизвести](docs/ru/RESULTS.md#воспроизведение) |
 | [ARCHITECTURE](docs/ru/ARCHITECTURE.md) | компоненты, формат ячейки, как строится цепочка, [раскладка пакетов](docs/ru/ARCHITECTURE.md#раскладка-пакетов) |
+| [PROTOCOL](docs/ru/PROTOCOL.md) | форматы на проводе байт за байтом, состояния, отказы, контрольные примеры |
 | [THREAT_MODEL](docs/ru/THREAT_MODEL.md) | активы, нарушители, отрицаемость |
 | [CRYPTO](docs/ru/CRYPTO.md) | два набора, c25519 по умолчанию и ГОСТ, и рукопожатия |
 | [EXPERIMENT](docs/ru/EXPERIMENT.md) | атака, метрики, методика каждого блока |

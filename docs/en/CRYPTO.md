@@ -425,7 +425,13 @@ or PasswordKey, and the source checks of noise, e2e and conversation hold this.
   both suites (e2e/vectors_test.go, noise/vector_test.go), with the intermediate values and the
   way to recompute them in the comment. The c25519 values come from a separate Python
   implementation, the GOST values from a composition harness over the providers that matched the
-  Python one byte for byte on c25519; every GOST primitive is held by a standard example as well.
+  Python one byte for byte on c25519; every GOST primitive is held by a standard example as well. A
+  separate Python implementation of both suites, with Streebog, Kuznyechik, MGM and VKO written from
+  the standards, has since given the same values. Its Streebog tables and curve parameters are those
+  of gogost, held by the examples of the standards.
+- The same implementation gave the whole messages of the link (link/testdata/link.json) and of the setup
+  and data cells on every link of a circuit (wire/testdata/chain.json), on both suites. The formats and
+  the list of all vectors are in [PROTOCOL](PROTOCOL.md).
 - Symbolic ProVerif models in formal/ ([formal/README.md](../../formal/README.md)) describe the
   circuit setup with its tag cache and onion key epochs, the KK handshake with the ratchet, and
   deniability. A change to the setup transcript or keys, the tag cache, the rotation of the onion
