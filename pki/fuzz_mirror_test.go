@@ -6,6 +6,7 @@ import (
 	"time"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/providertest"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 )
 
@@ -17,24 +18,28 @@ func FuzzParseMirror(f *testing.F) {
 		if err != nil {
 			f.Fatal(err)
 		}
-		e := newEnv(f, p)
-		b1 := e.node(f, "relay-1").bundle(f, t0, time.Hour)
-		n2 := e.node(f, "relay-2")
-		x, y := n2.bundle(f, t0, time.Hour), n2.bundle(f, t0.Add(time.Second), time.Hour)
-		pr, err := NewProof(x, y)
-		if err != nil {
-			f.Fatal(err)
-		}
-		plain, err := MarshalMirror([]MirrorEntry{{Addr: addrOf("relay-1"), Bundle: b1}, {Addr: addrOf("relay-2"), Bundle: x}})
-		if err != nil {
-			f.Fatal(err)
-		}
-		withProof, err := MarshalMirror([]MirrorEntry{{Addr: addrOf("relay-1"), Bundle: b1}, {Addr: addrOf("relay-2"), Proof: pr}})
-		if err != nil {
-			f.Fatal(err)
-		}
-		f.Add(plain)
-		f.Add(withProof)
+		providertest.FixedRandom(1, func() {
+			e := newEnv(f, p)
+			b1 := e.node(f, "relay-1").bundle(f, t0, time.Hour)
+			n2 := e.node(f, "relay-2")
+			x, y := n2.bundle(f, t0, time.Hour), n2.bundle(f, t0.Add(time.Second), time.Hour)
+			pr, err := NewProof(x, y)
+			if err != nil {
+				f.Fatal(err)
+			}
+			plain, err := MarshalMirror([]MirrorEntry{{Addr: addrOf("relay-1"), Bundle: b1}, {Addr: addrOf("relay-2"), Bundle: x}})
+			if err != nil {
+				f.Fatal(err)
+			}
+			withProof, err := MarshalMirror([]MirrorEntry{{Addr: addrOf("relay-1"), Bundle: b1}, {Addr: addrOf("relay-2"), Proof: pr}})
+			if err != nil {
+				f.Fatal(err)
+			}
+			f.Add(plain)
+			f.Add(withProof)
+			f.Add(append(bytes.Clone(plain), '\n'))
+			f.Add(bytes.Replace(plain, []byte(`,"bundle"`), []byte(`, "bundle"`), 1))
+		})
 	}
 	f.Add([]byte("[]"))
 	f.Add([]byte("null"))

@@ -51,7 +51,7 @@ func heapStart() heapFixture {
 	return f
 }
 
-func testPatterns(t *testing.T) [5]*secmem.Buffer {
+func testPatterns(t testing.TB) [5]*secmem.Buffer {
 	t.Helper()
 	var patterns [5]*secmem.Buffer
 	for i := range patterns {

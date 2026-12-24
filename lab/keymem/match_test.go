@@ -7,7 +7,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 )
 
-func testPattern(t *testing.T, data []byte) *secmem.Buffer {
+func testPattern(t testing.TB, data []byte) *secmem.Buffer {
 	t.Helper()
 	b, err := secmem.New(len(data))
 	if err != nil {

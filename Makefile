@@ -5,7 +5,7 @@ LINK_KEM ?= suite
 NET_PROFILE ?= lan
 export CLUSTER NAMESPACE SUITE LINK_KEM NET_PROFILE
 
-.PHONY: check test lint formal images kind-up kind-load deploy enroll introduce up redeploy start stop down logs stats sweep vault-demo netem-image netem netem-check netem-clear netem-lab-up netem-lab-down sweep-profiles
+.PHONY: check test fuzz lint formal images kind-up kind-load deploy enroll introduce up redeploy start stop down logs stats sweep vault-demo netem-image netem netem-check netem-clear netem-lab-up netem-lab-down sweep-profiles
 
 # the client runs its secrets under runtime/secret; nodeview and cmd/lab, whose
 # accounting is exact to the plain runtime of the published series, and the
@@ -23,6 +23,11 @@ test:
 	go vet ./...
 	go test -count=1 $$(go list ./... | grep -v -e /lab/nodeview -e /cmd/lab$$)
 	GOEXPERIMENT= go vet ./... && GOEXPERIMENT= go test -count=1 $(PLAIN)
+
+# FUZZTIME for each target, FUZZWORKERS processes, TARGETS to run only some
+fuzz: export GOEXPERIMENT := runtimesecret
+fuzz:
+	bash scripts/fuzz.sh $(TARGETS)
 
 lint:
 	gofmt -l .

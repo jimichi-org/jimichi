@@ -1,0 +1,6 @@
+go test fuzz v1
+byte('\x01')
+byte('\r')
+byte('A')
+uint16(0)
+[]byte("\x020")
