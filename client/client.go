@@ -287,6 +287,11 @@ func (c *Client) receive() {
 			return
 		}
 		payload, cover, err := c.open(&cell, want)
+		if errors.Is(err, jcrypto.ErrLimit) {
+			// this side's own limit, no fault of the reply
+			c.end(nil)
+			return
+		}
 		if err != nil {
 			c.end(err)
 			return
@@ -313,7 +318,11 @@ var dropReply = func(payload []byte) { clear(payload) }
 func (c *Client) end(refused error) {
 	c.mu.Lock()
 	c.ended = true
-	c.refused = refused
+	// both the sender and the receiver may end the circuit, and the end without
+	// a class must not hide a refusal
+	if refused != nil {
+		c.refused = refused
+	}
 	c.mu.Unlock()
 	_ = c.conn.Close()
 }
@@ -342,6 +351,9 @@ func (c *Client) open(cell *wire.Cell, want uint64) ([]byte, bool, error) {
 	// the layers come before the number, so out of turn is said only of a
 	// genuine reply; every refusal ends the circuit, the order picks the class
 	payload, cover, err := c.circuit.OpenExit(cell, wire.Backward)
+	if errors.Is(err, wire.ErrLimit) {
+		return nil, false, err
+	}
 	if err != nil {
 		return nil, false, ErrReplyNotOpened
 	}
@@ -477,11 +489,21 @@ func (c *Client) send(cover bool, payload []byte) error {
 		cell, err = c.circuit.Seal(n, payload)
 	}
 	if err != nil {
-		return err
+		return c.endAtLimit(err)
 	}
 	// counted before the write, since the reply may arrive before it returns
 	c.sent.Store(n + 1)
-	return c.conn.WriteCell(cell)
+	return c.endAtLimit(c.conn.WriteCell(cell))
+}
+
+// a key at its message limit seals nothing more, so the circuit ends here,
+// with no class, as it does when the far side closes it
+func (c *Client) endAtLimit(err error) error {
+	if !errors.Is(err, jcrypto.ErrLimit) {
+		return err
+	}
+	c.end(nil)
+	return fmt.Errorf("%w: %w", ErrCircuitClosed, err)
 }
 
 // called with mu held

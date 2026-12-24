@@ -47,3 +47,14 @@ func Effective(p Policy) Policy {
 func secretPlatform() bool {
 	return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 }
+
+// Secret under a policy the caller took earlier, so work done for a cell takes
+// no lock of the policy. Inside another Secret f is called as it is: the outer
+// one erases for both
+func SecretUnder(p Policy, f func()) {
+	if !SecretActive() && p.Secret && SecretAvailable() {
+		secretDo(f)
+		return
+	}
+	f()
+}

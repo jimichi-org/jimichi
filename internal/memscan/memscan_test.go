@@ -72,3 +72,22 @@ func TestSpreadKeepsDeadFrames(t *testing.T) {
 		t.Fatalf("%d pieces on %d stacks, want 9 on each", n, spreadDepths)
 	}
 }
+
+// the masked text gives back the same secret, and text that is not one is refused
+func TestMaskedText(t *testing.T) {
+	want := []byte("sixteen bytes and a few more")
+	s, err := Parse(Hide(want).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(want))
+	s.Put(got)
+	if string(got) != string(want) {
+		t.Fatalf("%q came back as %q", want, got)
+	}
+	for _, bad := range []string{"", "00:00", "zz:00", NewSecret(16).String() + "00", NewSecret(16).String()[:33]} {
+		if _, err := Parse(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

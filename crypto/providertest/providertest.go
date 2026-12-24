@@ -41,12 +41,15 @@ func Run(t *testing.T, newProvider func() jcrypto.CryptoProvider) {
 	t.Run("GoldenDerivePair", func(t *testing.T) { testGoldenDerivePair(t, newProvider()) })
 	t.Run("PasswordKey", func(t *testing.T) { testPasswordKey(t, newProvider()) })
 	t.Run("AEADRoundTrip", func(t *testing.T) { testAEADRoundTrip(t, newProvider()) })
+	t.Run("AEADWritesIntoDst", func(t *testing.T) { testAEADWritesIntoDst(t, newProvider()) })
 	t.Run("AEADDetectsTampering", func(t *testing.T) { testAEADTamper(t, newProvider()) })
 	t.Run("AEADIsSafeForConcurrentUse", func(t *testing.T) { testAEADConcurrent(t, newProvider()) })
 	t.Run("AEADDestroy", func(t *testing.T) { testAEADDestroy(t, newProvider()) })
 	t.Run("Signatures", func(t *testing.T) { testSignatures(t, newProvider()) })
 	t.Run("HashIsStable", func(t *testing.T) { testHash(t, newProvider()) })
 	t.Run("HashKeepsNoInput", func(t *testing.T) { testHashKeepsNoInput(t, newProvider()) })
+	t.Run("GoldenRekey", func(t *testing.T) { testGoldenRekey(t, newProvider()) })
+	t.Run("RekeyKeepsNoOldKey", func(t *testing.T) { testRekeyKeepsNoOldKey(t, newProvider()) })
 }
 
 func testAEADRoundTrip(t *testing.T, p jcrypto.CryptoProvider) {
@@ -77,6 +80,42 @@ func testAEADRoundTrip(t *testing.T, p jcrypto.CryptoProvider) {
 	}
 	if !bytes.Equal(out, plaintext) {
 		t.Fatalf("round trip = %q, want %q", out, plaintext)
+	}
+}
+
+// the capacity is exact, as in a step of the Rekeyer
+func testAEADWritesIntoDst(t *testing.T, p jcrypto.CryptoProvider) {
+	key := mustKey(t, p)
+	defer key.Release()
+	a, err := p.NewAEAD(key)
+	if err != nil {
+		t.Fatalf("NewAEAD: %v", err)
+	}
+	defer a.Destroy()
+
+	nonce, ad := wireNonce(t, a.NonceSize()), []byte("hop-1")
+	for _, prefix := range []string{"", "head"} {
+		for _, size := range []int{p.KeySize(), 480} {
+			plaintext := randomBytes(t, size)
+			sealed := make([]byte, len(prefix)+size+a.Overhead())
+			copy(sealed, prefix)
+			out := a.Seal(sealed[:len(prefix)], nonce, plaintext, ad)
+			if len(out) != len(sealed) || &out[0] != &sealed[0] {
+				t.Fatalf("Seal of %d bytes after %q did not write into dst", size, prefix)
+			}
+			opened := make([]byte, len(prefix)+size)
+			copy(opened, prefix)
+			out, err := a.Open(opened[:len(prefix)], nonce, sealed[len(prefix):], ad)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			if len(out) != len(opened) || &out[0] != &opened[0] {
+				t.Fatalf("Open of %d bytes after %q did not write into dst", size, prefix)
+			}
+			if string(opened) != prefix+string(plaintext) {
+				t.Fatalf("Open of %d bytes after %q gave other bytes", size, prefix)
+			}
+		}
 	}
 }
 

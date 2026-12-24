@@ -86,6 +86,16 @@ jobs:
             # the runtime names an option it does not know and runs on without it
             if grep -F 'GODEBUG:' "$log"; then exit 1; fi
           done
+      # with runtimesecret no subkey of a key change may stay either; without it
+      # only the replaced keys are checked
+      - name: no copy of a replaced key left in memory
+        run: |
+          log="$RUNNER_TEMP/rekey.log"
+          for experiment in runtimesecret ""; do
+            GOEXPERIMENT="$experiment" go test -count=1 -v -run '^TestProviderConformance$/^RekeyKeepsNoOldKey$' ./crypto/c25519 ./crypto/gost > "$log" || { cat "$log"; exit 1; }
+            cat "$log"
+            test "$(grep -c -- '--- PASS: TestProviderConformance/RekeyKeepsNoOldKey ' "$log")" -eq 2
+          done
       - name: optimized six-flow GOST timing-mark integration
         run: |
           log="$RUNNER_TEMP/mark-gost-optimized.log"

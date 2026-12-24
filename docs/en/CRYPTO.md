@@ -81,6 +81,7 @@ type CryptoProvider interface {
 type AEAD interface {
 	NonceSize() int
 	Overhead() int
+	// Seal and Open append to dst and use its memory when the capacity is enough.
 	Seal(dst, nonce, plaintext, ad []byte) []byte
 	Open(dst, nonce, ciphertext, ad []byte) ([]byte, error)
 	// Destroy clears the AEAD's own key copies unless zeroing is off at the time of the call.
@@ -135,12 +136,17 @@ Decisions taken:
 - An AEAD is safe for concurrent use: a node peels and wraps layers under one key from different
   goroutines. gogost's MGM keeps per-call state, so the GOST suite serialises calls with a lock.
   providertest checks this with concurrent Seal and Open.
+- Seal and Open append to dst and return its own memory when the capacity is enough. The caller then
+  knows where the output lies and can wipe it; a change of key relies on this and refuses an output
+  that lies elsewhere with ErrRekey. providertest checks both calls with an exact capacity.
 - Nonces are assigned by the caller: the provider neither stores nor counts them. link numbers the
   frames of one direction of a link from zero and puts the number in the last 8 bytes of the
   nonce, the rest zero. wire builds the nonce of a cell layer from the direction, the circuit id
   and the counter. The cell format rules out a nonce repeating under one key. In a 16-byte nonce
   the top bit is always zero, as MGM requires: wire puts the counter with the direction first and
   the random circuit id last, and link leaves the leading bytes zero.
+- The messages under one key are counted by the caller as well; MessageLimit gives the limit of a
+  suite (section "Message limit of a key").
 - GenerateSigning issues the long-term pair for node authentication, separate from the ephemeral
   one.
 - crypto/rand is the only standard-library crypto package used outside crypto/: randomness for
@@ -483,6 +489,113 @@ context, the label, the public key; in PasswordKey the password first, then the 
 | scalar sampling of DerivePair, GOST only | all 128 candidates outside [1, q-1], probability below 2^-128 | ErrNoScalar |
 
 The KEM operations have arguments and errors of their own, listed under "KEM".
+
+## Message limit of a key
+
+An AEAD key processes a bounded number of messages. The limit of a suite is crypto.MessageLimit; noise
+counts the frames of a link and wire the cells, each side on its own. It cannot be turned off.
+
+```go
+var ErrLimit error
+
+func MessageLimit(s Suite) uint64
+```
+
+An unknown suite gets the limit of GOST, the lower one. MaxUint64 means that the number of messages is
+bounded only by the nonce. noise.ErrLimit, noise.ErrNonce (the frame numbers ran out) and wire.ErrLimit
+all wrap crypto.ErrLimit, so a caller tests for that one with errors.Is.
+
+| Key | GOST | c25519 |
+|---|---|---|
+| link, a key per direction | 2^28 frames | 2^64 - 1 frames, all numbers of the nonce |
+| hop, one key for both directions | 2^27 cells each way | 2^60 cells each way, all numbers of a direction |
+
+- Every frame counts, the setup and link padding included, and every cell, cover included. A frame or a
+  layer that does not open counts as well: it is an attempt to forge under the same key.
+- GOST. For MGM, RFC 9058 (section 6) gives the confidentiality bound 3(s + 4q)^2 / 2^128, where q
+  messages hold s blocks together. A frame holds the 32 blocks of a cell, so s + 4q = 36q, and at q = 2^28
+  the bound is about 2^-60. The layer of a cell is shorter, and 2^27 each way are the same 2^28 messages.
+  The RFC itself names no number; this one is the choice of the project. The integrity bound of the RFC
+  is a separate one and covers a single attempt to forge.
+- c25519. For ChaCha20-Poly1305 the confidentiality bound does not grow with the number of messages
+  beyond the strength of the cipher itself (draft-irtf-cfrg-aead-limits, 6.3). The draft does not speak
+  of XChaCha20; carrying it over rests on HChaCha20 being a pseudorandom function. What remains is the
+  limit on the numbers, which keeps a nonce from repeating. Integrity does depend on the attempts to forge:
+  the same section bounds the chance of v attempts by v(L' + 1) / 2^103, where L' is the length of a
+  message with its associated data in blocks of 16 bytes. A link closes at the first frame that does not
+  open; a node drops such a layer and keeps the circuit, so at a hop v is bounded by the count above and by
+  the circuit lifetime.
+- An ordinary client does not reach the limit. Within the default circuit lifetime, 24 h, a period of
+  190 ms gives 454 736 cells and one of 5 ms gives 17 280 000, while 2^27 is 134 217 728: more than 1553
+  cells a second without a pause for all 24 h. The limit of a hop comes before that of a link as long as
+  the link carries less padding than cells.
+
+At the limit the side that meets it seals and opens nothing more under that key and closes the circuit,
+as at any other end:
+
+| Where | What happens |
+|---|---|
+| link | closes with noise.ErrLimit; it is not ErrFrame, the other side is not at fault |
+| node | closes both links of the circuit and counts it once with the circuits it closed (broken) |
+| client | closes the link; Send returns ErrLimit together with ErrCircuitClosed, then only ErrCircuitClosed; Refused is empty and Replies is closed. With a schedule or cover cells the circuit closes the same way, only nobody receives ErrLimit |
+
+Cells and replies on their way are lost. A new circuit gets new keys: the -peer client builds it by
+itself, as after any end of a circuit. The limit is a number of cells and says nothing of the content,
+but the end of the circuit itself shows on its links. On a link with padding (-period) an end at the hop
+limit also gives away about how many cells passed in the direction that reached it, and so the share of
+padding there over the life of the circuit.
+
+## Key change by count
+
+crypto.Rekeyer replaces an AEAD key with the next one and erases the old. No link and no circuit uses it
+yet: their keys live as before (LIMITATIONS).
+
+```go
+const DefaultRekeyEvery, MaxRekeyEvery, RekeyOff = 50, 8192, -1
+
+func ResolveRekey(every int) (int, error) // 0 is 50, below 0 is RekeyOff, above 8192 is an error
+func ParseRekey(s string) (int, error)    // "off" or 1 to 8192
+
+var ErrRekey error
+
+func NewRekeyer(p CryptoProvider) (*Rekeyer, error)
+func (r *Rekeyer) Step(old AEAD, nonce []byte) (AEAD, error)
+func (r *Rekeyer) Close()
+```
+
+- REKEY(k) is the first 32 bytes of AEAD(k, R, 32 zero bytes, no associated data), as in Noise, 4.2, with
+  an R of its own. The Noise default is not used: on XChaCha20 its nonce shares a subkey with every frame,
+  so a copy of the subkey would open the keys that follow. The construction is ours and not from the TC 26
+  recommendations. TLSTREE (RFC 9367) does not fit: its root stays in memory.
+- R is a nonce that no message under the same key has. It is given to Step by the caller:
+
+| Key | R on c25519, 24 bytes | R on GOST, 16 bytes | Why no message has it |
+|---|---|---|---|
+| link | ff x 24 | 7f, then ff x 15 | the bytes of a frame nonce before the number are zero |
+| hop, forward | ff x 24 | 40, then 00 x 15 | c25519: the first byte of a cell nonce is 0 or 1; GOST: the bit of the other direction |
+| hop, backward | ff x 24 | 00 x 16 | the same |
+
+  On GOST the top bit of R is zero, as MGM requires. The two rows of a hop are for a key per direction: on
+  GOST they do not hold under the present key of both directions.
+- The next key is a pseudorandom function of the current one: who has a key computes all that follow, none
+  that came before.
+- A resolved value stays the same when it is resolved again. Zero in a configuration means the default, so
+  a field nobody set does not turn the change off; on a command line zero is refused.
+- Step runs one at a time for the whole process. Its two buffers, 48 and 32 bytes, are made with the
+  Rekeyer and held until Close, so it takes two locked pages and a step takes none: a process out of
+  lockable pages still changes its keys. Under zeroing both are zero after every step.
+- The seal and NewAEAD run under secmem.SecretUnder with the policy in force when the Rekeyer was made. On
+  c25519 this matters for the subkey HChaCha20(k, ff x 16): it exists only during a step, but opens the next
+  key and all that follow. Only a build with runtimesecret erases it (section "Known gaps").
+- The old AEAD is destroyed whatever the outcome. A step that failed returns ErrRekey and no AEAD: there is
+  no way back to the old key, the link or circuit has to close.
+- Golden vectors in crypto/providertest pin the first keys for every R on both suites. They were computed by
+  a separate Python implementation, which first reproduced RFC 8439 (2.3.2), the HChaCha20 example of
+  draft-irtf-cfrg-xchacha, GOST R 34.12-2015 and RFC 9058 (A.1).
+- providertest searches the memory of the process after four steps on stacks of 160 depths: no replaced key
+  on either suite, and under secret no subkey of a step. A control checks that the same search finds the key in
+  use and, on c25519, the subkey a seal outside Secret leaves. The round keys and block states of Kuznyechik
+  are not searched for.
 
 ## KEM
 
@@ -1503,7 +1616,8 @@ The measure secret (secmem.Secret over runtime/secret):
   initiator's kk1 write (NewSession, Tick), and the client's QueueID (mailbox.QueueIDSecret).
   vault.Open, Prepare and Write end with ReturnFreed: with zeroing on, the forced collection erases
   what Secret allocated and nothing holds. The end-to-end layer and QueueID have no forced
-  collection; their heap is erased at the next natural one.
+  collection; their heap is erased at the next natural one. A step of crypto.Rekeyer runs under
+  SecretUnder, the same with a policy taken earlier.
 - The cell path of a node has no Secret, and the relay image is built without the experiment: a
   relay takes the flag and its start line says `secret=n/a`; so does jimichi enroll, which has no
   stretch. The client and the jimichi vault subcommands refuse to start with secret in a build
@@ -1683,7 +1797,7 @@ them live long:
 
 | Where | What | How long |
 |---|---|---|
-| x/crypto chacha20poly1305 | the AEAD working key, copied into the cipher struct; in noise the handshake message key, in the end-to-end layer the key mk_n of every record; the HChaCha20 subkey XChaCha20 derives on every Seal and Open into a cipher struct on the stack of the goroutine, one per nonce, which opens one layer of one cell | the working key for a circuit or link its whole life; the per-call subkey until that part of the stack is overwritten, Destroy does not reach it; Destroy clears the working key copy unless zeroing is off at the time of Destroy (section "Libraries"); in noise, for an end-to-end record and for a container region the struct serves one Seal or Open and is cleared in Destroy; building the AEAD state per call from the secmem key is planned ([#39](https://github.com/jimichi-org/jimichi/issues/39)) |
+| x/crypto chacha20poly1305 | the AEAD working key, copied into the cipher struct; in noise the handshake message key, in the end-to-end layer the key mk_n of every record; the HChaCha20 subkey XChaCha20 derives on every Seal and Open into a cipher struct on the stack of the goroutine. It depends on the first 16 bytes of the nonce: on a link there is one per direction key and it opens every frame under that key, at a hop one per 256 consecutive counters of a direction | the working key for a circuit or link its whole life; the per-call subkey until that part of the stack is overwritten, Destroy does not reach it; the subkey of a key change (section "Key change by count") the same, but under secret it is erased on return; Destroy clears the working key copy unless zeroing is off at the time of Destroy (section "Libraries"); in noise, for an end-to-end record and for a container region the struct serves one Seal or Open and is cleared in Destroy; building the AEAD state per call from the secmem key is planned ([#39](https://github.com/jimichi-org/jimichi/issues/39)) |
 | crypto/ecdh | the X25519 scalar, the node's link and onion keys, the client identity key and the DerivePair private key while its public key is computed included, and the shared secret, the static-static one (ss) included, which is the same for every handshake of a pair of static keys before the KDF | until the freed heap memory is reused, which can be after the key itself was released |
 | x/crypto hkdf, crypto/hmac | the HMAC pads (key XOR a constant) holding the PRK, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the nodes of the key tree (a copy of a node of level l opens up to 2^l records); the SHA-256 state holding the X25519 shared secret and the second secret of MixKey; the last derived block, mk_n included, and in DerivePair the unclamped private key, equivalent to it | until the heap memory is reused; the provider zeroes its own copy of the PRK unless zeroing is off (-keymem none or a list without zero); in the end-to-end layer (records and the handshake, both sides) and the container the calls run under secmem.Secret, and the heap is erased when freed: in the container by a forced collection before Open, Prepare and Write return, in the end-to-end layer at the next natural collection |
 | Ed25519 generation and signing | the SHA-512 state with the seed or the nonce prefix, a copy of the scalar in edwards25519 | until the heap memory is reused; generation and signing always wipe their own scalars and digests, -keymem none included |

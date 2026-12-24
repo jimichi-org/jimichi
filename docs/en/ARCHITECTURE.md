@@ -171,7 +171,8 @@ and the refusals of each layer: [PROTOCOL](PROTOCOL.md).
   nodes and seals the layer of each node with the value that arrives on the link into that node.
   The setup cell does not grow for it.
 - The cell number stays below 2^60 in each direction, so the values of one link never repeat
-  while the circuit lives.
+  while the circuit lives. On GOST a hop key serves fewer, 2^27 cells each way. At the limit the
+  circuit closes ([CRYPTO](CRYPTO.md), "Message limit of a key").
 - Every layer is an AEAD over the next layer. The associated data covers the version, the kind,
   the counter on the link into the node and the hop index, so a cell cannot be moved to another
   position in the chain and a node cannot shift the counter without breaking the layer.
@@ -367,7 +368,7 @@ handshake".
   Configuration, handshake and transport-construction errors close it; success transfers it to
   Conn. ReadFull permits fragmentation; a short write with nil returns io.ErrShortWrite, and a
   partially written message is not resumed. Truncation, write or authentication failure, required
-  I/O deadline failure and nonce exhaustion close the entire link. It retains the first terminal
+  I/O deadline failure and a key at its message limit close the entire link. It retains the first terminal
   error, closes the socket immediately and destroys both CipherState instances; later operations
   perform no I/O. Close and cipher destruction are idempotent and unblock waiting I/O. The buffer of
   the first message is made after the three header bytes: a silent connection does not take 2112
@@ -487,8 +488,8 @@ too many answers no cell of the client. A reply with a bad header or one that do
 number, and forward a node drops such a cell and keeps the circuit; the client closes the circuit
 here as well: an honest chain produces no such reply, and the reply whose place such a cell took is
 already lost. Of a circuit it closed the client keeps only which of the four checks the reply
-failed, or that a frame on the link from the entry did not open. A reply that never arrives is not
-noticed by these checks.
+failed, or that a frame on the link from the entry did not open. A circuit closed over the limit of
+its own key is not a refusal. A reply that never arrives is not noticed by these checks.
 
 A reply too long for a cell is replaced by a cover reply under the same number. The length is
 checked before anything is sealed, so no nonce is used twice. Any other failure to seal a reply
@@ -1689,6 +1690,8 @@ set to -1 itself.
 | open connections to the info port, -max-info-conns | 256 | about 20 KiB each, 5 MiB of a 128 MiB pod; a roster of 58 nodes needs at most 114, two per peer |
 | connections to the info port from one address, -max-info-conns-per-source | 16 | a client, a kubelet probe and a port-forward hold one each and a node two; the rest is for several of them behind one address |
 
+- The message limit of a key ([CRYPTO](CRYPTO.md)) is not a parameter of a node: the suite sets it, and
+  it cannot be turned off, not even together with -circuit-lifetime.
 - A connection is admitted or refused when it is accepted, before any key agreement. A control
   cell is checked after the link handshake and before the agreement with the onion keys. A
   refused connection is closed without an answer.
@@ -2611,6 +2614,7 @@ statistical conditions and model-release limits.
 | internal/cmdline | the check of cmd/relay and cmd/client for an argument that is not a flag | standard library |
 | internal/fetch | reading bundles and the mirror from an info port | pki |
 | internal/leaktest | what tests of teardown count: goroutines, key buffers, ciphers, memory the kernel holds locked; imported by tests only | crypto, crypto/secmem |
+| internal/limittest | brings a key close to its message limit, which no test could reach by sending; imported by tests only | none |
 | internal/loopback | the rule on Host and Origin of the admin ports | standard library |
 | internal/sandbox | Landlock and the seccomp filter of a node, the levels of -sandbox | x/sys/unix |
 | internal/verify | node bundle checks over pki: the client reads every bundle of its entry's mirror on its own (one that fails counts as not served), applies the mirror rule and draws the other hops among those that pass; a node takes a peer's link key and identity only from a verified bundle; the record of a node's statements, mirrors carrying proofs, refused nodes counted apart from -missing. One implementation for cmd/client and cmd/relay, against which a lab test checks the chain sampler | client, crypto, pki, relay |

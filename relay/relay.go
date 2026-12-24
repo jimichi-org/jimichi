@@ -148,12 +148,12 @@ type Counters struct {
 	DelayHeld uint64
 	// circuits this node closed: a cell out of turn, a backward cell of another
 	// kind or one it could not wrap, a link frame that did not open, a cell with
-	// no room in its queue, a cell it could not write to either neighbour, or a
-	// reply the exit could not seal. a write that ran into its deadline is such a
-	// failed write and is counted here and in TimedOut; a circuit closed for
-	// idleness or age is not, nor one whose link the neighbour ended, whether a
-	// read or a write found it. each circuit counts at most once, whichever part
-	// of the node finds it broken
+	// no room in its queue, a cell it could not write to either neighbour, a
+	// reply the exit could not seal, or a key at its message limit. a write that
+	// ran into its deadline is such a failed write and is counted here and in
+	// TimedOut; a circuit closed for idleness or age is not, nor one whose link
+	// the neighbour ended, whether a read or a write found it. each circuit
+	// counts at most once, whichever part of the node finds it broken
 	Broken uint64
 
 	AcceptRetries uint64
@@ -471,7 +471,7 @@ func (r *Relay) handle(conn net.Conn, src netip.Addr) {
 				r.stats.add(&r.stats.RefusedNoCircuit)
 			}
 			r.stats.timeout(err)
-			if errors.Is(err, link.ErrFrame) && r.owns(lc) {
+			if refusedFrame(err) && r.owns(lc) {
 				r.brokeOn(lc)
 			}
 			return
@@ -525,7 +525,7 @@ func (r *Relay) route(cell *wire.Cell, from *link.Conn, src netip.Addr) error {
 	if c.isExit {
 		payload, cover, err := c.hop.OpenLast(cell)
 		if err != nil {
-			return err
+			return openFailure(err)
 		}
 		if !c.fwdSeq.Next(hdr.Counter) {
 			// a middle relay that replays an old cell makes the exit open it
@@ -548,7 +548,7 @@ func (r *Relay) route(cell *wire.Cell, from *link.Conn, src netip.Addr) error {
 
 	out, err := c.hop.Peel(cell)
 	if err != nil {
-		return err
+		return openFailure(err)
 	}
 	if !c.fwdSeq.Next(hdr.Counter) {
 		return errOutOfTurn
@@ -573,6 +573,20 @@ func (r *Relay) route(cell *wire.Cell, from *link.Conn, src netip.Addr) error {
 	}
 	r.stats.add(&r.stats.Forwarded)
 	return nil
+}
+
+// a cell that did not open is dropped, but a key at its limit opens no other
+// cell either, so its circuit ends
+func openFailure(err error) error {
+	if errors.Is(err, jcrypto.ErrLimit) {
+		return fmt.Errorf("%w: %v", errBroken, err)
+	}
+	return err
+}
+
+// reports whether the node itself gave a link up over what it read from it
+func refusedFrame(err error) bool {
+	return errors.Is(err, link.ErrFrame) || errors.Is(err, jcrypto.ErrLimit)
 }
 
 // a nil payload goes back as cover
@@ -698,7 +712,7 @@ func (r *Relay) backward(c *circuit) {
 	for {
 		var cell wire.Cell
 		if err := frames.next(&cell); err != nil {
-			if errors.Is(err, link.ErrFrame) {
+			if refusedFrame(err) {
 				r.broke(c)
 			}
 			return

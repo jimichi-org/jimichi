@@ -143,6 +143,8 @@ func (k KEMInfo) Valid() bool {
 type AEAD interface {
 	NonceSize() int
 	Overhead() int
+	// Seal and Open append to dst and return its own memory when the capacity is
+	// enough, so the caller knows where the output lies and can clear it
 	Seal(dst, nonce, plaintext, ad []byte) []byte
 	Open(dst, nonce, ciphertext, ad []byte) ([]byte, error)
 	// clears the copies of the key the AEAD holds unless the policy at the

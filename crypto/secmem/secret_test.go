@@ -61,6 +61,37 @@ func TestSecretActivates(t *testing.T) {
 	}
 }
 
+// SecretUnder goes by the policy it is given and not by the one in force, and
+// inside another Secret it calls f all the same
+func TestSecretUnderTakesThePolicyGiven(t *testing.T) {
+	before := secmem.CurrentPolicy()
+	t.Cleanup(func() { _ = secmem.SetPolicy(before) })
+	built := secmem.SecretAvailable()
+	for _, tc := range []struct{ force, given secmem.Policy }{
+		{secmem.Baseline, secmem.Protected},
+		{secmem.Protected, secmem.Baseline},
+	} {
+		if err := secmem.SetPolicy(tc.force); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		secmem.SecretUnder(tc.given, func() {
+			calls++
+			if got, want := secmem.SecretActive(), built && tc.given.Secret; got != want {
+				t.Errorf("given %v under %v: SecretActive %v, want %v", tc.given, tc.force, got, want)
+			}
+			active := secmem.SecretActive()
+			secmem.SecretUnder(secmem.Protected, func() { calls++ })
+			if secmem.SecretActive() != active {
+				t.Error("a nested call changed the mode of the outer one")
+			}
+		})
+		if calls != 2 || secmem.SecretActive() {
+			t.Fatalf("given %v: %d calls, active after it: %v", tc.given, calls, secmem.SecretActive())
+		}
+	}
+}
+
 // runtime/secret is experimental: one package wraps it, so a change of the
 // experiment touches one place
 func TestOnlySecmemImportsRuntimeSecret(t *testing.T) {

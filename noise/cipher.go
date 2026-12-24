@@ -2,7 +2,7 @@ package noise
 
 import (
 	"encoding/binary"
-	"errors"
+	"fmt"
 	"math"
 	"sync"
 
@@ -10,12 +10,18 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 )
 
-var ErrNonce = errors.New("noise: nonce exhausted")
+var (
+	// the key of a direction has done all the messages its suite allows
+	ErrLimit = fmt.Errorf("noise: %w", jcrypto.ErrLimit)
+	ErrNonce = fmt.Errorf("%w: nonce exhausted", ErrLimit)
+)
 
 type CipherState struct {
 	mu    sync.Mutex
 	a     jcrypto.AEAD
 	nonce uint64
+	// messages this key has sealed or tried to open, and how many it may
+	used, limit uint64
 }
 
 func newCipherState(p jcrypto.CryptoProvider, key *secmem.Buffer, nonce uint64, i jcrypto.HandshakeInfo) (*CipherState, error) {
@@ -27,7 +33,7 @@ func newCipherState(p jcrypto.CryptoProvider, key *secmem.Buffer, nonce uint64, 
 		a.Destroy()
 		return nil, ErrConfig
 	}
-	return &CipherState{a: a, nonce: nonce}, nil
+	return &CipherState{a: a, nonce: nonce, limit: jcrypto.MessageLimit(p.Suite())}, nil
 }
 
 func (c *CipherState) Encrypt(ad, plaintext []byte) ([]byte, error) {
@@ -39,8 +45,8 @@ func (c *CipherState) Encrypt(ad, plaintext []byte) ([]byte, error) {
 	if len(plaintext) > 65535-c.a.Overhead() {
 		return nil, ErrMessageTooLarge
 	}
-	if c.nonce == math.MaxUint64 {
-		return nil, ErrNonce
+	if err := c.take(); err != nil {
+		return nil, err
 	}
 	out := c.a.Seal(nil, cipherNonce(c.a.NonceSize(), c.nonce), plaintext, ad)
 	c.nonce++
@@ -56,8 +62,8 @@ func (c *CipherState) Decrypt(ad, ciphertext []byte) ([]byte, error) {
 	if len(ciphertext) > 65535 {
 		return nil, ErrMessageTooLarge
 	}
-	if c.nonce == math.MaxUint64 {
-		return nil, ErrNonce
+	if err := c.take(); err != nil {
+		return nil, err
 	}
 	out, err := c.a.Open(nil, cipherNonce(c.a.NonceSize(), c.nonce), ciphertext, ad)
 	if err != nil {
@@ -65,6 +71,18 @@ func (c *CipherState) Decrypt(ad, ciphertext []byte) ([]byte, error) {
 	}
 	c.nonce++
 	return out, nil
+}
+
+// called with mu held
+func (c *CipherState) take() error {
+	if c.nonce == math.MaxUint64 {
+		return ErrNonce
+	}
+	if c.used >= c.limit {
+		return ErrLimit
+	}
+	c.used++
+	return nil
 }
 
 func cipherNonce(size int, n uint64) []byte {

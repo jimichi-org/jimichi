@@ -18,6 +18,8 @@ const (
 // only accepts nonces below 2^127
 const counterLimit = uint64(1) << 62
 
+func errDirection(dir Direction) error { return fmt.Errorf("wire: unknown direction %d", dir) }
+
 // derived from values both sides know, so no nonce travels on the wire; a key
 // belongs to one hop of one circuit, so (direction, counter) never repeats
 func nonceFor(size int, dir Direction, circuit, counter uint64) ([]byte, error) {
@@ -25,7 +27,7 @@ func nonceFor(size int, dir Direction, circuit, counter uint64) ([]byte, error) 
 		return nil, fmt.Errorf("wire: counter exhausted")
 	}
 	if dir > Backward {
-		return nil, fmt.Errorf("wire: unknown direction %d", dir)
+		return nil, errDirection(dir)
 	}
 	switch {
 	case size >= 17:
