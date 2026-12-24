@@ -2504,6 +2504,7 @@ nonce, counter и ключи не сохраняются. Обычные жур�
 |---|---|---|
 | crypto | интерфейс CryptoProvider, метки и транскрипт вывода ключей | crypto/secmem |
 | crypto/gost, crypto/c25519 | наборы примитивов | crypto, secmem, внешние библиотеки |
+| crypto/gost/gogost | копия восьми пакетов gogost, отдельный модуль (CRYPTO, "Источник gogost") | только стандартная библиотека |
 | crypto/suite | выбор набора по имени для точек входа и стенда | crypto/gost, crypto/c25519 |
 | crypto/secmem | память под ключи | x/sys/unix |
 | crypto/providertest | тесты соответствия контракту, открытые ключи, которые надо отклонять, постоянные ключи и счёт живых секретов для фаззинг-тестов | crypto, crypto/secmem |

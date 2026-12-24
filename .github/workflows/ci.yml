@@ -22,6 +22,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # verify passes over a module that is not in the cache
+      - name: go mod verify
+        run: |
+          go mod download
+          go mod verify
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: go vet
@@ -416,6 +421,18 @@ jobs:
           GOTOOLCHAIN: local
           GOEXPERIMENT: runtimesecret
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+      # any advisory for a module or the toolchain in go.mod, those outside the
+      # Go database and in code that is not called included
+      - name: osv-scanner
+        env:
+          VERSION: v2.7.1
+          SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+        run: |
+          bin="$RUNNER_TEMP/osv-scanner"
+          curl -fsSL --retry 3 -o "$bin" "https://github.com/google/osv-scanner/releases/download/$VERSION/osv-scanner_linux_amd64"
+          echo "$SHA256  $bin" | sha256sum -c -
+          chmod +x "$bin"
+          "$bin" scan source --no-call-analysis=go --lockfile=go.mod
 
   # a required check that is skipped counts as passed, so this one runs after a
   # failure too and fails with it: conversation is no required check of its own

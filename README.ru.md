@@ -177,4 +177,5 @@ bash scripts/sweep.sh -set paced -flows 10 -duration 30s -repeats 3 -bins 10ms,1
 
 ## Лицензия
 
-AGPL-3.0-or-later, см. [LICENSE](LICENSE).
+AGPL-3.0-or-later, см. [LICENSE](LICENSE). Копия gogost в crypto/gost/gogost под GPL-3.0-only, см.
+[COPYING](crypto/gost/gogost/COPYING); двоичный файл с ней остаётся под версией 3.

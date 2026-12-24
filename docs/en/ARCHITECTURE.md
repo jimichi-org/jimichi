@@ -2543,6 +2543,7 @@ statistical conditions and model-release limits.
 |---|---|---|
 | crypto | CryptoProvider interface, labels and the transcript of key derivation | crypto/secmem |
 | crypto/gost, crypto/c25519 | primitive suites | crypto, secmem, external libraries |
+| crypto/gost/gogost | a copy of eight gogost packages, a module of its own (CRYPTO, "The source of gogost") | the standard library only |
 | crypto/suite | picks a suite by name for entry points and the testbed | crypto/gost, crypto/c25519 |
 | crypto/secmem | key memory | x/sys/unix |
 | crypto/providertest | contract conformance tests, public keys that must be refused, fixed keys and a count of live secrets for the fuzz targets | crypto, crypto/secmem |
