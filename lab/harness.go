@@ -603,12 +603,12 @@ func (r *Run) addRelay(c relay.Counters) {
 	r.RelayBroken += c.Broken
 	r.RelayTimedOut += c.TimedOut
 	r.RelayExpired += c.Expired
-	r.RelayRefused += refused(c)
+	r.RelayRefused += Refused(c)
 }
 
-// what the limits of a relay turned away
-func refused(c relay.Counters) uint64 {
-	return c.RefusedLinks + c.RefusedBusy + c.RefusedSource + c.RefusedRate + c.RefusedSetups
+// Refused counts what the limits of a relay turned away or held back
+func Refused(c relay.Counters) uint64 {
+	return c.RefusedLinks + c.RefusedBusy + c.RefusedSource + c.RefusedRate + c.RefusedSetups + c.RefusedNoCircuit + c.SlowedFrames
 }
 
 // a fixed drain would cut the latency tail of a slow schedule; a message lost

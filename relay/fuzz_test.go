@@ -94,7 +94,8 @@ var fuzzCircuit = sync.OnceValue(func() *fuzzFixture {
 
 // a stranger's link carries the genuine cells of a circuit in any order, one
 // of them overwritten: the node delivers and answers the genuine ones in turn
-// and nothing else, and once the link is gone it holds no circuit, no link and
+// and nothing else, hangs up on a link that opens no circuit in its frames, and
+// once the link is gone it holds no circuit, no link and
 // no key of either
 func FuzzRoute(f *testing.F) {
 	f.Add([]byte{fuzzSetup, fuzzOne, fuzzCover, fuzzTwo}, uint8(9), []byte{})
@@ -102,6 +103,11 @@ func FuzzRoute(f *testing.F) {
 	f.Add([]byte{fuzzOne, fuzzSetup, fuzzSetup, fuzzOne}, uint8(9), []byte{})
 	f.Add([]byte{fuzzSetup, fuzzOne, fuzzCover}, uint8(1), []byte{wire.Version, byte(wire.KindData), 1})
 	f.Add([]byte{fuzzSetup, fuzzOne, fuzzCover}, uint8(1), []byte{wire.Version, byte(wire.KindPadding)})
+	late := bytes.Repeat([]byte{fuzzOne}, DefaultMaxSetupFrames-1)
+	f.Add(slices.Concat(late, []byte{fuzzSetup, fuzzOne}), uint8(12), []byte{})
+	f.Add(slices.Concat(late, []byte{fuzzOne, fuzzSetup}), uint8(12), []byte{})
+	f.Add(late, uint8(12), []byte{})
+	f.Add(slices.Concat(late, []byte{fuzzOne, fuzzSetup}), uint8(3), []byte{wire.Version, byte(wire.KindPadding)})
 	f.Add([]byte{fuzzSetup, fuzzOne}, uint8(0), []byte{wire.Version, byte(wire.KindControl), 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 9})
 	f.Fuzz(func(t *testing.T, order []byte, at uint8, raw []byte) {
 		if len(order) > 12 {
@@ -144,7 +150,7 @@ func FuzzRoute(f *testing.F) {
 		}()
 
 		var want []string
-		replies, due, open, over := 0, fuzzOne, false, false
+		replies, due, open, over, bare := 0, fuzzOne, false, false, false
 		for i, b := range order {
 			which := int(b % fuzzCells)
 			cell := *fx.cells[which]
@@ -183,12 +189,17 @@ func FuzzRoute(f *testing.F) {
 				replies++
 				due++
 			}
+			if i+1 == DefaultMaxSetupFrames && !open && !over {
+				over, bare = true, true
+			}
 		}
 		// a pipe hands a frame over as the node reads it, so padding taken means
 		// the cells before it are done with
 		if err := lc.WriteCell(wire.NewPadding()); err != nil && !over {
 			t.Fatalf("% x: the node hung up", order)
 		}
+		// it is a frame as well, and may be the last one a bare link had
+		bare = bare || !open && !over && len(order)+1 == DefaultMaxSetupFrames
 		_ = lc.Close()
 		<-served
 		if got := <-answers; got != replies {
@@ -196,6 +207,9 @@ func FuzzRoute(f *testing.F) {
 		}
 		if !slices.Equal(delivered, want) {
 			t.Fatalf("% x: %q delivered, want %q", order, delivered, want)
+		}
+		if n := r.Stats().Snapshot().RefusedNoCircuit; (n == 1) != bare || n > 1 {
+			t.Fatalf("% x: a link without a circuit is %v, %d counted", order, bare, n)
 		}
 		nothingLeft(t, r, tracked)
 	})

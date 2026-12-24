@@ -77,6 +77,15 @@ type Config struct {
 	SourceLinkBurst  int
 	SourceSetupRate  float64
 	SourceSetupBurst int
+	// frames of any kind a link may send before it carries a circuit, the setup
+	// among them; the link is closed after the last
+	MaxSetupFrames int
+	// frames per second read from one link in one direction, and how many may
+	// come at once; a frame over the rate waits. Zero derives the rate from
+	// Period, and without one leaves the limit off; a positive rate is at least
+	// 1.25 per Period
+	LinkFrameRate  float64
+	LinkFrameBurst int
 
 	// the nodes this one extends to and the keys each must prove; nil extends
 	// to any address over an anonymous link, which is the baseline without node
@@ -153,6 +162,10 @@ type Counters struct {
 	RefusedSource uint64
 	RefusedRate   uint64
 	RefusedSetups uint64
+	// links closed for sending MaxSetupFrames frames without opening a circuit
+	RefusedNoCircuit uint64
+	// frames, padding among them, that waited for the rate of their link
+	SlowedFrames uint64
 	// setups whose next address Peers did not know, turned away without a
 	// dial; the setup cell is counted in Dropped as well
 	RefusedExtend uint64
@@ -434,9 +447,11 @@ func (r *Relay) handle(conn net.Conn, src netip.Addr) {
 		return
 	}
 	// a link is worth its socket only once it carries a circuit
-	awaiting := r.lim.setup > 0
-	if awaiting {
-		_ = conn.SetReadDeadline(time.Now().Add(r.lim.setup))
+	awaiting := true
+	frames := r.newFrameGate(lc, r.lim.setupFrames)
+	if r.lim.setup > 0 {
+		frames.setupBy = time.Now().Add(r.lim.setup)
+		_ = conn.SetReadDeadline(frames.setupBy)
 	}
 	defer func() {
 		_ = lc.Close()
@@ -445,7 +460,10 @@ func (r *Relay) handle(conn net.Conn, src netip.Addr) {
 
 	for {
 		var cell wire.Cell
-		if err := lc.ReadCell(&cell); err != nil {
+		if err := frames.next(&cell); err != nil {
+			if errors.Is(err, errNoCircuit) {
+				r.stats.add(&r.stats.RefusedNoCircuit)
+			}
 			r.stats.timeout(err)
 			if errors.Is(err, link.ErrFrame) && r.owns(lc) {
 				r.brokeOn(lc)
@@ -464,7 +482,10 @@ func (r *Relay) handle(conn net.Conn, src netip.Addr) {
 		}
 		if awaiting && r.owns(lc) {
 			awaiting = false
-			_ = conn.SetReadDeadline(time.Time{})
+			frames.carriesCircuit()
+			if r.lim.setup > 0 {
+				_ = conn.SetReadDeadline(time.Time{})
+			}
 		}
 	}
 }
@@ -667,9 +688,10 @@ func (r *Relay) backward(c *circuit) {
 		// the next hop is gone, so the previous one must learn it too
 		_ = c.in.Close()
 	}()
+	frames := r.newFrameGate(c.next, 0)
 	for {
 		var cell wire.Cell
-		if err := c.next.ReadCell(&cell); err != nil {
+		if err := frames.next(&cell); err != nil {
 			if errors.Is(err, link.ErrFrame) {
 				r.broke(c)
 			}
