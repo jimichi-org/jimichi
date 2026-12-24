@@ -40,6 +40,11 @@ English | [Русский](../ru/LIMITATIONS.md)
   - the host limit is not set: the condition on the spread of the levels failed in both calibrations
     (1.69 and 0.56 cores at an allowed 0.5), so a series runs without the host measure, its runs count
     as unchecked and its numbers do not go to the README; the paced series at c042a78 is such a one;
+  - that H does not grow with the testbed's own load is checked by the next calibration (EXPERIMENT,
+    "Accepting the measure H"), and the code does not enforce it: by default sweep.sh keeps the host
+    record and the rows are marked against the provisional limit. Until the measure is accepted a series
+    on this host runs with `HOSTLOAD=off` and its rows are absent; an accepted measure still allows a
+    shift below 0.5 cores;
   - the other checks passed: four busy loops in the guest left H_peak in place, so the guest's vCPU time
     is charged to the VmmemWSL process (K3), and an editor with gopls started on the host gave peaks of 10.9, 9.7 and 8.5 cores and was marked in all three repeats
     at the provisional limit of 4.0 (K2);

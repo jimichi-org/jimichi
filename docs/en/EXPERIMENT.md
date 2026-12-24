@@ -22,9 +22,9 @@ derived from the seed in the same way. The seeds of the training runs of block 7
 seed through a stream of their own, and the shift and the permutation of the labels of its null
 level from streams of their own of the run's seed. The silent flows of the silent set and its null
 split come from streams of their own of the run's seed (30 and 31), the order of the levels in a
-repeat of the clock plan of the cover set from the base seed and the repeat number (stream 32). The
-phases of node clocks and the draws of the
-node delay come from the node's own generator, not from the seed, as in a real deployment. Every
+repeat of the clock plan of the cover set and of the main set with `-order shuffled` from the base seed
+and the repeat number (stream 32). The phases of node clocks and the draws of the node delay come from
+the node's own generator, not from the seed, as in a real deployment. Every
 report row records the configuration, the seeds, the code revision, the run window, loadavg before
 and after and the load mark (section "Host load") for these traffic sets.
 Block 4 records its own schedule and environment without seeded secrets.
@@ -326,9 +326,11 @@ place. Medians of the clean runs:
 
 Status: the rule is implemented and was calibrated twice. The guest limit stands; the host limit
 T_host is not set, because the spread of H_peak over the levels missed its condition both times
-("Outcome of the calibration" below), so no series runs under the whole rule yet. The paced series at
-c042a78 (block 1, "Results of the node delay level") has the guest measure and no host record. The
-tables of earlier series were taken before the rule, and the load mark was not measured in them.
+("Outcome of the calibration" below), so no series runs under the whole rule yet. The next calibration
+goes by the rule of "Accepting the measure H", written after these two; it has not been run. The paced
+series at c042a78 (block 1, "Results of the node delay level") has the guest measure and no host
+record. The tables of earlier series were taken before the rule, and the load mark was not measured in
+them.
 
 The load mark names a run next to which foreign work ran: in the guest (the Linux VM where the sets
 run) or on the host outside it. The guest's loadavg does not see this: processes of the Windows
@@ -440,33 +442,40 @@ load_checked    = guest ok and host in {ok, gap}
 - native (a Linux host without a VM) is weaker: G sees the quiet windows only, a burst inside the
   run is not judged; such a series goes to the README only by a decision of its own, with a note.
 - The mark does not depend on the outcome but may depend on the level: main and cover run their
-  variants in order, and host drift falls on the first levels.
+  variants in order, and host drift falls on the first levels. For main `-order shuffled` removes
+  this: the outer loop runs over the repeats, and a repeat runs every level once in a random order
+  drawn from `-seed`.
 
 ### Limits and calibration
 
 | Parameter | Provisional | Set before the series |
 |---|---|---|
-| T_guest, `-load-max-guest` | 0.25 cores | K1: p95 of G at most 0.10; the value does not move, it is a limit of sensitivity |
-| T_host, `-load-max-host` | 4.0 cores | K1: the smallest of 2.0, 2.5, ..., 6.0 at which H_peak > T for at most 1 of 28 runs |
-| g, `-load-gap` | 3 s (1.5P) | K1: a gap for at most 1 of 28 runs, otherwise 2P, then 3P |
-| window of G, `-load-guest-window` | both | K1: guest_tail_cores at most 0.1, otherwise pre |
-| subtraction, `-load-host-subtract` | vm | K1: medians of H_peak over the levels within 0.5 cores, otherwise the same record again with vm+aux; when that does not fit either, the host does not qualify |
+| T_guest, `-load-max-guest` | 0.25 cores | part A: p95 of G at most 0.10; the value does not move, it is a limit of sensitivity |
+| T_host, `-load-max-host` | 4.0 cores | part A: the smallest of 2.0, 2.5, ..., 6.0 at which H_peak > T for at most floor(n/28) of the n valid runs |
+| g, `-load-gap` | 3 s (1.5P) | the smallest of 3, 4, 6 s at which L > g for at most floor(n/28) runs of part A and at most 1 phase of part B |
+| window of G, `-load-guest-window` | both | part A: guest_tail_cores at most 0.1, otherwise pre |
+| subtraction, `-load-host-subtract` | vm | fixed: the rule below accepts the measure with it or does not; vm+aux is printed and decides nothing |
 | `SWEEP_SETTLE` | 60 s | K1a: the time from the end of the build until G and H return to their floor plus 30 s, at least 60 |
 
-One pair of limits per host for the sets with the mark, in absolute cores; the guest's CPUs and the host's
-logical processors are written in the summary. The calibration runs before the series on seed 157,
-its reports go to a directory of their own through SWEEP_OUT (those of the runs made are named in
-"Outcome of the calibration"), and its runs do not enter a series:
+Parts A and B are those of "Accepting the measure H"; the two calibrations made so far went by the
+earlier conditions, given in "Outcome of the calibration". p95 is the ceil(0.95n)-th value in ascending
+order. One pair of limits per host for the sets with the mark, in absolute cores; the guest's CPUs and
+the host's logical processors are written in the summary. The calibration runs before the series, its
+reports go to a directory of their own through SWEEP_OUT, and its runs do not enter a series. An
+acceptance holds for one host and one revision of the sampler: a change of Windows, Docker Desktop, WSL
+or hostload.ps1 asks for a new calibration.
+
+#### Outcome of the calibration
+
+The two calibrations were made on seed 157 by these steps and conditions:
 
 | Step | What | Condition |
 |---|---|---|
 | K1a | the first call after the image build, `SWEEP_SETTLE=0` | the tail of the build over order_index sets SWEEP_SETTLE |
-| K1 | `SWEEP_OUT=artifacts/<dir> bash scripts/sweep.sh -set main -flows 10 -duration 30s -repeats 4 -seed 157`, 28 runs, kind stopped, a quiet host | the limits of the table above; G of the first run on its own |
+| K1 | `SWEEP_OUT=artifacts/<dir> bash scripts/sweep.sh -set main -flows 10 -duration 30s -repeats 4 -seed 157`, 28 runs, kind stopped, a quiet host | p95 of G at most 0.10; guest_tail_cores at most 0.1, otherwise the window is pre; a gap for at most 1 of 28 runs, otherwise g is 2P, then 3P; T_host the smallest of 2.0, 2.5, ..., 6.0 at which H_peak > T for at most 1 of 28 runs; medians of H_peak over the levels within 0.5 cores, otherwise the same record again with vm+aux; when that does not fit either, the host does not qualify; G of the first run on its own |
 | K2 | the same set three times, an editor with gopls started in the middle of run k | run k marked by host in every repeat; otherwise the outcome goes to LIMITATIONS |
 | K3 | a container with 4 busy loops for 60 s during the set | G of the runs next to it about 4 and marked by guest, H_peak moved by at most 0.5; a failure: H_B becomes the rule; a failure of H_B too: H does not qualify on this host |
 | K4 | the age of the last sample at the start and at the end | at most P + 2 s |
-
-#### Outcome of the calibration
 
 The whole calibration ran on 2026-12-22, 22:21-23:46 UTC, at cae1ad0 (K1, K2 three times, K3; 140
 runs). K1 was repeated whole on 2026-12-23, 13:02-13:18 UTC, at c042a78, after 90 minutes with the
@@ -493,18 +502,125 @@ stand and builds stopped, by the same conditions and seed. All 168 runs have bot
 - The condition is weak at four runs per level: with the levels of the second K1 relabelled at random
   (50000 draws, seed 157, permute.py and permute.json next to the report) the spread reaches 0.56 in
   12% of the draws and stays within 0.5 in 78%. The second K1 alone therefore neither shows nor rules
-  out a leak of the stand's own work into H. The rule was not changed after the fact, and no limit was
-  taken from these data.
+  out a leak of the stand's own work into H. Both calibrations are judged by the condition they ran
+  under, and no limit was taken from these data.
 - Signs of a possible leak: fixed-2x has the highest median H_peak in both K1 runs, 3.21 and 1.51
   cores, and in the second K1 rho of H_peak with the median latency is -0.307, over the footnote limit
-  of 0.3 (0.014 in the first). Neither decides it: main runs its levels in order, so the level is
+  of 0.3 (0.014 in the first). Neither decides it: main ran its levels in order, so the level is
   confounded with time, and in the first K1 the background work fell on fixed-2x and fixed-4x.
 - The first K1 is over the footnote limit as well, by the guest measure: rho of G with auc is -0.302
   (0.029 in the second).
-- Open: the rule for H. A condition with enough runs per level, or H_B in place of H_peak, is written
-  here before the next calibration and is not applied to these two. Until then a series on this host
-  runs with `HOSTLOAD=off`: G judges, the host is absent, the runs count as unchecked, and by the
-  README rule below such a series does not go to the README.
+- The condition on the spread is replaced by the rule "Accepting the measure H" below. It was written
+  after these two calibrations and is not applied to them: T_host stays unset. Until a calibration
+  accepts the measure a series on this host runs with `HOSTLOAD=off`: G judges, the host is absent, the
+  runs count as unchecked, and by the README rule below such a series does not go to the README.
+
+### Accepting the measure H
+
+When the subtraction leaves a part of the testbed's own load in H, H grows with the traffic level and
+the marks fall on the loud levels. The measure is accepted when the shift of H_peak by the own load is
+shown to be below 0.5 cores (the step of the T_host grid), not when no difference is found. Both parts
+run in one session, B right after A.
+
+The steps of the next calibration:
+
+| Step | What | Condition |
+|---|---|---|
+| K1a | the first call after the image build, `SWEEP_SETTLE=0` | the tail of the build over order_index sets SWEEP_SETTLE |
+| K1 and the host half of K3 | parts A and B of the rule below, after 90 min of quiet, with kind, builds and other work stopped and no input on the host | the acceptance of the measure H and the limits of the table above |
+| K2 | the main set three times, an editor with gopls started in the middle of run k | run k marked by host in every repeat; otherwise the outcome goes to LIMITATIONS; it does not decide the acceptance |
+| K3, the guest | a container with 4 busy loops for 60 s during the main set | G of the runs next to it about 4 and marked by guest; it does not decide the acceptance |
+| K4 | the age of the last sample at the start and at the end | at most P + 2 s, otherwise the wait for the record is raised before the series; it does not decide the acceptance |
+
+| | Part A, traffic | Part B, a CPU step |
+|---|---|---|
+| What | `SWEEP_OUT=artifacts/<dir> bash scripts/sweep.sh -set main -order shuffled -flows 10 -duration 30s -repeats 28 -seed 157`, 7 levels, 196 runs | 20 pairs of 40 s phases in one container without the testbed: 4 busy loops and rest, the order within a pair random and given below |
+| Observation | H_peak of the run | H_peak over a 31 s window that opens 4 s after the start of the phase |
+| Comparisons | 21 pairs of levels, differences within a repeat | one, the difference within a pair |
+| Time | about 111 min | about 27 min |
+
+The interval of a shift: two-sided 95%, the Wilcoxon signed-rank test inverted. The n differences give
+n(n+1)/2 Walsh averages in ascending order, and the bounds are the (c+1)-th from each end:
+
+| n | 18 | 19 | 20 | 26 | 27 | 28 |
+|---|---|---|---|---|---|---|
+| c | 40 | 46 | 52 | 98 | 107 | 116 |
+
+The first row that matches gives the outcome. Rows 1-4 are checked first, without reading H, and do not
+depend on it:
+
+| # | Condition | Outcome |
+|---|---|---|
+| 1 | part A or B ended with an error, or there is no report, no phase labels or no samples of the host record | technical stop |
+| 2 | `.clock` of part A or B is not ok | not decided |
+| 3 | fewer than 26 valid repeats of A or fewer than 18 valid pairs of B | not decided |
+| 4 | the step did not act: in the valid pairs the VM took, on average over the window of the phase, less than 3.5 cores in any load phase or more than 0.5 in any rest phase | technical stop |
+| 5 | any of the 22 intervals lies wholly 0.5 or more from zero | leak shown |
+| 6 | all 22 intervals lie strictly inside (-0.5, 0.5), and the conditions of T_host, g and the p95 of G hold | accepted |
+| 7 | otherwise | not decided |
+
+- The order of pairs 1-20 of part B from left to right, 1 when the load runs first: `10010110010100101110` in
+  attempt 1, `11011000110001001000` in attempt 2. The order of part A follows from `-seed`.
+- A run is valid with guest ok, host ok or gap and no broken circuit, node limit or profile mismatch;
+  one that is not drops its whole repeat. A phase is not valid with a clock step, an interval that is
+  not valid or an uncovered edge of its window, and drops its pair. Nothing is left out by the value of
+  H, the cause of a load or the time.
+- A false acceptance needs no correction for the 21 comparisons: the measure is accepted only when all of
+  them pass, so it is no more likely than with one comparison. This does not cover row 5: there any one of
+  the 22 intervals is enough, and the 2.5% do not bound the error of "leak shown".
+- Leak shown: H minus vm is rejected on this host without a repeat; another measure is accepted only by
+  the same rule on new data. Not decided: one second attempt, whole, on another day and on seed 158, the
+  data of the attempts are not pooled; after the second H is absent on this host. A third attempt under
+  this rule is possible only with another measure or another host, and the tolerance, the level and the
+  number of repeats do not change for it.
+- A technical stop does not spend the attempt: it starts again whole, with the same seed and order, and
+  the data of the stopped one are not used. At most two are allowed over both attempts together; after
+  the third H is absent. An attempt interrupted by hand is not decided.
+- An attempt can be put off until it starts. Input on the host after that does not stop it and stays in
+  the data.
+- The code does not enforce any of this: by default sweep.sh keeps the host record, and the rows are marked
+  against the provisional T_host. Until the measure is accepted, and when H is absent by the rows above, a
+  series on this host runs with `HOSTLOAD=off`, which gives its rows the host status absent.
+- Every attempt and every stop is published.
+- The scripts that check rows 1-4, compute rows 5-7 and simulate the errors below are not in the repository:
+  the rule can be applied from this text, the table of errors cannot be recomputed from it.
+
+Errors on a synthetic host record with autocorrelation, spikes and episodes of foreign work, level 2.5%,
+2000 repetitions per cell (8000 for a shift of exactly 0.5 in one pair of levels):
+
+| Share in which the measure is accepted | quiet host | 2 foreign episodes per hour | rare spikes | busy host |
+|---|---|---|---|---|
+| no leak, the 21 intervals of part A | 0.998 | 0.724 | 0.326 | 0.000 |
+| a shift of 0.5 in one pair of levels, part A | 0.021 | 0.017 | 0.007 | 0.000 |
+| no leak, both parts and T_host, one attempt | 0.99 | 0.65 | 0.23 | 0.00 |
+
+Two attempts give at most 5% false acceptances. The bound assumes that a leak shifts H_peak by a constant,
+so that the differences are symmetric around the shift; for a leak of another shape, such as the bursts
+below, it is not guaranteed. The simulation leaves out the clock check, g, the p95 of G and dropped repeats and
+pairs, so the real chance of an acceptance is lower than in the last row. On a busy host the rule answers
+"not decided".
+
+The earlier condition asked for the medians of H_peak over the 7 levels at 4 repeats to lie within 0.5
+cores. It compared estimates without their error, and the levels ran one after another, so host drift
+could not be told from a level. The spread was 1.69 at cae1ad0 and 0.56 at c042a78, and the measure was
+not accepted either time ("Outcome of the calibration").
+
+These data give no acceptance under the new rule and do not enter its decision: the K3 that held does not
+count, part B repeats it. But the rule was designed after them. The noise models of the error table were
+fitted to the spread of H_peak in their host records: the quiet host to the second K1, the busy host to
+the first K1, the rare spikes to a K2 set of the first calibration. The number of repeats, 28, was chosen
+from the acceptance rates on these models; the tolerance of 0.5 cores and the 2.5% level were not. The 5%
+bound covers the two attempts under the new rule, not the two calibrations before it.
+
+What an acceptance does not prove:
+
+- it does not rule out a leak below 0.5 cores: the statement is "the shift is below 0.5 cores", not "there
+  is no leak";
+- rare bursts of the own load (4 cores in 10% of the runs of one level) pass on a quiet host in 67% of the
+  cases; the number of runs with H_peak > T_host per level and the outcome of the series show them;
+- the scope is the levels of main at 10 flows and up to 4 busy cores in the guest.
+
+The outcome, the limits and the distribution of H_peak are written here before the series.
 
 ### Summaries and the README
 
@@ -3221,7 +3337,7 @@ search or a learned correlator may be stronger, so it is no upper bound.
 | Internal | work on the host outside the VM (an editor, a build) and the tail of the image build do not show in the guest's loadavg | measure H from the host record, measure G from the quiet windows, the SWEEP_SETTLE pause after the build; a mark, not an exclusion, with the median without the marked runs next to it (section "Host load") |
 | Internal | the flow distinguisher: one draw of the null split per run, which with probability 1/C(F, k) (1/45) equals the true one | the Wilcoxon null over runs does not need the splits to differ; beside it the exact permutation p over all C(F, k) splits |
 | Internal | block 6, the middle part: the generator in the parent is heavier than the middle (three layers of clients, the entry and the exit), and the tap of the last link sits on the exit's reading side | the expected outcome is written before the series, T_sat only with a majority of node_cpu, no tuning of the limits; perf scores no moments, and marks and a network host with an external middle are refused |
-| Internal | the load mark may depend on the level: main, cover in the modes plan and silent run their variants in order, and host drift falls on the first levels | the medians without the marked runs do not serve to compare levels; the link of load and outcome in outcome; the clock plan alternates the levels within a repeat |
+| Internal | the load mark may depend on the level: main, cover in the modes plan and silent run their variants in order, and host drift falls on the first levels | the medians without the marked runs do not serve to compare levels; the link of load and outcome in outcome; the clock plan and main with `-order shuffled` alternate the levels within a repeat |
 | Internal | delay-70ms runs last in the whole paced set: the variants run in the outer loop, and the profiles are shuffled only inside a variant; host drift falls on the level | the order of the earlier levels is kept for comparability with the published series; a claim gives the marked and the clean runs of both rows, and the sign of the difference is checked without the marked runs |
 | Internal | what the load rule leaves: work in the guest only inside the run, frequency, cache and SMT, a burst below the guarantee c·min(d, 2L)/(2L) > T_host + 0.3, stops of the VM | not judged; stops of the VM by the Docker Desktop backend log; LIMITATIONS |
 | Construct | conversation topology: the correlator knows which entry belongs to side A and which to B, and the tick period | this knowledge favours the observer; nothing is claimed of an observer without knowledge of the sides, and the numbers are not compared with the echo topology |
