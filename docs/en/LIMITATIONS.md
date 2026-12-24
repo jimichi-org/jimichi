@@ -174,6 +174,25 @@ English | [Русский](../ru/LIMITATIONS.md)
   "Known gaps". What of this shows in the memory of a client is unmeasured: the target
   `lab -set keymem -target e2e` searches for the plaintext of a record and for F, its series is planned
   ([#254](https://github.com/jimichi-org/jimichi/issues/254), EXPERIMENT, block 4).
+- The node sandbox (ARCHITECTURE) does not cover:
+  - stdout and stderr: the runtime keeps everything written there on the disk of the host. The node
+    itself writes its start lines, counters and events; what foreign code in the process writes there the
+    sandbox does not limit;
+  - root on the host, faults of the kernel itself, hibernation and a VM snapshot; lockall covers swap;
+  - the memory of the process: foreign code inside a node reads it and sends over open and new
+    connections, to any address the network lets the node reach;
+  - lockall against that code: munlockall is refused, but munlock is not, since key buffers need it;
+  - the time before it is applied: only the container profile covers the start;
+  - stat: whether a file exists and when it changed is visible.
+- A node reads the /etc/resolv.conf and /etc/hosts it had at start. If a service of the host replaces a
+  file with a new one, the names of its peers stop resolving until the node restarts ("name not resolved"
+  in its log). For resolv.conf, options no-reload in the file itself helps. In a pod the files are not
+  replaced.
+- A node the kernel ended for a refused call restarts with a new identity and waits for a new certificate.
+  The readiness probe does not show that, cert=none in the counters does.
+- Only a relay has the sandbox. The client runs without it.
+- The cost of the sandbox is not measured. The nodes of the lab, the child node of the perf set
+  included, run without it, so the published performance is not that of a node under strict.
 - Sending on a node's own clock requires the node's period to be shorter than the client's, with a
   margin of a few percent. The node does not know how fast a client sends: if the client sends more
   often, the node's queue fills up and the circuit closes, since the node cannot lose a cell of a

@@ -53,7 +53,7 @@ Pink marks what an observer can use, here and in every picture.
 
 - **Three relays, drawn at random.** The client draws the chain from the nodes it lists; in a conversation the last one is fixed, it holds the mailbox. Each relay takes off one layer and sees only its neighbours.
 - **One size.** Real and cover cells have the same size and header on the way to the exit. A message has to fit in one cell, a longer one is refused.
-- **Keys in memory only.** Session keys are ephemeral and kept in locked buffers that are wiped after use. The copies that the crypto libraries keep on the ordinary heap are not covered: only locking the whole process, the default of a relay and a flag of the client, keeps them out of swap ([LIMITATIONS](docs/en/LIMITATIONS.md)). A relay writes nothing to disk itself.
+- **Keys in memory only.** Session keys are ephemeral and kept in locked buffers that are wiped after use. The copies that the crypto libraries keep on the ordinary heap are not covered: only locking the whole process, the default of a relay and a flag of the client, keeps them out of swap ([LIMITATIONS](docs/en/LIMITATIONS.md)). A relay writes nothing to disk itself, and once it runs the kernel enforces that.
 - **A mailbox that cannot read.** Two clients talk through queues on the last relay, under an end-to-end layer of their own. The mailbox can tell that the two queues belong together. Without `-peer` there is no such layer, and the last relay reads the message.
 
 <a id="results"></a><a id="network-profile-results"></a><a id="bounds-of-these-numbers"></a>
@@ -110,7 +110,7 @@ The end-to-end handshake of two `-peer` clients is hybrid in the same way: it co
 
 ## Try it
 
-You need Docker, kind, kubectl, make, bash, curl and Go 1.27.5.
+You need Docker with a linux/amd64 engine, kind, kubectl, make, bash, curl and Go 1.27.5.
 
 ```
 git clone https://github.com/jimichi-org/jimichi && cd jimichi
@@ -136,6 +136,8 @@ A relay by default lets no page of its process reach swap (`-keymem all,lockall`
 - WSL2: `swap=0` in the `[wsl2]` section of `.wslconfig`; this does not cover the page file of Windows itself
 
 `bash scripts/swapcheck.sh` shows the difference on one relay; that check needs swap on.
+
+Outside the container build a relay with `CGO_ENABLED=0`, or the sandbox (`-sandbox strict`) refuses to let it start.
 
 <a id="status"></a>
 

@@ -200,6 +200,158 @@ stop_hand_started() {
   hand_started=()
 }
 
+# pulled by digest on the host and loaded like the testbed images, so the
+# nodes need no registry access and run exactly this image
+load_probe_image() {
+  docker image inspect "busybox@$PROBE_DIGEST" >/dev/null 2>&1 || docker pull -q "busybox@$PROBE_DIGEST" >/dev/null
+  docker tag "busybox@$PROBE_DIGEST" "$PROBE_IMAGE"
+  kind load docker-image "$PROBE_IMAGE" --name "$CLUSTER" >/dev/null
+}
+
+# what the kernel of its node says about the first process of a pod: the bytes
+# it and the children it waited for sent to a file system with a disk behind
+# it, the state of each thread, each open descriptor with its flags, and the
+# size of the one file the kubelet gives every container to write to
+process_facts() {
+  local pod="$1" row node container
+  row=$(kubectl -n "$NAMESPACE" get pod "$pod" -o go-template='{{.spec.nodeName}} {{(index .status.containerStatuses 0).containerID}}') || return 1
+  read -r node container <<<"$row"
+  [[ "$container" = containerd://?* ]] || { echo "Pod/$pod has no container of containerd: $row" >&2; return 1; }
+  docker exec -i "$node" sh -es "${container#containerd://}" <<'EOF'
+pid=$(crictl inspect -o go-template --template '{{.info.pid}}' "$1")
+test "$pid" -gt 1
+p=/proc/$pid
+sed -n 's/^write_bytes: /wrote /p' "$p/io"
+for thread in "$p"/task/*; do
+  awk '/^NoNewPrivs:/ { n = $2 } /^Seccomp:/ { s = $2 } /^Seccomp_filters:/ { f = $2 } END { if (n != "") print "thread", n, s, f }' "$thread/status" 2>/dev/null || true
+done
+for fd in "$p"/fd/*; do
+  # a connection may have closed since the list was read
+  target=$(readlink "$fd") && kind=$(stat -L -c %F "$fd") && flags=$(sed -n 's/^flags:[[:space:]]*//p' "$p/fdinfo/${fd##*/}") || continue
+  echo "fd ${fd##*/} $flags ${kind%% *} $target"
+done
+echo "termination-log $(stat -L -c %s "$p/root/dev/termination-log")"
+EOF
+}
+
+# the facts of a relay in its sandbox whose count still stands at $2; prints
+# how many seccomp filters each of its threads carries
+confined_facts() {
+  local who="$1" before="$2" facts="$3" word rest filters="" fds=0 wrote="" log=""
+  while read -r word rest; do
+    case "$word $rest" in
+      ' ') ;;
+      wrote\ *) wrote="$rest" ;;
+      termination-log\ *) log="$rest" ;;
+      'thread 1 2 '[1-9]*)
+        rest="${rest##* }"
+        [ "${filters:=$rest}" = "$rest" ] || { echo "the threads of $who carry $filters and $rest seccomp filters" >&2; return 1; }
+        ;;
+      thread\ *) echo "a thread of $who runs with NoNewPrivs, Seccomp and Seccomp_filters $rest, want 1 2 and a count" >&2; return 1 ;;
+      fd\ *' socket socket:['*|fd\ *' fifo '*|fd\ *' anon_inode:'*|fd\ *' character /dev/null') fds=$((fds + 1)) ;;
+      # the runtime of Go reads the CPU limit of its cgroup
+      fd\ *[04]' regular '*/cpu.max|fd\ *[04]' regular '*/cpu.cfs_quota_us|fd\ *[04]' regular '*/cpu.cfs_period_us) fds=$((fds + 1)) ;;
+      *) echo "$who holds an open descriptor it has no use for: $rest" >&2; return 1 ;;
+    esac
+  done <<<"$facts"
+  if [ -z "$filters" ] || [ "$fds" -eq 0 ] || [ -z "$wrote" ] || [ -z "$log" ]; then
+    echo "the node says too little about the process of $who: $facts" >&2
+    return 1
+  fi
+  if [ "$wrote" != "$before" ] || [ "$log" != 0 ]; then
+    echo "$who wrote to a disk: the count went from $before to $wrote, its termination log holds $log bytes" >&2
+    return 1
+  fi
+  echo "$filters"
+}
+
+# a line per relay: its pod and the bytes counted so far. The count begins
+# before the relay does: runc makes the mount points in the same process, a
+# page on an ext4 under kind, so a count means something only next to a later one
+relay_writes() {
+  local relay pod facts wrote
+  for relay in $relay_list; do
+    pod=$(current_pod "$relay") || return 1
+    facts=$(process_facts "$pod") || { echo "no facts about the process of $relay" >&2; return 1; }
+    wrote=$(printf '%s\n' "$facts" | sed -n 's/^wrote \([0-9][0-9]*\)$/\1/p')
+    [ -n "$wrote" ] || { echo "the node gives no count of the bytes $relay wrote" >&2; return 1; }
+    echo "$relay $pod $wrote"
+  done
+}
+
+# since the lines of relay_writes in $1 no relay wrote a byte to a disk, by the
+# count of the kernel and not by its own word. The control is a pod under the
+# same restrictions that keeps writing 4 KiB: a count that stood still there
+# would mean it is blind. The control has the filter of its container alone, and
+# each relay has to carry one more, its own
+check_confined() {
+  local before="$1" relay pod restarts code facts wrote filters carried="" plain first="" written="" count=0
+  for relay in $relay_list; do
+    pod=$(current_pod "$relay") || return 1
+    restarts=$(restarts_of "$pod")
+    if [ "$restarts" != 0 ]; then
+      code=$(kubectl -n "$NAMESPACE" get pod "$pod" -o jsonpath='{.status.containerStatuses[0].lastState.terminated.exitCode}') || true
+      echo "$relay restarted ${restarts:-an unknown number of} time(s), last with exit code ${code:-unknown}; 159 is an end by the kernel for a refused system call. The count of its writes is not whole" >&2
+      return 1
+    fi
+    wrote=$(printf '%s\n' "$before" | sed -n "s/^$relay $pod \([0-9][0-9]*\)$/\1/p")
+    [ -n "$wrote" ] || { echo "no earlier count for Pod/$pod of $relay" >&2; return 1; }
+    facts=$(process_facts "$pod") || { echo "no facts about the process of $relay" >&2; return 1; }
+    filters=$(confined_facts "$relay" "$wrote" "$facts") || return 1
+    carried+="$relay $filters"$'\n'
+    count=$((count + 1))
+  done
+  load_probe_image || return 1
+  hand_started+=(write-control)
+  kubectl apply -f - >/dev/null <<EOF || return 1
+apiVersion: v1
+kind: Pod
+metadata:
+  name: write-control
+  namespace: $NAMESPACE
+  labels: {app: probe}
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: writer
+      image: $PROBE_IMAGE
+      imagePullPolicy: Never
+      command: ["sh", "-c", "while :; do head -c 4096 /dev/zero >/dev/termination-log; sleep 1; done"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 10m, memory: 8Mi}
+        limits: {cpu: 100m, memory: 32Mi}
+EOF
+  kubectl -n "$NAMESPACE" wait pod/write-control --for=condition=Ready --timeout=120s >/dev/null || return 1
+  for _ in $(seq 1 10); do
+    facts=$(process_facts write-control) || return 1
+    written=$(printf '%s\n' "$facts" | sed -n 's/^wrote //p')
+    first="${first:-${written:-0}}"
+    [ "${written:-0}" -le "$first" ] || break
+    sleep "$CHECK_PAUSE"
+  done
+  stop_hand_started || return 1
+  plain=$(printf '%s\n' "$facts" | sed -n 's/^thread 1 2 \([1-9][0-9]*\)$/\1/p' | sort -u)
+  [[ "$plain" =~ ^[0-9]+$ ]] || { echo "no count of the seccomp filters of the control pod: $facts" >&2; return 1; }
+  while read -r relay filters; do
+    [ "$filters" = "$((plain + 1))" ] || { echo "$relay carries $filters seccomp filters, want the $plain of a pod without a sandbox and one more" >&2; return 1; }
+  done <<<"${carried%$'\n'}"
+  if [ "${written:-0}" -le "$first" ]; then
+    echo "the kernel counted no byte of a pod that keeps writing to a disk, so its count of the relays proves nothing" >&2
+    return 1
+  fi
+  echo "confined: the kernel counted no byte written to a disk by $count relays since their rollout, and $((written - first)) by a pod that writes"
+}
+
 # the card goes to curl on standard input, not on its command line
 put_card() {
   printf '%s' "$2" | curl -q --noproxy '*' -sS --max-time 10 -w '\n%{http_code}' -X PUT --data-binary @- "http://127.0.0.1:$1/contact" | tail -n 1

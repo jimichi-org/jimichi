@@ -303,6 +303,24 @@ jobs:
             exit 1
           fi
           test "$(grep -c -- '--- PASS: TestKeymemE2E' "$log")" -eq 66
+      # the measure needs a build without cgo, so the jobs with the race detector
+      # skip these; here every one has to pass. The replaced resolv.conf takes a
+      # mount namespace and the DNS port, so root runs it
+      - name: sandbox of a node
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          sudo prlimit --pid "$$" --memlock=unlimited:unlimited
+          log="$RUNNER_TEMP/sandbox.log"
+          go test -count=1 -v -run '^(TestEachRefusal|TestFatalCalls|TestEveryThread|TestApplySaysWhatItCannotHold|TestTrapUnlisted|TestFilterProgram|TestFilterKnownAnswers|TestHandledRights|TestContainerProfileHoldsTheList|TestRelayRunsSandboxed|TestRelayRefusesWhatItCannotHold|TestNoCallOutsideTheList)$' ./internal/sandbox ./cmd/relay > "$log" || { cat "$log"; exit 1; }
+          cat "$log"
+          if grep -Fq -- '--- SKIP' "$log"; then exit 1; fi
+          test "$(grep -c -- '^--- PASS' "$log")" -eq 12
+          go test -c -o "$RUNNER_TEMP/sandbox.test" ./internal/sandbox
+          sudo "$RUNNER_TEMP/sandbox.test" -test.count=1 -test.v -test.run '^TestReplacedResolvConf$' > "$log" || { cat "$log"; exit 1; }
+          cat "$log"
+          if grep -Fq -- '--- SKIP' "$log"; then exit 1; fi
+          test "$(grep -c -- '--- PASS' "$log")" -eq 3
       # the threat model cites these as the check of key memory: the log must show
       # both as passed, and a rename that leaves the pattern matching nothing fails
       - name: key memory flags

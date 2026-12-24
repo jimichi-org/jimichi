@@ -22,9 +22,10 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// the relay of its default flags, every port on loopback and free
+// the relay of its default flags but one, every port on loopback and free: a
+// test binary built with cgo does not start under the sandbox
 func relayArgs(more ...string) []string {
-	return append([]string{"-auth=false", "-listen", "127.0.0.1:0", "-info", "127.0.0.1:0", "-stats", "127.0.0.1:0"}, more...)
+	return append([]string{"-auth=false", "-sandbox=off", "-listen", "127.0.0.1:0", "-info", "127.0.0.1:0", "-stats", "127.0.0.1:0"}, more...)
 }
 
 // lockall is a default of the relay, and where the system has no such call the

@@ -27,7 +27,8 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
-        seccompProfile: {type: RuntimeDefault}
+        # deploy/seccomp/relay.json, which scripts/deploy.sh puts on every node
+        seccompProfile: {type: Localhost, localhostProfile: jimichi/relay.json}
       containers:
         - name: relay
           image: jimichi/relay:dev
@@ -41,7 +42,7 @@ spec:
                 configMapKeyRef: {name: jimichi-config, key: link_kem}
           # every relay keeps a mailbox at the exit; the clients of the stand
           # end their chains on relay-5, so the others count no mailbox requests
-          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
+          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox", "-sandbox", "strict",
                  "-name", "relay-1", "-advertise", "relay-1.jimichi.svc.cluster.local:9000"]
           ports:
             - {name: cells, containerPort: 9000}
@@ -88,7 +89,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
-        seccompProfile: {type: RuntimeDefault}
+        seccompProfile: {type: Localhost, localhostProfile: jimichi/relay.json}
       containers:
         - name: relay
           image: jimichi/relay:dev
@@ -100,7 +101,7 @@ spec:
             - name: JIMICHI_LINK_KEM
               valueFrom:
                 configMapKeyRef: {name: jimichi-config, key: link_kem}
-          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
+          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox", "-sandbox", "strict",
                  "-name", "relay-2", "-advertise", "relay-2.jimichi.svc.cluster.local:9000"]
           ports:
             - {name: cells, containerPort: 9000}
@@ -147,7 +148,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
-        seccompProfile: {type: RuntimeDefault}
+        seccompProfile: {type: Localhost, localhostProfile: jimichi/relay.json}
       containers:
         - name: relay
           image: jimichi/relay:dev
@@ -159,7 +160,7 @@ spec:
             - name: JIMICHI_LINK_KEM
               valueFrom:
                 configMapKeyRef: {name: jimichi-config, key: link_kem}
-          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
+          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox", "-sandbox", "strict",
                  "-name", "relay-3", "-advertise", "relay-3.jimichi.svc.cluster.local:9000"]
           ports:
             - {name: cells, containerPort: 9000}
@@ -206,7 +207,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
-        seccompProfile: {type: RuntimeDefault}
+        seccompProfile: {type: Localhost, localhostProfile: jimichi/relay.json}
       containers:
         - name: relay
           image: jimichi/relay:dev
@@ -218,7 +219,7 @@ spec:
             - name: JIMICHI_LINK_KEM
               valueFrom:
                 configMapKeyRef: {name: jimichi-config, key: link_kem}
-          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
+          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox", "-sandbox", "strict",
                  "-name", "relay-4", "-advertise", "relay-4.jimichi.svc.cluster.local:9000"]
           ports:
             - {name: cells, containerPort: 9000}
@@ -265,7 +266,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
-        seccompProfile: {type: RuntimeDefault}
+        seccompProfile: {type: Localhost, localhostProfile: jimichi/relay.json}
       containers:
         - name: relay
           image: jimichi/relay:dev
@@ -277,7 +278,7 @@ spec:
             - name: JIMICHI_LINK_KEM
               valueFrom:
                 configMapKeyRef: {name: jimichi-config, key: link_kem}
-          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
+          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox", "-sandbox", "strict",
                  "-name", "relay-5", "-advertise", "relay-5.jimichi.svc.cluster.local:9000"]
           ports:
             - {name: cells, containerPort: 9000}

@@ -753,6 +753,8 @@ func TestFailureClass(t *testing.T) {
 		{&fetch.StatusError{Code: 503}, "answered status 503"},
 		{fmt.Errorf("%w of 16384 bytes", fetch.ErrTooLarge), fetch.ErrTooLarge.Error()},
 		{errors.New("dial tcp 10.0.0.7:51324->10.0.0.9:9100: connection refused"), "elsewhere"},
+		// by its type alone: the text holds the name and the address of the server
+		{fmt.Errorf("get: %w", &net.OpError{Op: "dial", Err: &net.DNSError{Err: "no such host", Name: "relay-2.example", Server: "10.0.0.2:53"}}), "name not resolved"},
 		{errors.New("malformed HTTP response \"\\x1b[2J\""), "elsewhere"},
 	} {
 		if got := failureClass(c.err, "elsewhere"); got != c.want {

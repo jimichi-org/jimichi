@@ -8,6 +8,7 @@ import (
 	"log"
 	"maps"
 	"math"
+	"net"
 	"net/http"
 	"slices"
 	"sync"
@@ -54,11 +55,16 @@ var pkiFailures = []error{
 // bytes the peer chose or the ports of one connection
 func failureClass(err error, otherwise string) string {
 	var status *fetch.StatusError
+	var name *net.DNSError
 	switch {
 	case errors.As(err, &status):
 		return fmt.Sprintf("answered status %d", status.Code)
 	case errors.Is(err, fetch.ErrTooLarge):
 		return fetch.ErrTooLarge.Error()
+	// under the sandbox a replaced resolv.conf ends here, and it must not look
+	// like a silent peer
+	case errors.As(err, &name):
+		return "name not resolved"
 	}
 	for _, known := range pkiFailures {
 		if errors.Is(err, known) {
