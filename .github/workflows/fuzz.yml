@@ -1,0 +1,49 @@
+name: fuzz
+
+on:
+  schedule:
+    - cron: '41 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: true
+
+jobs:
+  # the log names a failed target and never its input, which may break a node,
+  # and nothing here keeps that input: it takes a local run of the target, longer
+  # than this one, and a random search may still not find it again
+  long:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # the inputs that reached new code, so a night goes on from the ones before
+      # it; go writes a failing input elsewhere, and a failed run saves nothing
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build/fuzz
+          key: fuzz-${{ matrix.part }}of3-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-${{ matrix.part }}of3-
+      - name: every target for five minutes
+        env:
+          FUZZTIME: 5m
+          FUZZWORKERS: 4
+          FUZZ_PART: ${{ matrix.part }}/3
+          FUZZ_QUIET: 1
+          GOEXPERIMENT: runtimesecret
+        run: |
+          sudo prlimit --pid "$$" --memlock=536870912:536870912
+          bash scripts/fuzz.sh

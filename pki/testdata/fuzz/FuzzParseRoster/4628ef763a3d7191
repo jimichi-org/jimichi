@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"anchor\":\"gost:eg4+XVK5bUjsEp15xKmV7bP+2KsSeRSnEH7vxSR3bEVnswxBQmb5o3C8/gxZDwBd5Uch0VhMm62jZGmEcV27Rg==\",\"nodes\":[{\"name\":\"relay-1\",\"addr\":\"relay-1.jimivhi.svc.cluster.local00:09\"},{\"\xcaame\":\"relay-2\",\"addr\":\"relay-2.jimichi.svc.cluster.local:9000\"},{\"name\":\"relay-3\",\"addr\":\"relay-3.jimichi.svc.cluster.local:9000\"}]}")

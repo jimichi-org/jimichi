@@ -49,7 +49,7 @@ func (b *backChain) close() {
 
 // the way a circuit carries a reply: the exit seals it and every node towards
 // the client adds its layer
-func (b *backChain) wrap(t *testing.T, cell *wire.Cell, err error) *wire.Cell {
+func (b *backChain) wrap(t testing.TB, cell *wire.Cell, err error) *wire.Cell {
 	t.Helper()
 	if err != nil {
 		t.Fatalf("seal a reply: %v", err)
@@ -62,14 +62,14 @@ func (b *backChain) wrap(t *testing.T, cell *wire.Cell, err error) *wire.Cell {
 	return cell
 }
 
-func (b *backChain) reply(t *testing.T, number uint64, payload string) *wire.Cell {
+func (b *backChain) reply(t testing.TB, number uint64, payload string) *wire.Cell {
 	t.Helper()
 	last := len(b.hops) - 1
 	cell, err := b.hops[last].SealReply(b.ids[last], number, []byte(payload))
 	return b.wrap(t, cell, err)
 }
 
-func (b *backChain) cover(t *testing.T, number uint64) *wire.Cell {
+func (b *backChain) cover(t testing.TB, number uint64) *wire.Cell {
 	t.Helper()
 	last := len(b.hops) - 1
 	cell, err := b.hops[last].SealCoverReply(b.ids[last], number)
@@ -99,7 +99,7 @@ func otherCircuit(cell *wire.Cell) *wire.Cell {
 
 // a client that has written sent cells and the nodes of its circuit, with no
 // link between them: open is given the cells by hand
-func builtCircuit(t *testing.T, p jcrypto.CryptoProvider, sent uint64) (*Client, *backChain) {
+func builtCircuit(t testing.TB, p jcrypto.CryptoProvider, sent uint64) (*Client, *backChain) {
 	t.Helper()
 	ids := make([]uint64, replyHops)
 	chain := make([]wire.SetupHop, replyHops)

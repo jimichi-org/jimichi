@@ -6,6 +6,7 @@ import (
 	"time"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/providertest"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 )
 
@@ -19,18 +20,20 @@ func seedCorpus(f *testing.F) seeds {
 		if err != nil {
 			f.Fatal(err)
 		}
-		n := newEnv(f, p).node(f, "relay-1")
-		b, err := ParseBundle(n.bundle(f, t0, time.Hour))
-		if err != nil {
-			f.Fatal(err)
-		}
-		req, err := n.id.Request(randomNonce(f))
-		if err != nil {
-			f.Fatal(err)
-		}
-		s.certs = append(s.certs, b.Cert)
-		s.descriptors = append(s.descriptors, b.Descriptor)
-		s.requests = append(s.requests, req)
+		providertest.FixedRandom(1, func() {
+			n := newEnv(f, p).node(f, "relay-1")
+			b, err := ParseBundle(n.bundle(f, t0, time.Hour))
+			if err != nil {
+				f.Fatal(err)
+			}
+			req, err := n.id.Request(randomNonce(f))
+			if err != nil {
+				f.Fatal(err)
+			}
+			s.certs = append(s.certs, b.Cert)
+			s.descriptors = append(s.descriptors, b.Descriptor)
+			s.requests = append(s.requests, req)
+		})
 	}
 	return s
 }

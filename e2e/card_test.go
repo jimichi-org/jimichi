@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/providertest"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/noise"
 	"github.com/jimichi-org/jimichi/wire"
@@ -201,12 +202,14 @@ func FuzzParseCard(f *testing.F) {
 		if err != nil {
 			f.Fatal(err)
 		}
-		id, err := NewIdentity(p, testMailbox, [QueueSize]byte{1})
-		if err != nil {
-			f.Fatal(err)
-		}
-		f.Add(id.Card().String())
-		id.Close()
+		providertest.FixedRandom(1, func() {
+			id, err := NewIdentity(p, testMailbox, [QueueSize]byte{1})
+			if err != nil {
+				f.Fatal(err)
+			}
+			f.Add(id.Card().String())
+			id.Close()
+		})
 	}
 	f.Add("c25519:")
 	f.Add("gost:AQEA")

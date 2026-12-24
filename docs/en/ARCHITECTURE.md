@@ -2198,7 +2198,7 @@ statistical conditions and model-release limits.
 | crypto/gost, crypto/c25519 | primitive suites | crypto, secmem, external libraries |
 | crypto/suite | picks a suite by name for entry points and the testbed | crypto/gost, crypto/c25519 |
 | crypto/secmem | key memory | x/sys/unix |
-| crypto/providertest | contract conformance tests | crypto |
+| crypto/providertest | contract conformance tests, fixed keys and a count of live secrets for the fuzz targets | crypto, crypto/secmem |
 | wire | cell format, layers, counter order | crypto, crypto/secmem |
 | link | link encryption between neighbours, the choice of the link KEM, frames of one size | crypto, crypto/secmem, noise, pki, wire |
 | pki | certificate, descriptor and request of a node, roster and mirror formats, issuing and checking, descriptor consistency rules and the proof of inconsistency | crypto, crypto/secmem, wire |
@@ -2228,6 +2228,49 @@ the other way round, and a test of lab reads the imports of every .go file of ev
 the module, tests included and whatever its build constraints (system, architecture, cgo, tags), and
 fails on an import of lab or cmd/lab. The seams lab/scenario uses are the ones production takes as
 well: a CryptoProvider and the noise.Static interface.
+
+## Fuzzing of the input parsers
+
+The parsers in the table have native Go fuzz targets next to them. The corpus starts from real
+messages made under fixed keys, so a sealed message of the corpus opens in every fuzzing process,
+and inputs worth keeping lie in testdata/fuzz of the package. The seeds and the corpus run as
+ordinary tests in `make check`.
+
+| Input | Package | What must hold besides no panic |
+|---|---|---|
+| cells, setup layers, frames of the innermost layer | wire | a layer opens only as it was sealed; what is sealed at one end comes out at the other; a refused setup leaves no key; the counter order and the setup cache agree with a model |
+| handshake messages and frames of a link | link, noise | an authenticated message is accepted only as its author wrote it; a wrong header costs three bytes, a refusal sends nothing and leaves no key; cells come out in order up to the first foreign frame |
+| cells of a stranger's link | relay | only genuine cells in turn are delivered and answered; once the link is gone no circuit, no link and no key of either is left |
+| cells from the next hop | relay, wire | only data cells with counters in a row go on, the first other one closes the circuit and its keys are destroyed; a genuine reply reaches the client unchanged, a changed one does not open |
+| replies that reach the client | client | only a genuine reply opens, in turn and to a cell that was sent; every refusal has its class |
+| public keys, KEM keys and ciphertexts, signatures | crypto/gost, crypto/c25519 | a key is taken exactly when the curve equation, the check for a small order and the range check of FIPS 203, computed apart, take it; nothing but the genuine signature verifies |
+| certificates, descriptors, requests, rosters, mirrors, proofs, the anchor | pki | an accepted encoding is the only one of its value; a changed bundle, one whose certificate the CA did not sign and one of another address do not pass; two consistent bundles of a node are no proof |
+| answers of an info port | internal/fetch | a canonical document or an error after a bounded number of bytes, also from a node that never stops sending |
+| mailbox requests and replies, end-to-end records, contact cards | mailbox, e2e | one encoding for each value; the store agrees with a model of its queues, bindings, limits and lifetimes; a refused record leaves the session as it was |
+| container files and what they hold, the body of an init | vault, vault/profile, cmd/client | only the canonical form opens; a refusal leaves the volume its identity |
+| messages between the processes of a measurement | lab/keymem, lab/nodeview (Linux) | an accepted frame, body or configuration is encoded back to the same bytes or the same value; statuses come in order with the fields they need; a packet of records adds exactly as many as it announces |
+| heap dump and stderr of a measured process | lab/keymem, lab/perf | the counts agree with a plain search and do not depend on how the stream is cut; nothing of a stack is passed on |
+
+The JSON lines between the processes of a performance measurement (lab/perf) have no target of their
+own: the same binary writes them and encoding/json reads them.
+
+scripts/fuzz.sh runs the targets of the platform one after another: FUZZTIME for each (30s by
+default), FUZZWORKERS processes (3), the names of targets as arguments to run only those. CI gives
+each target 5 s on every pull request and 5 min every night, in three parallel parts (FUZZ_PART); a
+night goes on from the inputs the nights before it gathered. A long run on Linux, where the memory
+is locked for real:
+
+```
+docker run --rm --ulimit memlock=-1:-1 -v "$PWD":/src -w /src \
+  -e GOFLAGS=-buildvcs=false -e GOEXPERIMENT=runtimesecret -e FUZZTIME=30m \
+  golang:1.27.5 bash scripts/fuzz.sh
+```
+
+A failing input is written to testdata/fuzz of its package and fails the ordinary tests from then
+on. The logs of CI name the failed target and the kind of failure (an input, the build, a refused
+memory lock), not the input: an input that breaks a node is a vulnerability and is not published
+before its fix. A CI run does not keep the input itself: it is looked for with a local run of that
+target, longer than the nightly one, and a random search may not find it.
 
 ## Client container
 

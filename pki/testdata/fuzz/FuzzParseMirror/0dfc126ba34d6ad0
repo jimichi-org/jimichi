@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("[{\"addr\":\"a:1\",\"bundledd\":{\"v\":1,\"suite\":\"0\",\"cert\":\"\",\"descriptor\":\"0000\"}},{\"addr\":\"a:2\",\"bundle\":{\"v\":1,\"suite\":\"0\",\"cert\":\"\",\"descript\x7fr\":\"0000\"}}]")

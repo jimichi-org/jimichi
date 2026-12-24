@@ -1,0 +1,6 @@
+go test fuzz v1
+byte('J')
+byte('\x00')
+byte('É')
+uint16(0)
+[]byte("\x010")
