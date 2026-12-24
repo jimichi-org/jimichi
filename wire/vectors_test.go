@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"strconv"
 	"testing"
@@ -74,6 +75,20 @@ func (r *seededReader) Read(b []byte) (int, error) {
 	return n, nil
 }
 
+// an agreement of the GOST suite draws a number that never reaches the wire,
+// so the streams of the vectors do not hold it
+type agreesOffStream struct {
+	jcrypto.CryptoProvider
+	system io.Reader
+}
+
+func (p agreesOffStream) Agree(priv *secmem.Buffer, peerPub []byte, ctx jcrypto.Context) (*secmem.Buffer, error) {
+	stream := rand.Reader
+	rand.Reader = p.system
+	defer func() { rand.Reader = stream }()
+	return p.CryptoProvider.Agree(priv, peerPub, ctx)
+}
+
 func eachChainVector(t *testing.T, run func(t *testing.T, p jcrypto.CryptoProvider, v chainVector, draw func(what string))) {
 	raw, err := os.ReadFile("testdata/chain.json")
 	if err != nil {
@@ -102,7 +117,7 @@ func eachChainVector(t *testing.T, run func(t *testing.T, p jcrypto.CryptoProvid
 			if _, err := wire.PublicKeySize(p); err != nil {
 				t.Fatal(err)
 			}
-			run(t, p, v, func(what string) { rand.Reader = &seededReader{seed: []byte(v.Seed + what)} })
+			run(t, agreesOffStream{p, orig}, v, func(what string) { rand.Reader = &seededReader{seed: []byte(v.Seed + what)} })
 		})
 	}
 }

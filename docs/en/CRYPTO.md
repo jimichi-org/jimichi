@@ -1535,6 +1535,23 @@ The measure secret (secmem.Secret over runtime/secret):
   the subgroup of order 2 or 4. The library does not do this itself, and an off-curve point would
   let a peer draw the node's link or onion key out piece by piece. For mixed points the cofactor
   of 4 is cleared inside VKO.
+- After these checks VKO multiplies by `k + r·q` instead of the key k, in Agree and in NoiseDH alike:
+  the interface does not tell a static key from an ephemeral one. `r = 2^256 + LE(32 bytes)`, the
+  bytes from crypto/rand at every call, read into a secmem buffer. For a peer point Q the point q·Q lies
+  in the subgroup of order 4, which the cofactor clears, so the KEK, the vectors and the bytes on the wire stay the same.
+  - r is not cut to 64 bits: q is 2^254 plus a number of 124 bits, and a short r would leave the
+    upper bits of k as they are. With 256 bits and an odd q the low 256 bits of the sum are uniform
+    whatever k is.
+  - The fixed bit 2^256 keeps the length of the sum at 511 bits (another length has probability below
+    2^-128), so the number of doublings does not depend on the key or on r.
+  - A failed random source or secmem buffer is an error of the call, with no fallback to k itself; a
+    key that is zero modulo q is refused, as before.
+  - There is no switch: a provider with the plain form would be a way to weaken it. The plain form is only
+    in the tests and the benchmark of crypto/gost.
+  - Not covered: signing, and the public key of a new pair or of DerivePair, which multiply the base
+    point; constant-time field arithmetic and point multiplication are planned
+    ([#79](https://github.com/jimichi-org/jimichi/issues/79)). The arithmetic modulo q in signing, on the
+    private key and the one-time number, is variable in time too.
 - In Agree the UKM for VKO is the first 8 bytes of the transcript hash as a little-endian number,
   zero replaced by one; the whole hash seeds the KDF. NoiseDH, the DH of the link handshake, uses
   the constant 1. Agree is not KEG (RFC 9189, section 8.3.1): there the UKM also comes from the start
@@ -1676,7 +1693,7 @@ them live long:
 | Kuznyechik (crypto/gost/internal/kuznyechik) | the round keys in the cipher struct on the Go heap, the first two being the key itself | the whole life of the circuit or link; Destroy wipes them unless zeroing is off (-keymem none or a list without zero) |
 | gogost, KDF | the HMAC-Streebog pads holding the VKO secret, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the nodes of the key tree (a copy of a node of level l opens up to 2^l records), and the DerivePair secret, one state per call; the Streebog message buffer holding the second secret of MixKey; the last block Streebog computed, kept in the working buffer of the hash and in a temporary block after Sum, half of which is the output: a copy of the KEK, of every Agree, MixKey and DeriveKey output and of every DerivePair candidate, the last of which is the private key taken | until the heap memory is reused; the provider assembles the MixKey seed in a secmem buffer and, unless zeroing is off (-keymem none or a list without zero), zeroes the slices the library returns, not the buffers inside it; in the end-to-end layer and the container under secmem.Secret, as in the hkdf row |
 | gogost, MGM (hop, link, record) | the MGM working buffers (bufP, bufC, padded, sum) with the plaintext and the ciphertext of a layer or frame | for a hop and a link until the heap memory is reused; for an end-to-end record and a container region under secmem.Secret |
-| gogost, GOST R 34.10 and VKO | the scalar as math/big and intermediate points, the node's link and onion keys, the client identity key and the DerivePair private key while its public key is computed included | until the heap memory is reused, which can be after the key itself was released; the provider wipes the number unless zeroing is off (-keymem none or a list without zero), never the copies made inside the computation |
+| gogost, GOST R 34.10 and VKO | the scalar as math/big and intermediate points, the node's link and onion keys, the client identity key and the DerivePair private key while its public key is computed included; in VKO also r and `k + r·q`, which gives back k modulo q, so a copy of it is equivalent to the key | until the heap memory is reused, which can be after the key itself was released; the provider wipes k, r and the sum unless zeroing is off (-keymem none or a list without zero), never the copies made inside the computation |
 | x/crypto argon2 (PasswordKey c25519) | the BLAKE2b state with the password and the 64 MiB matrix, derived from the password; a block of the matrix checks a password guess for less than the full cost | the stretch runs under secmem.Secret: stack, registers and the lane stacks are erased on return, the heap when freed; under all the forced collection of ReturnFreed erases it before PasswordKey returns, under secret without zero it stays until the next natural collection. Without secret (off, or a build without GOEXPERIMENT=runtimesecret, Windows) the FreeOSMemory heuristic remains under zeroing, and without zeroing the heap stays until reused. During the stretch pages can reach swap without lockall, and the hibernation file under any policy |
 | crypto/pbkdf2 (PasswordKey GOST) | a copy of the password made for the HMAC key, the HMAC-Streebog-512 states with the password XOR ipad and opad, marshalled ones included, the last block U, equivalent to the output | under secmem.Secret, as in the argon2 row; the provider clears the whole block T_1 it gets back |
 | gogost, GOST R 34.10 signing | the CA or node signing scalar and the one-time number k as math/big, intermediate points; k and the signature give back the key | until the heap memory is reused; the copies reappear at every signature: the request, the certificate, every descriptor refresh |
@@ -1691,9 +1708,14 @@ handshake leaves the same copies, but its KEM operations run under secmem.Secret
 does: in a build with runtimesecret the heap is erased at the next natural collection, without it the copies
 remain until the memory is reused.
 
-gogost arithmetic on math/big is not constant time. The node's link and onion keys could leak
-through VKO timing to an adversary who times the node's responses; the threat model claims no
-protection against side channels (THREAT_MODEL, "A network of several independent operators").
+gogost arithmetic on math/big is not constant time, and the random multiple of q in VKO (section
+"Libraries") does not make it so. Every agreement still takes a time of its own, which depends on the
+number it multiplies by and on the points; that number is new at every call, so the times of many calls
+with one node key no longer add up to one and the same sequence of bits. The conversion of k, the
+addition and the operations on coordinates remain variable in time. How far the time still depends on
+the key has not been measured (EXPERIMENT, block 6); constant-time work for the GOST suite is planned
+([#79](https://github.com/jimichi-org/jimichi/issues/79)). The threat model claims no protection
+against side channels (THREAT_MODEL, "A network of several independent operators").
 
 A password together with the Context it was stretched under is equivalent to the output of
 PasswordKey and to everything derived from it, so copies of the password and of the working state
@@ -1762,11 +1784,11 @@ Timing of DerivePair in the GOST suite:
 - The number of candidates depends on the secret, but the refused candidates are outputs of the
   pseudorandom function under other numbers, independent of the one taken, and tell nothing about
   the private key. For one secret the number is constant, so repeated calls with the same secret
-  on one device narrow down both it and the time of the point multiplication. The multiplication
-  time carries what VKO with this key carries. In the container the secret is the volume key, so
-  the number of candidates is constant for a volume and tells volumes apart, and repeated openings
-  on one device narrow it and the multiplication time down; it tells nothing about the identity
-  key.
+  on one device narrow down both it and the time of the point multiplication. That multiplication
+  takes the private key as it is, without the random multiple of q that VKO adds. In the container
+  the secret is the volume key, so the number of candidates is constant for a volume and tells
+  volumes apart, and repeated openings on one device narrow it and the multiplication time down; it
+  tells nothing about the identity key.
 - The check 0 < k < q on math/big is not constant time. The top 64-bit word of q is 2^62, so for
   a candidate that is taken the comparison is decided on the top word, otherwise only with
   probability about 2^-62; SetBytes drops a zero top word with the same probability. There is no

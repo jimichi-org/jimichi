@@ -328,6 +328,7 @@ Block 6 measures what the protection costs on both suites. Measured at
 stalled); the relay and wire benchmarks, 30 calls of `go test -bench -cpu 1`, none dropped. A Linux
 container with Go 1.27.4 under Docker Desktop (WSL2 VM, 32 vCPU), kind stopped. Load mark not measured (series before the rule).
 Sealing is measured as at `7435107`: the current code also zeroes the frame of the client's seal.
+So is the GOST setup: its key agreement now multiplies by a longer number, new at every call.
 Medians [0.95 interval]:
 
 | Measure | c25519 | GOST | GOST / c25519 |
