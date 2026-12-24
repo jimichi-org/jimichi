@@ -426,6 +426,12 @@ or PasswordKey, and the source checks of noise, e2e and conversation hold this.
   way to recompute them in the comment. The c25519 values come from a separate Python
   implementation, the GOST values from a composition harness over the providers that matched the
   Python one byte for byte on c25519; every GOST primitive is held by a standard example as well.
+- Symbolic ProVerif models in formal/ ([formal/README.md](../../formal/README.md)) describe the
+  circuit setup with its tag cache and onion key epochs, the KK handshake with the ratchet, and
+  deniability. A change to the setup transcript or keys, the tag cache, the rotation of the onion
+  key, the tokens, prologue or Split of the KK handshake, the ratchet step or the confirmation of
+  the responder updates the model first, and `make formal` must pass: every property with all
+  protections, and every protection taken out on its own breaks its properties.
 - The derivation `pair/1` and the cost `password/1` are fixed: another pair derivation or another
   cost gets a new purpose (`pair/2`, `password/2`), not a new scheme version.
 - The DerivePair vectors (both suites: th, priv, pub; in the internal tests also the unclamped raw
@@ -1037,9 +1043,16 @@ The check: the lab/scenario package and `cmd/lab -set deny`.
 
 Not claimed: online deniability, that is against a judge acting together with the recipient
 during the session; deniability of metadata (mailbox records, network observations, circuit
-timings); a witnessed transcript; a sender's device compromised before the session. There is no
-formal model: the argument rests on the symmetry of Agree, which the tests check, and on the
-transcript holding no other value.
+timings); a witnessed transcript; a sender's device compromised before the session. The symbolic
+model formal/deny.pv ([formal/README.md](../../formal/README.md)) takes step 1 as its structure:
+the transcript is built from public values, the plaintexts and the four agreements with the key
+schedule the KK model uses, and not from the processes of that model. Step 2 is its DH equation.
+It checks step 3: the forged agreements are computed in a function that gets no scalar of the
+sender, and for a judge holding both static keys and the receiver's ephemeral key the forgery is
+equivalent to the real session in both roles of the sender, while a signature of the sender or a
+forgery on another key breaks the equivalence. Step 4, one distribution, is outside
+the model: it rests on the symmetry of Agree, which the tests check, and on the transcript holding
+no other value.
 
 ## Container
 

@@ -1,0 +1,36 @@
+(* the operations of CryptoProvider as both models see them: Agree and
+   DeriveKey are free functions of the secret and the whole context, the AEAD
+   leaks nothing and does not open under another key, nonce or header *)
+
+type point.
+type scalar.
+type key.
+type label.
+type nonce.
+
+const base: point [data].
+fun dh(point, scalar): point.
+equation forall x: scalar, y: scalar; dh(dh(base, x), y) = dh(dh(base, y), x).
+
+(* the bytes of a public key: X25519 takes several encodings of one point, and
+   an agreement does not tell them apart *)
+type encoding.
+const canonical: encoding.
+fun bytes(point, encoding): bitstring [data].
+
+letfun public(x: scalar) = bytes(dh(base, x), canonical).
+
+fun agree(point, bitstring): key.
+fun derive(key, label, bitstring): key.
+fun mix(key, key, bitstring): key.
+fun hash(bitstring): bitstring.
+
+fun seal(key, nonce, bitstring, bitstring): bitstring.
+reduc forall k: key, n: nonce, ad: bitstring, m: bitstring;
+  open(k, n, ad, seal(k, n, ad, m)) = m.
+
+type signer.
+type verifier.
+fun verifies(signer): verifier.
+fun sign(signer, bitstring): bitstring.
+reduc forall s: signer, m: bitstring; signed(verifies(s), sign(s, m)) = m.

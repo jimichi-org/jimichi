@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# runs every model with all protections and once more without each of them;
+# usage: run.sh [model...], JOBS sets how many runs go at once, RUN_TIMEOUT
+# the limit of one run
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# model, protection taken out, results of the queries in the order of the file:
+# T true, F false (a trace), N not proved, and a trace distinguishes the two sides
+cases='
+setup -                           TTTFF
+setup with_cache                  TTFFF
+setup with_cache_kept_with_key    TTFFF
+setup with_identity_in_transcript TFTFF
+setup with_key_release            FTTFF
+kk    -                           TTTTTTFF
+kk    with_es                     FFTFTTFF
+kk    with_ss                     TTTTTFFF
+kk    with_ee                     FTTTTTFF
+kk    with_se                     FTFFFTFF
+kk    with_cards_in_prologue      TFFTTFFF
+kk    with_confirmation           FTTTFTFF
+kk    with_directions             TTTFTTFF
+kk    with_ratchet                FTFFFTFF
+kk    with_ring                   TTTTTFFF
+deny  -                           T
+deny  with_unsigned               N
+deny  with_receiver_key           N
+'
+
+run_case() {
+	local model=$1 flag=$2 want=$3 dir out got libs
+	dir=$(mktemp -d)
+	trap 'rm -rf "$dir"' RETURN
+	cp ./*.pv ./*.pvl "$dir"
+	if [ "$flag" != - ]; then
+		if [ "$(grep -l "^letfun $flag = true\.$" "$dir"/*.pv "$dir"/*.pvl | wc -l)" != 1 ]; then
+			echo "FAIL $model $flag: no single definition of the protection"
+			return 1
+		fi
+		sed -i "s/^letfun $flag = true\.$/letfun $flag = false./" "$dir"/*.pv "$dir"/*.pvl
+	fi
+	case $model in
+	setup) libs=(-lib primitives) ;;
+	*) libs=(-lib primitives -lib kk) ;;
+	esac
+	out=$(cd "$dir" && timeout "${RUN_TIMEOUT:-60m}" proverif "${libs[@]}" "$model.pv" 2>&1) || {
+		[ $? != 124 ] || { echo "FAIL $model $flag: no result in ${RUN_TIMEOUT:-60m}"; return 1; }
+	}
+	got=$(printf '%s\n' "$out" | sed -n \
+		-e 's/^RESULT .* is true\.$/T/p' \
+		-e 's/^RESULT .* is false\.$/F/p' \
+		-e 's/^RESULT .* cannot be proved\.$/?/p' | tr -d '\n')
+	if [ "${#got}" = "${#want}" ] && matches "$want" "$got" &&
+		{ [[ $want != *N* ]] || grep -q '^A trace has been found\.$' <<<"$out"; }; then
+		printf 'ok   %-5s %-28s %s\n' "$model" "$flag" "$got"
+		return 0
+	fi
+	printf 'FAIL %-5s %-28s want %s got %s\n' "$model" "$flag" "$want" "$got"
+	printf '%s\n' "$out" | grep -E '^(RESULT|Error)|rror:' | sed 's/^/     /'
+	return 1
+}
+
+matches() {
+	local want=$1 got=$2 i w g
+	for ((i = 0; i < ${#want}; i++)); do
+		w=${want:i:1} g=${got:i:1}
+		case $w in
+		N) [ "$g" != T ] || return 1 ;;
+		*) [ "$g" = "$w" ] || return 1 ;;
+		esac
+	done
+}
+
+export -f run_case matches
+selected=$(printf '%s\n' "$cases" | awk -v only="$*" '
+	NF == 3 { if (only == "") { print; next } n = split(only, m, " "); for (i = 1; i <= n; i++) if ($1 == m[i]) print }')
+[ -n "$selected" ] || { echo "no such model: $*"; exit 2; }
+printf '%s\n' "$selected" | xargs -P "${JOBS:-$(nproc)}" -L 1 bash -c 'run_case "$@"' _ || {
+	echo "some runs did not give the results above"
+	exit 1
+}
+echo "all runs gave the expected results"
