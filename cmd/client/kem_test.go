@@ -38,7 +38,7 @@ func TestPreludeChecksTheLinkKEM(t *testing.T) {
 	}{
 		{"gost", "mlkem1024", false, exitFlags, "-link-kem mlkem1024 on suite gost: " + jcrypto.ErrNoKEM.Error()},
 		{"c25519", "x25519", false, exitFlags, `-link-kem "x25519": want suite, mlkem1024 or none`},
-		{"c25519", "suite", true, 1, "link KEM: link: the KEM does not agree with itself"},
+		{"c25519", "suite", true, 1, "link KEM: noise: the KEM does not agree with itself"},
 		{"c25519", "none", true, exitFlags, "WARNING: -link-kem none, a link recorded today opens once X25519 falls\nno nodes given"},
 		{"c25519", "suite", false, exitFlags, "no nodes given"},
 	} {

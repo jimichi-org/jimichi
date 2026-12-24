@@ -18,7 +18,7 @@ func TestDocumentedValues(t *testing.T) {
 			treeDepth, prologueVersion, bitmapSize, RecordSize, InnerSize, MaxBody, QueueSize)
 	}
 	o := Options{}.withDefaults()
-	if o.HandshakeTimeout != 60*time.Second || o.StaleFetches != 450 || o.Seen != 64 || o.Now == nil {
+	if o.HandshakeTimeout != 60*time.Second || o.HandshakeLife != 450*time.Second || o.StaleFetches != 450 || o.Seen != 64 || o.Now == nil {
 		t.Fatalf("defaults %+v", o)
 	}
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {

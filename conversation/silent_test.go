@@ -77,7 +77,7 @@ func (c silentCase) reach(t testing.TB, n *testNet, ini, resp *testPeer) (to, fr
 		to, from = resp, ini
 	}
 	limit := n.steps(5 * time.Minute)
-	stuck := func() bool { return to.c.sticky != nil && !to.c.sticky.handshake }
+	stuck := func() bool { return to.c.sticky != nil }
 	switch c.state {
 	case "calm":
 		n.start(t, ini, resp)
@@ -413,8 +413,8 @@ func TestSilenceBeforeKK2IsStored(t *testing.T) {
 					n.until("the first record of the initiator", 60, func() bool {
 						return ini.state() == e2e.StateEstablished && !ini.c.session.NeedsRecord()
 					})
-					if resp.c.sticky == nil || !resp.c.sticky.handshake || resp.state() != e2e.StateEstablished {
-						t.Fatalf("the responder no longer offers kk2: %+v", resp.c.sticky)
+					if !resp.c.session.Offers(nil) || resp.state() != e2e.StateEstablished {
+						t.Fatalf("the responder in %v no longer offers kk2", resp.state())
 					}
 					epochs := [2]uint64{ini.c.epoch, resp.c.epoch}
 					n.silenceInARow(circuits, resp)
@@ -526,11 +526,11 @@ func TestAHandshakeRecordOutlivesASilentCircuit(t *testing.T) {
 		n := newNet(t, p, nil)
 		ini, resp := n.silentPair(t, silentCase{ini: testRate, resp: testRate})
 		pair(t, ini, resp)
-		n.until("kk2", 20, func() bool { return resp.c.sticky != nil })
-		kk2 := resp.c.sticky
+		n.until("kk2", 20, func() bool { return resp.c.session.Offers(nil) })
+		kk2, _ := resp.c.session.Handshake()
 		n.silenceInARow(1, resp)
-		if resp.c.sticky != kk2 || !kk2.handshake || resp.c.again {
-			t.Fatalf("after the silence: %+v, a replacement due: %v", resp.c.sticky, resp.c.again)
+		if !resp.c.session.Offers(kk2) || resp.c.sticky != nil || resp.c.again {
+			t.Fatalf("after the silence: kk2 offered %v, sticky %+v, a replacement due: %v", resp.c.session.Offers(kk2), resp.c.sticky, resp.c.again)
 		}
 	})
 }

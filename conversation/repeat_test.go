@@ -467,7 +467,7 @@ func TestOtherCopiesFillTheWindow(t *testing.T) {
 		n.holdReplies(ini)
 		pair(t, ini, resp)
 		n.run(20)
-		if ini.c.inflight != DefaultWindow || !ini.c.sticky.handshake {
+		if ini.c.inflight != DefaultWindow || !ini.c.session.Offers(nil) {
 			t.Fatalf("%d puts of a handshake in flight", ini.c.inflight)
 		}
 
@@ -778,7 +778,7 @@ func TestANewEpochGivesTheRepeatsBack(t *testing.T) {
 		}
 		epoch := a.c.epoch
 		a.c.onTick()
-		if a.c.epoch == epoch || len(a.c.repeats) != 0 || !a.c.sticky.handshake || !slices.Equal(a.outbox(), numbered("r", 4)) {
+		if a.c.epoch == epoch || len(a.c.repeats) != 0 || !a.c.session.Offers(nil) || !slices.Equal(a.outbox(), numbered("r", 4)) {
 			t.Fatalf("epoch %d after %d, %d to put again, outbox %q", a.c.epoch, epoch, len(a.c.repeats), a.outbox())
 		}
 	})

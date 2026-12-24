@@ -666,6 +666,9 @@ a mailbox. Package e2e runs the session (the KK handshake, the ratchet, stalenes
 Tick:
 
 - Every rate exactly one request while there is a circuit; no cells while it is being rebuilt.
+- Starting the handshake over and writing the new kk1 come after the request of the tick is sent, so
+  they do not delay it: the kk1 of a new epoch is offered from the next tick on. While there is no
+  circuit there is nothing to delay, and the handshake limits are checked on every tick all the same.
 - Every request fetches from the own queue, before the contact is pinned and after. The tag of a
   request is its number on the circuit modulo 2^16; on a new circuit the count starts from zero
   again.
@@ -675,10 +678,10 @@ Tick:
 |---|---|
 | a drain slot (below) | none; if this tick would have sealed a new record, the slot does the same work and erases the result |
 | W requests with a put are already in flight | none |
+| the session offers a handshake record (kk1 at the initiator, kk2 at the responder) | that record, the same bytes |
 | without CoverPuts: there is a sticky data record, 30 s have passed since the last sealed record, and the session can seal | a new record in place of the data records put as copies (Unknown outcome), which becomes sticky |
 | without CoverPuts: there is a sticky data record, and W - 1 requests with a put are in flight | none: the last place in the window is kept for the seal due at the keepalive |
 | there is a sticky record of the current epoch | a copy of it, the same bytes |
-| the session offers a handshake record (kk1 at the initiator, kk2 at the responder) | that record, which becomes sticky |
 | the initiator has not yet sealed its first record after kk2 | a new record, which becomes sticky (the confirming record) |
 | without CoverPuts: an unconfirmed responder with an ask raised | a new dummy record with the ask, which becomes sticky |
 | without CoverPuts: an ask opened at the initiator and the limiter lets it through | a new record (the answer), which becomes sticky |
@@ -727,9 +730,12 @@ Window and sticky record:
   the copies by the record number. Without CoverPuts these copies end at the keepalive as well: 30 s after
   the last sealed record the probe is sealed under a new number, so a mailbox that goes on refusing gets
   one more seal every 30 s.
-- A handshake record is also put as copies until 01; then the session learns that the mailbox
-  holds it, and from that moment the initiator waits for kk2. Copies of kk2 also stop once the
-  first record of the initiator has arrived.
+- A handshake record is also put as copies, but the session holds it and not the driver, which asks
+  for it on every tick as long as it is offered. An 01 tells the session that the mailbox holds it, and
+  from that moment the initiator waits for kk2. Copies of kk2 also stop once the first record of the
+  initiator has arrived.
+- The outcome of a put of a handshake record the session no longer offers changes nothing: 10 or 11 for
+  such a copy does not turn stall mode on.
 - The initiator's first record after kk2 (the confirming record, real or a dummy) is also put as
   copies until 01: only it lets the responder seal real messages, and without CoverPuts nothing
   else would follow it until the keepalive. In stall mode it is the probe. After 01 it is not put
@@ -818,12 +824,24 @@ Unknown outcome (a bad reply, or the end of the circuit before the reply):
 Epochs:
 
 - The epoch of the session grows with every new handshake: a restart of the initiator (no kk2
-  60 s after kk1 was stored, staleness, record numbers exhausted) and the responder replacing its
-  session on a fresh kk1.
+  60 s after kk1 was stored, a kk1 written 7.5 min ago, staleness, record numbers exhausted) and the
+  responder replacing its session on a fresh kk1.
+- The limit of 7.5 min (HandshakeLife) holds whether the mailbox stored kk1 or not: without it a mailbox
+  that does not store kk1 would keep the private half of e_I in memory for as long as it likes. It is the
+  record TTL of 5 min, the sweep of 30 s and two waits for kk2 of 60 s: if the records ahead of kk1 were
+  queued before it was written, it is stored before the limit runs out, with time left to wait for kk2.
+- The TTL here is the default one: the client does not learn the -mailbox-ttl of the exit. If the exit has a
+  longer one, the records ahead may outlive the limit, and kk1 is written anew before it is stored, or waits
+  for kk2 for less than 60 s. That means extra handshakes until the queue has room. A longer -mailbox-ttl
+  needs a longer -handshake-timeout, which lets e_I live longer too.
+- The limit is counted on the wall clock and on the running time of the host, and acts as soon as either
+  says so: the running time stands still while the host sleeps, and the wall clock can be set back. A wall
+  clock set forwards costs one extra handshake. The wait of 60 s for kk2 goes by the running time alone:
+  after a short sleep a kk2 that is already in the queue is still taken.
 - On a change of epoch the sticky record of the previous epoch and those waiting behind it are
   dropped, their real bodies and those of the pending requests of the previous epoch go back to the
   outbox at once, the outcomes of their puts no longer affect anything, and the handshake record of
-  the new epoch goes first.
+  the new epoch goes first, after a restart from the next tick on.
 - A body sealed anew after an unknown outcome may arrive twice; the order of messages is not guaranteed
   across refusals.
 
@@ -842,7 +860,7 @@ Staleness and a new handshake:
 - If the circuits of the responder go silent while it still offers kk2, the initiator gets only copies of
   kk2, opens nothing, goes stale after 90 s and starts a new handshake.
 - A gap in the record numbers of any length leads to no new handshake (CRYPTO, "Hash ratchet").
-  Staleness, no kk2 within 60 s and the last record number do.
+  Staleness, no kk2 within 60 s, a kk1 older than 7.5 min and the last record number do.
 - If the requests do not reach the mailbox either, the peer goes stale after 90 s: an initiator
   starts a new handshake, and a live responder refuses its kk1 until it goes stale itself. Some
   messages are lost.
@@ -852,13 +870,13 @@ Rebuild:
 - The end of a circuit: the far side closed it, the client refused a reply, a send failed, or the
   oldest request has waited for its reply longer than 10 s (then the driver closes the circuit
   itself).
-- Unanswered requests get the outcome "unknown". A sticky handshake record stays: its bytes cannot
-  be made again without a new epoch. Data records stay too when nothing shows but a close, and go on as
-  copies until the keepalive (Unknown outcome). Otherwise, that is with CoverPuts whatever ended the
-  circuit and without them when the reply timeout ran out, the bodies go back to the outbox. With CoverPuts
-  the first new record of the next circuit becomes sticky only if it takes the place of a sticky record, a
-  dummy when no message waits. Without them every data record in flight gets a new one in its place, a dummy
-  when no message waits, and the first of these becomes sticky.
+- Unanswered requests get the outcome "unknown". The session goes on offering its handshake record: the
+  bytes cannot be made again without a new epoch. Data records stay too when nothing shows but a close,
+  and go on as copies until the keepalive (Unknown outcome). Otherwise, that is with CoverPuts whatever
+  ended the circuit and without them when the reply timeout ran out, the bodies go back to the outbox.
+  With CoverPuts the first new record of the next circuit becomes sticky only if it takes the place of a
+  sticky record, a dummy when no message waits. Without them every data record in flight gets a new one in
+  its place, a dummy when no message waits, and the first of these becomes sticky.
 - Why not a copy: the mailbox may have stored the record and handed it to the peer while the 01 was
   lost with its reply. From then on the peer would refuse the copies by their number, open nothing
   new and go stale after 90 s. Without CoverPuts a seal shows at the entry by itself, so a node that
@@ -951,6 +969,7 @@ G + 2 rate <= staleness                                         2 rate: rounding
 | asks and answers per epoch | 2 and 2, at most once in 10 s |
 | staleness | 90 s |
 | reply timeout | 10 s |
+| wait for kk2, limit of the life of kk1 (HandshakeLife) | 60 s; TTL + 30 s + 2 waits for kk2 = 7.5 min |
 | rebuild | 1 s pause, doubling up to 60 s, at most 10 min |
 | replies refused by the client | 3 within 10 min |
 | outbox (messages without an 01), records before pinning, received messages | 256, 16, 256 |
@@ -986,7 +1005,7 @@ circuits. One contact, one circuit and one queue per process.
 | -cover-puts | on | a put in every request, a dummy record when no message waits |
 | -drain-every | 0 | with -cover-puts every N-th request of a circuit carries no put, so a backlog in the contact's queue drains; 0 turns it off, else 4, 8 or 16; refused without -cover-puts |
 | -respond | off | answer every message of the contact with its number and text |
-| -handshake-timeout | 60 s | how long the initiator waits for kk2 once the mailbox has stored kk1 |
+| -handshake-timeout | 60 s | how long the initiator waits for kk2 once the mailbox has stored kk1; the limit of the life of kk1 has two such waits in it (subsection "Conversation") |
 | -rate | 200 ms | the request period, from 39.22 ms to 3 s |
 | -interval, -count | 1 s, 1 | the period and the number of own messages; -interval 0 sends none, -count 0 without end |
 | -message | | the text of own messages, at most 363 bytes |
@@ -2364,14 +2383,14 @@ statistical conditions and model-release limits.
 | crypto/secmem | key memory | x/sys/unix |
 | crypto/providertest | contract conformance tests, public keys that must be refused, fixed keys and a count of live secrets for the fuzz targets | crypto, crypto/secmem |
 | wire | cell format, layers, counter order | crypto, crypto/secmem |
-| link | link encryption between neighbours, the choice of the link KEM, frames of one size | crypto, crypto/secmem, noise, pki, wire |
+| link | link encryption between neighbours, the KEM of the link, frames of one size | crypto, crypto/secmem, noise, pki, wire |
 | pki | certificate, descriptor and request of a node, roster and mirror formats, issuing and checking, descriptor consistency rules and the proof of inconsistency | crypto, crypto/secmem, wire |
 | internal/fetch | reading bundles and the mirror from an info port | pki |
 | internal/leaktest | what tests of teardown count: goroutines, key buffers, ciphers, memory the kernel holds locked; imported by tests only | crypto, crypto/secmem |
 | internal/verify | node bundle checks over pki: the client reads every bundle of its entry's mirror on its own (one that fails counts as not served), applies the mirror rule and draws the other hops among those that pass; a node takes a peer's link key and identity only from a verified bundle; the record of a node's statements, mirrors carrying proofs, refused nodes counted apart from -missing. One implementation for cmd/client and cmd/relay, against which a lab test checks the chain sampler | client, crypto, pki, relay |
 | relay | relay node, sending on its own clock | crypto, crypto/secmem, link, pki, wire |
 | client | choice of the chain, send, receive, cover traffic; the mirror rule with refused nodes (JudgeMirrorAmong) | crypto, crypto/secmem, link, wire |
-| noise | shared tokens and transactions of NN/NK/KK and their hfs variants over CryptoProvider, a Noise profile for links, a legacy profile for end-to-end KK, shared CipherState | crypto, crypto/secmem |
+| noise | shared tokens and transactions of NN/NK/KK and their hfs variants over CryptoProvider, the choice and the check of a KEM, a Noise profile for links, a legacy profile for end-to-end KK, shared CipherState | crypto, crypto/secmem |
 | e2e | the end-to-end layer: contact card, identity, KK session, hash ratchet, session recovery | crypto, crypto/secmem, noise, wire, pki |
 | mailbox | queue store at the exit, request and reply format | crypto |
 | conversation | a client's conversation with its contact: a request per tick, the window of puts, the sticky record, matching replies, epochs, rebuilding the circuit | crypto, crypto/secmem, e2e, mailbox |
@@ -2525,7 +2544,7 @@ F           = DeriveKey(k_s, "vault/fetch", ctx_id, 16)                      fet
 | `Create(p, path, volumes...)` | Prepare and Write(path, nil) |
 | `Open(p, path, password)` | a size other than 8224: ErrNotVault. The file is read whole, one PasswordKey, k_0 and k_1. Both regions are always tried, in one order, each attempt into its own secmem buffer. The identity is derived from the key of the region that opened. Open writes and removes nothing |
 | `Volume.Content()`, `Volume.Identity()`, `Volume.Close()` | the content and the identity of the open volume; Close releases whatever was not taken through Take |
-| `Identity` | Public: the public key; Agree: an agreement with the private key, together with Public a noise.Static; Fetch: F, borrowed; Take: moves the keys to the caller, after which Agree refuses. The private key sits under an RWMutex, as in noise.KeyPair |
+| `Identity` | Public: the public key; Agree and NoiseDH: an agreement with the private key, together with Public a noise.Static and a noise.DHStatic; Fetch: F, borrowed; Take: moves the keys to the caller, after which Agree and NoiseDH refuse. The private key sits under an RWMutex, as in noise.KeyPair |
 | `Clean(path)` | removes `<path>.tmp`: the one a creation killed before its link left, or the one of a creation on the same path running at that moment, which then fails. Without a leftover it changes nothing, so a container opens from a read-only mount; a leftover that cannot be removed is an error |
 
 - Each attempt has a buffer of its own because on c25519 the AVX2 path zeroes its output on a

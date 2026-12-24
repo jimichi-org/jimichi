@@ -499,18 +499,20 @@ English | [Русский](../ru/LIMITATIONS.md)
   number of new records does not tell them apart. Marks from asks and answers are thus bounded per
   epoch, from refusals by the messages the mailbox stores in between or the 30 s the copies last, from held
   replies by the 10 s each takes, from copies by the same 30 s, and from messages that wait behind copies by
-  the number of messages; marks on both sides still link the two entries. With
-  cover puts, the default, a record is sealed on every tick; a drain slot does the same work of sealing
-  as an ordinary tick in the same state. A record opened right before a tick delays the request by a
-  time that depends on its number, with cover puts as well (CRYPTO, "Hash ratchet", the cost). A record
-  that does not open costs the same descent, so with a forged number the mailbox picks both the moment
-  and the size of the delay, up to 65 DeriveKey per reply. A kk1 or kk2 handed out right before a tick
-  delays the request by the key agreements and the preparation of leaf 0 (64 DeriveKey), once per
-  accepted handshake, with cover puts as well. A forged kk1 costs the responder 2 Agree per reply in any
-  state of the session, a forged kk2 costs the initiator as much while it waits for kk2. The size of the
-  lag, on a slot as well, is not measured; the conversation set records it only descriptively
-  (EXPERIMENT, block 1). Sealing a dummy record on every tick or sending at a fixed offset after the
-  tick would keep the switch a pure baseline; neither is done.
+  the number of messages; marks on both sides still link the two entries. With cover puts, the default, a
+  record is sealed on every tick while the session can seal: the ticks of a handshake and of a stale
+  session seal nothing, nor do those with a copy or with a full window. A drain slot does the same work of
+  sealing as an ordinary tick in the same state. A record opened right before a tick delays the request by
+  a time that depends on its number, with cover puts as well (CRYPTO, "Hash ratchet", the cost). A record
+  that does not open costs the same descent, so with a forged number the mailbox picks both the moment and
+  the size of the delay, up to 65 DeriveKey per reply. A kk1 or kk2 handed out right before a tick delays
+  the request by the key agreements and the preparation of leaf 0 (64 DeriveKey), once per accepted
+  handshake, with cover puts as well; a new kk1 at a restart is written after the send and does not delay
+  the request of its tick. A forged kk1 costs the responder 2 Agree per reply in any state of the session,
+  a forged kk2 costs the initiator as much while it waits for kk2. The size of the lag, on a slot as well,
+  is not measured; the conversation set records it only descriptively (EXPERIMENT, block 1). Sealing a
+  dummy record on every tick or sending at a fixed offset after the tick would keep the switch a pure
+  baseline; neither is done.
 - The mailbox removes a record when it hands it out, and the conversation driver does not put a
   record again once a copy of it got 01: a record whose every stored copy is lost in fetch replies
   with the receiver's circuit is gone (ARCHITECTURE, subsection "Conversation", Rebuild). A real
@@ -632,6 +634,15 @@ English | [Русский](../ru/LIMITATIONS.md)
   ([#136](https://github.com/jimichi-org/jimichi/issues/136)). Whoever holds the recipient's private
   identity key (KCI), or a mailbox that replays an old kk1, can only reset a session that is absent,
   unconfirmed or stale (CRYPTO, "End-to-end layer").
+- The private half of e_I stays in the memory of the initiator until kk2 comes. A mailbox that does not
+  store kk1 keeps it there for up to 7.5 min from the writing of kk1, and one that stored it and does not
+  hand kk2 out for 60 s; then the initiator erases it and starts over with a new one. A memory dump within
+  that time gives it together with the identity key, and the two open the session this handshake has yet
+  to establish. The 7.5 min are counted on the wall clock and on the running time of the host, whichever is
+  first, the 60 s on the running time alone. The client looks at them on the ticks of the conversation, so
+  the limit is exceeded while it cannot act: a sleeping host, a frozen process and a loop held up in a call
+  keep e_I until the next tick, and a machine paused and resumed with neither clock moved forward keeps it
+  longer by the length of the pause.
 - Denial of service: any node of either circuit or the mailbox stops the conversation while it
   keeps at it. Once it stops, the conversation recovers by a rebuild and a new handshake within
   about 5 min: up to 60 s until the next attempt to rebuild, then at most 2 x 90 s plus 60 s

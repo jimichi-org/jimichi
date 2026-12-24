@@ -16,6 +16,18 @@ func (c *Conversation) onTick() {
 		return
 	}
 	now := c.now()
+	c.request(now)
+	if c.session == nil || c.finished {
+		return
+	}
+	// a restart and the next leaf would hold the request back by work whose
+	// moment another side picks. Without a circuit there is nothing to hold back
+	c.session.Tick()
+	c.syncEpoch(now)
+	c.session.Prepare()
+}
+
+func (c *Conversation) request(now time.Time) {
 	if c.circ == nil {
 		c.redial(now)
 		return
@@ -26,7 +38,7 @@ func (c *Conversation) onTick() {
 	}
 	var p *put
 	if c.session != nil {
-		c.session.Tick()
+		// a kk2 that failed after it opened changed the epoch since the last tick
 		c.syncEpoch(now)
 		if c.drainSlot() {
 			c.n.drainSlots.Add(1)
@@ -40,10 +52,6 @@ func (c *Conversation) onTick() {
 		}
 	}
 	c.send(p, now)
-	// after the send, since this work depends on the number of the next record
-	if c.session != nil {
-		c.session.Prepare()
-	}
 }
 
 const (
@@ -58,6 +66,7 @@ type choice uint8
 
 const (
 	windowFull choice = iota + 1
+	putHandshake
 	copySticky
 	sealNew
 )
@@ -73,17 +82,8 @@ func (c *Conversation) decide() choice {
 	if c.inflight >= c.cfg.Window {
 		return windowFull
 	}
-	// the session stops offering kk2 once the initiator's first record opened:
-	// the initiator holds it, whatever the mailbox said
-	if c.sticky != nil && c.sticky.handshake {
-		if rec, ok := c.session.Handshake(); !ok || !bytes.Equal(rec, c.sticky.rec) {
-			c.sticky = nil
-		}
-	}
-	if c.sticky == nil {
-		if rec, ok := c.session.Handshake(); ok {
-			c.sticky = &sticky{rec: rec, handshake: true}
-		}
+	if c.session.Offers(nil) {
+		return putHandshake
 	}
 	c.nextRepeat()
 	if c.sticky != nil {
@@ -97,6 +97,12 @@ func (c *Conversation) choosePut(now time.Time) *put {
 	case windowFull:
 		c.n.windowFull.Add(1)
 		return nil
+	case putHandshake:
+		rec, ok := c.session.Handshake()
+		if !ok {
+			return nil
+		}
+		return &put{rec: rec, epoch: c.epoch, handshake: true}
 	case copySticky:
 		if !c.copiesEnd(now) {
 			if c.lastSlot() {
@@ -313,14 +319,25 @@ func (c *Conversation) deliver(body []byte) {
 	}
 }
 
-// a put of a past epoch, or a copy of a sticky record already taken off,
-// changes nothing. One moved behind an earlier repeat is still live
+// a put of a past epoch, of a handshake record no longer offered, or of a sticky
+// record already taken off changes nothing. One moved behind an earlier repeat
+// is still live
 func (c *Conversation) outcome(p *put, status byte) {
 	refused := status == mailbox.PutFull || status == mailbox.PutRefused
 	if refused {
 		c.n.putRefused.Add(1)
 	}
 	if p.epoch != c.epoch {
+		return
+	}
+	if p.handshake {
+		switch {
+		case !c.session.Offers(p.rec):
+		case refused:
+			c.stall = true
+		default:
+			c.session.Stored(p.rec)
+		}
 		return
 	}
 	behind := -1
@@ -344,12 +361,8 @@ func (c *Conversation) outcome(p *put, status byte) {
 			c.asksInEpoch++
 			c.n.asks.Add(1)
 		}
-		if p.sticky.handshake {
-			c.session.Stored(p.rec)
-		} else {
-			c.stall = false
-			c.forget(p.sticky.body)
-		}
+		c.stall = false
+		c.forget(p.sticky.body)
 	default:
 		c.forget(p.body)
 	}
@@ -361,7 +374,7 @@ func (c *Conversation) outcome(p *put, status byte) {
 // puts every tick seals, so a tick with a copy would be the one that shows
 func (c *Conversation) unknown(p *put) {
 	switch {
-	case p == nil || p.epoch != c.epoch || p.sticky != nil:
+	case p == nil || p.epoch != c.epoch || p.sticky != nil || p.handshake:
 	case c.cfg.CoverPuts:
 		c.giveBack(p.body)
 	default:
@@ -372,7 +385,7 @@ func (c *Conversation) unknown(p *put) {
 // the peer refuses a number below one it has taken, so the repeats keep the
 // order of sealing, and a later data record already sticky waits behind s
 func (c *Conversation) repeat(s *sticky) {
-	if later := c.sticky; later != nil && !later.handshake && later.order > s.order {
+	if later := c.sticky; later != nil && later.order > s.order {
 		c.sticky = nil
 		c.repeat(later)
 	}
@@ -390,7 +403,7 @@ func (c *Conversation) nextRepeat() {
 // stale. Without cover puts they end when a keepalive would be sealed anyway, and
 // lastSlot keeps held replies from moving that moment
 func (c *Conversation) copiesEnd(now time.Time) bool {
-	if c.cfg.CoverPuts || c.sticky.handshake || now.Sub(c.lastSealed) < c.cfg.Keepalive {
+	if c.cfg.CoverPuts || now.Sub(c.lastSealed) < c.cfg.Keepalive {
 		return false
 	}
 	st := c.session.State()
@@ -400,13 +413,13 @@ func (c *Conversation) copiesEnd(now time.Time) bool {
 // copies leave the last put of the window to the seal due at the keepalive: with
 // a full window whoever holds the replies back would pick its moment
 func (c *Conversation) lastSlot() bool {
-	return !c.cfg.CoverPuts && !c.sticky.handshake && c.inflight >= c.cfg.Window-1
+	return !c.cfg.CoverPuts && c.inflight >= c.cfg.Window-1
 }
 
 // the data records put as copies give way to as many new ones: fewer would tell
 // the mailbox how many of them were dummies
 func (c *Conversation) takeOff() {
-	if c.sticky != nil && !c.sticky.handshake {
+	if c.sticky != nil {
 		c.repeat(c.sticky)
 		c.sticky = nil
 	}

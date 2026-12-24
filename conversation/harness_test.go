@@ -215,11 +215,12 @@ type testNet struct {
 	// the time of one step; a peer ticks on every step its rate falls on
 	beat    time.Duration
 	store   *mailbox.Store
+	swept   time.Time
 	deliver deliverFunc
 	nextID  uint64
 	peers   []*testPeer
-	// runs at the start of every step, before any request moves
-	before []func()
+	// run at the start of every step, before any request moves, and at its end
+	before, after []func()
 }
 
 func newNet(t testing.TB, p jcrypto.CryptoProvider, change func(*mailbox.Limits)) *testNet {
@@ -234,7 +235,7 @@ func newNet(t testing.TB, p jcrypto.CryptoProvider, change func(*mailbox.Limits)
 		t.Fatal(err)
 	}
 	t.Cleanup(store.Close)
-	return &testNet{t: t, p: p, clock: clock, beat: testRate, store: store, deliver: store.Deliver}
+	return &testNet{t: t, p: p, clock: clock, beat: testRate, store: store, swept: clock.Now(), deliver: store.Deliver}
 }
 
 func (n *testNet) wrap(w func(next deliverFunc) deliverFunc) { n.deliver = w(n.deliver) }
@@ -360,6 +361,11 @@ func (pr *testPeer) settle() {
 func (n *testNet) step() {
 	n.tick++
 	n.clock.Add(n.beat)
+	// Store.Run in model time
+	if now := n.clock.Now(); now.Sub(n.swept) >= mailbox.SweepEvery {
+		n.store.Sweep(now)
+		n.swept = now
+	}
 	for _, f := range n.before {
 		f()
 	}
@@ -382,6 +388,9 @@ func (n *testNet) step() {
 			}
 			pr.settle()
 		}
+	}
+	for _, f := range n.after {
+		f()
 	}
 }
 

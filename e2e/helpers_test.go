@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
@@ -167,6 +168,18 @@ func (p *trackingProvider) held() map[string]int {
 	return out
 }
 
+func (p *trackingProvider) live(what string) []*secmem.Buffer {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []*secmem.Buffer
+	for _, t := range p.bufs {
+		if t.what == what && t.b.Bytes() != nil {
+			out = append(out, t.b)
+		}
+	}
+	return out
+}
+
 func (p *trackingProvider) heldCount() int {
 	n := 0
 	for _, c := range p.held() {
@@ -281,6 +294,28 @@ func (c *clock) Add(d time.Duration) {
 	c.mu.Lock()
 	c.t = c.t.Add(d)
 	c.mu.Unlock()
+}
+
+// what time.Now returns once the wall clock has moved by d against the running
+// time: after the host slept, or after the clock was set. The time package builds
+// no such reading, so the wall field is moved in place: with a monotonic reading
+// it holds a flag bit, 33 bits of seconds and 30 bits of nanoseconds. The checks
+// at the end fail if that ever changes
+func shiftWall(t *testing.T, at time.Time, d time.Duration) time.Time {
+	t.Helper()
+	if d%time.Second != 0 {
+		t.Fatalf("shiftWall by %v: whole seconds only", d)
+	}
+	out := at
+	wall := (*uint64)(unsafe.Pointer(&out))
+	*wall += uint64(int64(d/time.Second)) << 30
+	if got := out.Sub(at); got != 0 {
+		t.Fatalf("the shifted reading is %v of running time away", got)
+	}
+	if got := out.Round(0).Sub(at.Round(0)); got != d {
+		t.Fatalf("the wall clock moved by %v, want %v", got, d)
+	}
+	return out
 }
 
 func randomQueue(t testing.TB) [QueueSize]byte {

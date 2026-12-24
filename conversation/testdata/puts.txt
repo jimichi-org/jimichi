@@ -1,0 +1,243 @@
+start, circle 1, D 0
+  initiator 1:kk1#0 2-3:none 4-60:d0-56
+  responder 1:none 2:kk2#0 3-60:d0-57
+start, circle 1, no cover puts
+  initiator 1:kk1#0 2-3:none 4:d0 5-60:none
+  responder 1:none 2:kk2#0 3-60:none
+start, circle 1, D 4
+  initiator 1:kk1#0 2-4:none 5-7:d0-2 8:none 9-11:d3-5 12:none 13-15:d6-8 16:none 17-19:d9-11 20:none 21-23:d12-14 24:none 25-27:d15-17 28:none 29-31:d18-20 32:none 33-35:d21-23 36:none 37-39:d24-26 40:none 41-43:d27-29 44:none 45-47:d30-32 48:none 49-51:d33-35 52:none 53-55:d36-38 56:none 57-59:d39-41 60:none
+  responder 1:none 2:kk2#0 3:d0 4:none 5-7:d1-3 8:none 9-11:d4-6 12:none 13-15:d7-9 16:none 17-19:d10-12 20:none 21-23:d13-15 24:none 25-27:d16-18 28:none 29-31:d19-21 32:none 33-35:d22-24 36:none 37-39:d25-27 40:none 41-43:d28-30 44:none 45-47:d31-33 48:none 49-51:d34-36 52:none 53-55:d37-39 56:none 57-59:d40-42 60:none
+start, circle 1, D 16
+  initiator 1:kk1#0 2-3:none 4-15:d0-11 16:none 17-31:d12-26 32:none 33-47:d27-41 48:none 49-60:d42-53
+  responder 1:none 2:kk2#0 3-15:d0-12 16:none 17-31:d13-27 32:none 33-47:d28-42 48:none 49-60:d43-54
+start, circle 2, D 0
+  initiator 1-2:kk1#0 3-5:none 6-7:d0 8-60:d1-53
+  responder 1-2:none 3-4:kk2#0 5-60:d0-55
+start, circle 2, no cover puts
+  initiator 1-2:kk1#0 3-5:none 6-7:d0 8-60:none
+  responder 1-2:none 3-4:kk2#0 5-60:none
+start, circle 2, D 4
+  initiator 1-2:kk1#0 3-5:none 6-7:d0 8:none 9-11:d1-3 12:none 13-15:d4-6 16:none 17-19:d7-9 20:none 21-23:d10-12 24:none 25-27:d13-15 28:none 29-31:d16-18 32:none 33-35:d19-21 36:none 37-39:d22-24 40:none 41-43:d25-27 44:none 45-47:d28-30 48:none 49-51:d31-33 52:none 53-55:d34-36 56:none 57-59:d37-39 60:none
+  responder 1-2:none 3:kk2#0 4:none 5-7:d0-2 8:none 9-11:d3-5 12:none 13-15:d6-8 16:none 17-19:d9-11 20:none 21-23:d12-14 24:none 25-27:d15-17 28:none 29-31:d18-20 32:none 33-35:d21-23 36:none 37-39:d24-26 40:none 41-43:d27-29 44:none 45-47:d30-32 48:none 49-51:d33-35 52:none 53-55:d36-38 56:none 57-59:d39-41 60:none
+start, circle 2, D 16
+  initiator 1-2:kk1#0 3-5:none 6-7:d0 8-15:d1-8 16:none 17-31:d9-23 32:none 33-47:d24-38 48:none 49-60:d39-50
+  responder 1-2:none 3-4:kk2#0 5-15:d0-10 16:none 17-31:d11-25 32:none 33-47:d26-40 48:none 49-60:d41-52
+start, circle 4, D 0
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-60:d1-47
+  responder 1-4:none 5-8:kk2#0 9-60:d0-51
+start, circle 4, no cover puts
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-60:none
+  responder 1-4:none 5-8:kk2#0 9-60:none
+start, circle 4, D 4
+  initiator 1-3:kk1#0 4-9:none 10-11:d0 12:none 13-15:d0-2 16:none 17-19:d3-5 20:none 21-23:d6-8 24:none 25-27:d9-11 28:none 29-31:d12-14 32:none 33-35:d15-17 36:none 37-39:d18-20 40:none 41-43:d21-23 44:none 45-47:d24-26 48:none 49-51:d27-29 52:none 53-55:d30-32 56:none 57-59:d33-35 60:none
+  responder 1-4:none 5-7:kk2#0 8:none 9-11:d0-2 12:none 13-15:d3-5 16:none 17-19:d6-8 20:none 21-23:d9-11 24:none 25-27:d12-14 28:none 29-31:d15-17 32:none 33-35:d18-20 36:none 37-39:d21-23 40:none 41-43:d24-26 44:none 45-47:d27-29 48:none 49-51:d30-32 52:none 53-55:d33-35 56:none 57-59:d36-38 60:none
+start, circle 4, D 16
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-15:d1-2 16:none 17-31:d3-17 32:none 33-47:d18-32 48:none 49-60:d33-44
+  responder 1-4:none 5-8:kk2#0 9-15:d0-6 16:none 17-31:d7-21 32:none 33-47:d22-36 48:none 49-60:d37-48
+start, circle 10, D 0
+  initiator 1-10:kk1#0 11-21:none 22-31:d0 32-60:d1-29
+  responder 1-10:none 11-20:kk2#0 21-60:d0-39
+start, circle 10, no cover puts
+  initiator 1-10:kk1#0 11-21:none 22-31:d0 32-60:none
+  responder 1-10:none 11-20:kk2#0 21-60:none
+start, circle 10, D 4
+  initiator 1-3:kk1#0 4:none 5-7:kk1#0 8:none 9-10:kk1#0 11-21:none 22-23:d0 24:none 25-27:d0 28:none 29-31:d0 32:none 33-35:d1-3 36:none 37-39:d4-6 40:none 41-43:d7-9 44:none 45-47:d10-12 48:none 49-51:d13-15 52:none 53-55:d16-18 56:none 57-59:d19-21 60:none
+  responder 1-10:none 11:kk2#0 12:none 13-15:kk2#0 16:none 17-19:kk2#0 20:none 21-23:d0-2 24:none 25-27:d3-5 28:none 29-31:d6-8 32:none 33-35:d9-11 36:none 37-39:d12-14 40:none 41-43:d15-17 44:none 45-47:d18-20 48:none 49-51:d21-23 52:none 53-55:d24-26 56:none 57-59:d27-29 60:none
+start, circle 10, D 16
+  initiator 1-10:kk1#0 11-21:none 22-31:d0 32:none 33-47:d1-15 48:none 49-60:d16-27
+  responder 1-10:none 11-15:kk2#0 16:none 17-20:kk2#0 21-31:d0-10 32:none 33-47:d11-25 48:none 49-60:d26-37
+messages both ways, D 0
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-245:d1-232
+  responder 1-4:none 5-8:kk2#0 9-245:d0-236
+a peer away and back, D 0
+  initiator 1-2:kk1#0 3-5:none 6-7:d0 8-17:d1-10 18-45:d10 46-103:d11-68
+  responder 1-2:none 3-4:kk2#0 5-13:d0-8 14-43:off 44-103:d9-68
+kk1 refused by a full queue, D 0
+  initiator 1-25:kk1#0 26-31:none 32-35:d0 36-80:d1-45
+  responder 1-20:off 21-26:none 27-30:kk2#0 31-80:d0-49
+the responder pairs later, D 0
+  initiator 1-2:kk1#0 3-33:none 34-35:d0 36-70:d1-35
+  responder 1-30:none 31-32:kk2#0 33-70:d0-37
+a silent circuit of the initiator, D 0
+  initiator 1-2:kk1#0 3-5:none 6-7:d0 8-22:d1-15 23-56:none 57-62:off 63-128:d16-81
+  responder 1-2:none 3-4:kk2#0 5-128:d0-123
+a silent circuit under kk1, D 0
+  initiator 1-16:kk1#0 17-50:none 51-56:off 57-58:kk1#0 59-120:none
+  responder 1-2:none 3-4:kk2#0 5-120:d0-115
+spoiled replies to data, D 0
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-74:d1-61
+  responder 1-4:none 5-8:kk2#0 9-74:d0-65
+the circuit of the initiator ends on step 1, D 0
+  initiator 1-6:off 7-10:kk1#0 11-15:none 16-19:d0 20-60:d1-41
+  responder 1-10:none 11-14:kk2#0 15-60:d0-45
+the circuit of the responder ends on step 1, D 0
+  initiator 1-4:kk1#0 5-15:none 16-19:d0 20-60:d1-41
+  responder 1-6:off 7-10:none 11-14:kk2#0 15-60:d0-45
+the circuit of the initiator ends on step 2, D 0
+  initiator 1:kk1#0 2-7:off 8-11:kk1#0 12-16:none 17-20:d0 21-60:d1-40
+  responder 1-11:none 12-15:kk2#0 16-60:d0-44
+the circuit of the responder ends on step 2, D 0
+  initiator 1-4:kk1#0 5-16:none 17-20:d0 21-60:d1-40
+  responder 1:none 2-7:off 8-11:none 12-15:kk2#0 16-60:d0-44
+the circuit of the initiator ends on step 3, D 0
+  initiator 1-2:kk1#0 3-8:off 9-12:kk1#0 13-17:none 18-21:d0 22-60:d1-39
+  responder 1-12:none 13-16:kk2#0 17-60:d0-43
+the circuit of the responder ends on step 3, D 0
+  initiator 1-4:kk1#0 5-17:none 18-21:d0 22-60:d1-39
+  responder 1-2:none 3-8:off 9-12:none 13-16:kk2#0 17-60:d0-43
+the circuit of the initiator ends on step 4, D 0
+  initiator 1-3:kk1#0 4-9:off 10-13:kk1#0 14-17:d0 18-60:d1-43
+  responder 1-4:none 5-8:kk2#0 9-60:d0-51
+the circuit of the responder ends on step 4, D 0
+  initiator 1-4:kk1#0 5-18:none 19-22:d0 23-60:d1-38
+  responder 1-3:none 4-9:off 10-13:none 14-17:kk2#0 18-60:d0-42
+the circuit of the initiator ends on step 5, D 0
+  initiator 1-4:kk1#0 5-10:off 11-14:kk1#0 15-18:d0 19-60:d1-42
+  responder 1-4:none 5-8:kk2#0 9-60:d0-51
+the circuit of the responder ends on step 5, D 0
+  initiator 1-4:kk1#0 5-19:none 20-23:d0 24-60:d1-37
+  responder 1-4:none 5-10:off 11-14:none 15-18:kk2#0 19-60:d0-41
+the circuit of the initiator ends on step 6, D 0
+  initiator 1-4:kk1#0 5:none 6-11:off 12-15:none 16-19:d0 20-60:d1-41
+  responder 1-4:none 5-8:kk2#0 9-60:d0-51
+the circuit of the responder ends on step 6, D 0
+  initiator 1-4:kk1#0 5-16:none 17-20:d0 21-60:d1-40
+  responder 1-4:none 5:kk2#0 6-11:off 12-15:kk2#0 16-60:d0-44
+the circuit of the initiator ends on step 7, D 0
+  initiator 1-4:kk1#0 5-6:none 7-12:off 13-16:none 17-20:d0 21-60:d1-40
+  responder 1-4:none 5-8:kk2#0 9-60:d0-51
+the circuit of the responder ends on step 7, D 0
+  initiator 1-4:kk1#0 5-17:none 18-21:d0 22-60:d1-39
+  responder 1-4:none 5-6:kk2#0 7-12:off 13-16:kk2#0 17-60:d0-43
+the circuit of the initiator ends on step 8, D 0
+  initiator 1-4:kk1#0 5-7:none 8-13:off 14-17:none 18-21:d0 22-60:d1-39
+  responder 1-4:none 5-8:kk2#0 9-60:d0-51
+the circuit of the responder ends on step 8, D 0
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-60:d1-47
+  responder 1-4:none 5-7:kk2#0 8-13:off 14-17:kk2#0 18-60:d0-42
+the circuit of the initiator ends on step 9, D 0
+  initiator 1-4:kk1#0 5-8:none 9-14:off 15-18:none 19-22:d0 23-60:d1-38
+  responder 1-4:none 5-8:kk2#0 9-60:d0-51
+the circuit of the responder ends on step 9, D 0
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-60:d1-47
+  responder 1-4:none 5-8:kk2#0 9-14:off 15-18:kk2#0 19-60:d0-41
+the circuit of the initiator ends on step 10, D 0
+  initiator 1-4:kk1#0 5-9:none 10-15:off 16-19:none 20-23:d0 24-60:d1-37
+  responder 1-4:none 5-8:kk2#0 9-60:d0-51
+the circuit of the responder ends on step 10, D 0
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-60:d1-47
+  responder 1-4:none 5-8:kk2#0 9:d0 10-15:off 16-60:d1-45
+the circuit of the initiator ends on step 11, D 0
+  initiator 1-4:kk1#0 5-9:none 10:d0 11-16:off 17-20:d1 21-60:d2-41
+  responder 1-4:none 5-8:kk2#0 9-60:d0-51
+the circuit of the responder ends on step 11, D 0
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-60:d1-47
+  responder 1-4:none 5-8:kk2#0 9-10:d0-1 11-16:off 17-60:d2-45
+the circuit of the initiator ends on step 12, D 0
+  initiator 1-4:kk1#0 5-9:none 10-11:d0 12-17:off 18-21:d1 22-60:d2-40
+  responder 1-4:none 5-8:kk2#0 9-60:d0-51
+the circuit of the responder ends on step 12, D 0
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-60:d1-47
+  responder 1-4:none 5-8:kk2#0 9-11:d0-2 12-17:off 18-60:d3-45
+messages both ways, no cover puts
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-15:d1-2 16-40:none 41-60:d3-22 61-209:none 210:d23 211-245:none
+  responder 1-4:none 5-8:kk2#0 9-13:none 14-16:d0-2 17-45:none 46:d3 47-195:none 196:d4 197-245:none
+a peer away and back, no cover puts
+  initiator 1-2:kk1#0 3-5:none 6-7:d0 8-13:none 14-18:d1-5 19-45:d5 46-50:d6-10 51-103:none
+  responder 1-2:none 3-4:kk2#0 5-13:none 14-43:off 44-103:none
+kk1 refused by a full queue, no cover puts
+  initiator 1-25:kk1#0 26-31:none 32-35:d0 36-80:none
+  responder 1-20:off 21-26:none 27-30:kk2#0 31-80:none
+the responder pairs later, no cover puts
+  initiator 1-2:kk1#0 3-33:none 34-35:d0 36-70:none
+  responder 1-30:none 31-32:kk2#0 33-70:none
+a silent circuit of the initiator, no cover puts
+  initiator 1-2:kk1#0 3-5:none 6-7:d0 8:none 9:d1 10-56:none 57-62:off 63-64:d2 65-128:none
+  responder 1-2:none 3-4:kk2#0 5-128:none
+a silent circuit under kk1, no cover puts
+  initiator 1-16:kk1#0 17-50:none 51-56:off 57-58:kk1#0 59-120:none
+  responder 1-2:none 3-4:kk2#0 5-120:none
+spoiled replies to data, no cover puts
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14:none 15-18:d1-4 19-36:d1 37-40:d2 41-44:d3 45-48:d4 49:d5 50-74:none
+  responder 1-4:none 5-8:kk2#0 9-74:none
+the circuit of the initiator ends on step 1, no cover puts
+  initiator 1-6:off 7-10:kk1#0 11-15:none 16-19:d0 20-60:none
+  responder 1-10:none 11-14:kk2#0 15-60:none
+the circuit of the responder ends on step 1, no cover puts
+  initiator 1-4:kk1#0 5-15:none 16-19:d0 20-60:none
+  responder 1-6:off 7-10:none 11-14:kk2#0 15-60:none
+the circuit of the initiator ends on step 2, no cover puts
+  initiator 1:kk1#0 2-7:off 8-11:kk1#0 12-16:none 17-20:d0 21-60:none
+  responder 1-11:none 12-15:kk2#0 16-60:none
+the circuit of the responder ends on step 2, no cover puts
+  initiator 1-4:kk1#0 5-16:none 17-20:d0 21-60:none
+  responder 1:none 2-7:off 8-11:none 12-15:kk2#0 16-60:none
+the circuit of the initiator ends on step 3, no cover puts
+  initiator 1-2:kk1#0 3-8:off 9-12:kk1#0 13-17:none 18-21:d0 22-60:none
+  responder 1-12:none 13-16:kk2#0 17-60:none
+the circuit of the responder ends on step 3, no cover puts
+  initiator 1-4:kk1#0 5-17:none 18-21:d0 22-60:none
+  responder 1-2:none 3-8:off 9-12:none 13-16:kk2#0 17-60:none
+the circuit of the initiator ends on step 4, no cover puts
+  initiator 1-3:kk1#0 4-9:off 10-13:kk1#0 14-17:d0 18-60:none
+  responder 1-4:none 5-8:kk2#0 9-60:none
+the circuit of the responder ends on step 4, no cover puts
+  initiator 1-4:kk1#0 5-18:none 19-22:d0 23-60:none
+  responder 1-3:none 4-9:off 10-13:none 14-17:kk2#0 18-60:none
+the circuit of the initiator ends on step 5, no cover puts
+  initiator 1-4:kk1#0 5-10:off 11-14:kk1#0 15-18:d0 19-60:none
+  responder 1-4:none 5-8:kk2#0 9-60:none
+the circuit of the responder ends on step 5, no cover puts
+  initiator 1-4:kk1#0 5-19:none 20-23:d0 24-60:none
+  responder 1-4:none 5-10:off 11-14:none 15-18:kk2#0 19-60:none
+the circuit of the initiator ends on step 6, no cover puts
+  initiator 1-4:kk1#0 5:none 6-11:off 12-15:none 16-19:d0 20-60:none
+  responder 1-4:none 5-8:kk2#0 9-60:none
+the circuit of the responder ends on step 6, no cover puts
+  initiator 1-4:kk1#0 5-16:none 17-20:d0 21-26:none 27-30:d1 31-60:none
+  responder 1-4:none 5:kk2#0 6-11:off 12-15:kk2#0 16-19:d0 20-60:none
+the circuit of the initiator ends on step 7, no cover puts
+  initiator 1-4:kk1#0 5-6:none 7-12:off 13-16:none 17-20:d0 21-60:none
+  responder 1-4:none 5-8:kk2#0 9-60:none
+the circuit of the responder ends on step 7, no cover puts
+  initiator 1-4:kk1#0 5-17:none 18-21:d0 22-27:none 28-31:d1 32-60:none
+  responder 1-4:none 5-6:kk2#0 7-12:off 13-16:kk2#0 17-20:d0 21-60:none
+the circuit of the initiator ends on step 8, no cover puts
+  initiator 1-4:kk1#0 5-7:none 8-13:off 14-17:none 18-21:d0 22-60:none
+  responder 1-4:none 5-8:kk2#0 9-60:none
+the circuit of the responder ends on step 8, no cover puts
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-60:none
+  responder 1-4:none 5-7:kk2#0 8-13:off 14-17:kk2#0 18-60:none
+the circuit of the initiator ends on step 9, no cover puts
+  initiator 1-4:kk1#0 5-8:none 9-14:off 15-18:none 19-22:d0 23-60:none
+  responder 1-4:none 5-8:kk2#0 9-60:none
+the circuit of the responder ends on step 9, no cover puts
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-60:none
+  responder 1-4:none 5-8:kk2#0 9-14:off 15-18:kk2#0 19-60:none
+the circuit of the initiator ends on step 10, no cover puts
+  initiator 1-4:kk1#0 5-9:none 10-15:off 16-19:none 20-23:d0 24-60:none
+  responder 1-4:none 5-8:kk2#0 9-60:none
+the circuit of the responder ends on step 10, no cover puts
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-20:none 21-24:d1 25-60:none
+  responder 1-4:none 5-8:kk2#0 9:none 10-15:off 16-19:d0 20-60:none
+the circuit of the initiator ends on step 11, no cover puts
+  initiator 1-4:kk1#0 5-9:none 10:d0 11-16:off 17-20:d0 21-60:none
+  responder 1-4:none 5-8:kk2#0 9-60:none
+the circuit of the responder ends on step 11, no cover puts
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-21:none 22-25:d1 26-60:none
+  responder 1-4:none 5-8:kk2#0 9-10:none 11-16:off 17-20:d0 21-60:none
+the circuit of the initiator ends on step 12, no cover puts
+  initiator 1-4:kk1#0 5-9:none 10-11:d0 12-17:off 18-21:d0 22-60:none
+  responder 1-4:none 5-8:kk2#0 9-60:none
+the circuit of the responder ends on step 12, no cover puts
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-22:none 23-26:d1 27-60:none
+  responder 1-4:none 5-8:kk2#0 9-11:none 12-17:off 18-21:d0 22-60:none
+the responder never answers
+  initiator 1-2:kk1#0 3-43:none 44-45:kk1#1 46-86:none 87-88:kk1#2 89-120:none
+  responder 1-120:none
+the initiator restarts
+  initiator 1-2:kk1#0 3-5:none 6-7:d0 8-69:d1-62 70:none 71-72:kk1#1 73-113:none 114-115:kk1#2 116-156:none 157-158:kk1#3
+  responder 1-2:none 3-4:kk2#0 5-130:d0-125 131-158:none
+the initiator restarts on the default bounds
+  initiator 1-4:kk1#0 5-9:none 10-13:d0 14-466:d1-453 467:none 468-471:kk1#1 472-772:none 773-776:kk1#2 777-1077:none 1078-1081:kk1#3 1082-1086:none 1087-1090:d0 1091-1214:d1-124
+  responder 1-4:none 5-8:kk2#0 9-919:d0-910 920-1081:none 1082-1085:kk2#1 1086-1214:d0-128

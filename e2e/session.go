@@ -129,16 +129,25 @@ type Event struct {
 	Body []byte
 }
 
+const DefaultHandshakeTimeout = 60 * time.Second
+
 type Options struct {
+	// how long the initiator waits for kk2 once the mailbox has stored kk1
 	HandshakeTimeout time.Duration
-	StaleFetches     int
-	Seen             int
-	Now              func() time.Time
+	// how long it keeps the private half of a kk1 at most, stored or not. Zero is
+	// 7.5 timeouts: the 7.5 min a conversation adds up from the bounds of a mailbox
+	HandshakeLife time.Duration
+	StaleFetches  int
+	Seen          int
+	Now           func() time.Time
 }
 
 func (o Options) withDefaults() Options {
 	if o.HandshakeTimeout <= 0 {
-		o.HandshakeTimeout = 60 * time.Second
+		o.HandshakeTimeout = DefaultHandshakeTimeout
+	}
+	if o.HandshakeLife <= 0 {
+		o.HandshakeLife = 15 * o.HandshakeTimeout / 2
 	}
 	if o.StaleFetches <= 0 {
 		o.StaleFetches = 450
@@ -207,6 +216,8 @@ type Session struct {
 	hsRec    []byte
 	hsStored bool
 	storedAt time.Time
+	// when the initiator wrote its kk1
+	writtenAt time.Time
 	// the handshake record the session came from, to tell its copies
 	accepted []byte
 
@@ -357,7 +368,7 @@ func (s *Session) writeKK1() error {
 		hs.Close()
 		return err
 	}
-	s.hs, s.hsRec, s.hsStored = hs, rec, false
+	s.hs, s.hsRec, s.hsStored, s.writtenAt = hs, rec, false, s.opt.Now()
 	return nil
 }
 
@@ -424,6 +435,13 @@ func (s *Session) Handshake() ([]byte, bool) {
 		return nil, false
 	}
 	return bytes.Clone(s.hsRec), true
+}
+
+// Offers tells if rec is still offered, and a nil rec asks about any
+func (s *Session) Offers(rec []byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.closed && s.hsRec != nil && !s.hsStored && (rec == nil || bytes.Equal(rec, s.hsRec))
 }
 
 // the kk2 wait starts here: until the mailbox holds kk1 the responder cannot
@@ -840,18 +858,20 @@ func (s *Session) Fetched() {
 	}
 }
 
-// the initiator starts over when kk2 does not come, when the session went
-// stale and when its numbers ran out; the responder waits for a fresh kk1
+// the initiator starts over when kk2 does not come, when its kk1 grew too old,
+// when the session went stale and when its numbers ran out; the responder waits
+// for a fresh kk1
 func (s *Session) Tick() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.role != RoleInitiator {
 		return false
 	}
+	now := s.opt.Now()
 	switch {
 	case !s.established && s.hs == nil:
 		_ = s.startHandshake()
-	case !s.established && s.hsStored && s.opt.Now().Sub(s.storedAt) >= s.opt.HandshakeTimeout:
+	case !s.established && (s.hsStored && now.Sub(s.storedAt) >= s.opt.HandshakeTimeout || s.kk1Expired(now)):
 		s.restart()
 		return true
 	case s.established && (s.stale || s.send.n >= lastNumber):
@@ -859,6 +879,14 @@ func (s *Session) Tick() bool {
 		return true
 	}
 	return false
+}
+
+// by the wall clock or the running time, whichever says so first: Sub alone goes
+// by the running time, which stands still while the host sleeps on Linux, and the
+// wall clock alone could be set back
+func (s *Session) kk1Expired(now time.Time) bool {
+	return now.Sub(s.writtenAt) >= s.opt.HandshakeLife ||
+		now.Round(0).Sub(s.writtenAt.Round(0)) >= s.opt.HandshakeLife
 }
 
 func (s *Session) Stats() Stats {
