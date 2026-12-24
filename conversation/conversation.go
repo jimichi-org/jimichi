@@ -6,6 +6,7 @@ package conversation
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -55,7 +56,9 @@ var (
 // what the conversation needs of a circuit; client.Client has it. The driver
 // zeroes the payload once Send returns, so Send may keep only a copy, and a
 // copy holds F: client.Client queues one at a fixed rate and, under zeroing,
-// clears it once sealed and at Close. Replies is closed when the circuit ends
+// clears it once sealed and at Close. Replies is closed when the circuit ends.
+// Close may come twice, and from another goroutine while a Send waits: it makes
+// that Send return
 type Circuit interface {
 	Send([]byte) error
 	Replies() <-chan []byte
@@ -70,8 +73,9 @@ type Config struct {
 	// F, whose queue is the one in the card of Self
 	Fetch *secmem.Buffer
 	First Circuit
-	// builds the next circuit through the same entry to the same mailbox
-	Dial      func() (Circuit, error)
+	// builds the next circuit through the same entry to the same mailbox. The
+	// context ends with the conversation, whose Close waits for Dial to return
+	Dial      func(context.Context) (Circuit, error)
 	Rate      time.Duration
 	CoverPuts bool
 	// with CoverPuts a request whose tag is DrainEvery-1 modulo DrainEvery
@@ -165,6 +169,8 @@ type request struct {
 	tag    uint16
 	put    *put
 	sentAt time.Time
+	// the first tick that found it past the reply timeout
+	lateAt time.Time
 }
 
 type circuitEvent struct {
@@ -232,14 +238,18 @@ type Conversation struct {
 	pairs    chan pairRequest
 	stop     chan struct{}
 	stopOnce sync.Once
-	stopAll  chan struct{}
+	// ends with the conversation, for the dial under way
+	dialCtx  context.Context
+	stopDial context.CancelFunc
 	wg       sync.WaitGroup
 	done     chan struct{}
 	messages chan []byte
 
 	n counters
 
-	mu         sync.Mutex
+	mu sync.Mutex
+	// circ, for Close
+	sending    Circuit
 	outbox     outbox
 	ended      bool
 	err        error
@@ -338,6 +348,7 @@ func newConversation(cfg Config) (*Conversation, error) {
 	if err != nil {
 		return nil, fmt.Errorf("conversation: outbox: %w", err)
 	}
+	dialCtx, stopDial := context.WithCancel(context.Background())
 	return &Conversation{
 		outbox:     waiting,
 		cfg:        cfg,
@@ -347,7 +358,8 @@ func newConversation(cfg Config) (*Conversation, error) {
 		dialed:     make(chan dialResult),
 		pairs:      make(chan pairRequest),
 		stop:       make(chan struct{}),
-		stopAll:    make(chan struct{}),
+		dialCtx:    dialCtx,
+		stopDial:   stopDial,
 		done:       make(chan struct{}),
 		messages:   make(chan []byte, cfg.Inbox),
 	}, nil
@@ -361,7 +373,7 @@ func MinRate(replyTimeout time.Duration) time.Duration {
 
 // MaxRate is the longest request period with which a silent circuit is
 // replaced before the contact goes stale. By the parameter rule of ARCHITECTURE
-// the keepalive, the reply timeout, the pause and 6 periods leave 31 s of the
+// the keepalive, the reply timeout, the pause and 7 periods leave 28 s of the
 // default 90 s to build the next circuit. This holds for the default keepalive
 // and reply timeout only: a caller that sets its own checks the rule itself
 func MaxRate(staleAfter time.Duration) time.Duration { return staleAfter / 30 }
@@ -402,7 +414,7 @@ func (c *Conversation) launch() {
 func (c *Conversation) run(ticks <-chan time.Time, stopTicks func()) {
 	defer c.teardown()
 	defer stopTicks()
-	for !c.finished {
+	for !c.finished && !c.stopped() {
 		select {
 		case <-c.stop:
 			return
@@ -468,10 +480,30 @@ func (c *Conversation) Err() error {
 	return c.err
 }
 
-// closes the circuit and the session; the identity and F stay with the caller
+// closes the circuit and the session; the identity and F stay with the caller.
+// The loop may stand in a Send to an entry that does not read, so the circuit is
+// closed from here. A circuit attached after this one carries no Send: the loop
+// looks at stop first
 func (c *Conversation) Close() {
-	c.stopOnce.Do(func() { close(c.stop) })
+	c.stopOnce.Do(func() {
+		close(c.stop)
+		c.mu.Lock()
+		circ := c.sending
+		c.mu.Unlock()
+		if circ != nil {
+			_ = circ.Close()
+		}
+	})
 	<-c.done
+}
+
+func (c *Conversation) stopped() bool {
+	select {
+	case <-c.stop:
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *Conversation) Stats() Stats {
@@ -522,7 +554,7 @@ func (c *Conversation) teardown() {
 	if c.session != nil {
 		c.session.Close()
 	}
-	close(c.stopAll)
+	c.stopDial()
 	c.wg.Wait()
 	c.pending, c.sticky, c.repeats = nil, nil, nil
 	for _, rec := range c.held {
@@ -546,6 +578,9 @@ func (c *Conversation) notify(ev Event) {
 func (c *Conversation) attach(circ Circuit) {
 	c.circ, c.tag = circ, 0
 	c.gen++
+	c.mu.Lock()
+	c.sending = circ
+	c.mu.Unlock()
 	if !c.async {
 		return
 	}
@@ -558,6 +593,9 @@ func (c *Conversation) detach() {
 	if c.circ == nil {
 		return
 	}
+	c.mu.Lock()
+	c.sending = nil
+	c.mu.Unlock()
 	_ = c.circ.Close()
 	if c.quit != nil {
 		close(c.quit)
@@ -680,17 +718,17 @@ func (c *Conversation) redial(now time.Time) {
 	}
 	c.dialing = true
 	if !c.async {
-		circ, err := c.cfg.Dial()
+		circ, err := c.cfg.Dial(c.dialCtx)
 		c.onDial(circ, err)
 		return
 	}
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
-		circ, err := c.cfg.Dial()
+		circ, err := c.cfg.Dial(c.dialCtx)
 		select {
 		case c.dialed <- dialResult{circ, err}:
-		case <-c.stopAll:
+		case <-c.dialCtx.Done():
 			if circ != nil {
 				_ = circ.Close()
 			}

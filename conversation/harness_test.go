@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"errors"
 	"slices"
@@ -185,9 +186,11 @@ type fakeCircuit struct {
 	payload  int
 	flights  []*flight
 	sent     []mailbox.Request
-	closed   bool
-	refused  error
-	sendErr  error
+	// for the few tests that run the loop: Close may come from two goroutines
+	mu      sync.Mutex
+	closed  bool
+	refused error
+	sendErr error
 	// runs at the start of every Send, to tell the work before it apart
 	onSend func()
 }
@@ -196,7 +199,10 @@ func (f *fakeCircuit) Send(b []byte) error {
 	if f.onSend != nil {
 		f.onSend()
 	}
-	if f.closed {
+	f.mu.Lock()
+	closed := f.closed
+	f.mu.Unlock()
+	if closed {
 		return errors.New("fake circuit: closed")
 	}
 	if f.sendErr != nil {
@@ -216,6 +222,8 @@ func (f *fakeCircuit) Refused() error         { return f.refused }
 func (f *fakeCircuit) MaxPayload() int        { return f.payload }
 
 func (f *fakeCircuit) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.closed = true
 	return nil
 }
@@ -319,7 +327,7 @@ func (n *testNet) join(name string, pt party, up, down int, change func(*Config)
 	return pr
 }
 
-func (pr *testPeer) dial() (Circuit, error) {
+func (pr *testPeer) dial(context.Context) (Circuit, error) {
 	pr.dials = append(pr.dials, pr.net.tick)
 	if pr.dialErr != nil {
 		return nil, pr.dialErr

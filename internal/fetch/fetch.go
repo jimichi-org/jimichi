@@ -3,6 +3,7 @@
 package fetch
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -76,8 +77,9 @@ func URL(addr, port, path string) (string, error) {
 }
 
 func Bundle(web *http.Client, url string, attempts int, pause time.Duration) ([]byte, error) {
-	return retried(attempts, pause, func() ([]byte, bool, error) {
-		return get(web, url, MaxBundle, "no descriptor published, the node has no valid certificate", func(body []byte) error {
+	ctx := context.Background()
+	return retried(ctx, attempts, pause, func() ([]byte, bool, error) {
+		return get(ctx, web, url, MaxBundle, "no descriptor published, the node has no valid certificate", func(body []byte) error {
 			_, err := pki.ParseBundle(body)
 			return err
 		})
@@ -85,9 +87,13 @@ func Bundle(web *http.Client, url string, attempts int, pause time.Duration) ([]
 }
 
 func Mirror(web *http.Client, url string, attempts int, pause time.Duration) ([]pki.MirrorEntry, error) {
+	return MirrorContext(context.Background(), web, url, attempts, pause)
+}
+
+func MirrorContext(ctx context.Context, web *http.Client, url string, attempts int, pause time.Duration) ([]pki.MirrorEntry, error) {
 	var entries []pki.MirrorEntry
-	_, err := retried(attempts, pause, func() ([]byte, bool, error) {
-		return get(web, url, MaxMirror, "no descriptors published, the node has no descriptor of its own in service", func(body []byte) (err error) {
+	_, err := retried(ctx, attempts, pause, func() ([]byte, bool, error) {
+		return get(ctx, web, url, MaxMirror, "no descriptors published, the node has no descriptor of its own in service", func(body []byte) (err error) {
 			entries, err = pki.ParseMirror(body)
 			return err
 		})
@@ -100,11 +106,15 @@ func Mirror(web *http.Client, url string, attempts int, pause time.Duration) ([]
 
 // only a failed connection or a node that has nothing to publish yet is worth
 // another try; anything else it answered stays wrong on the next one
-func retried(attempts int, pause time.Duration, once func() ([]byte, bool, error)) ([]byte, error) {
+func retried(ctx context.Context, attempts int, pause time.Duration, once func() ([]byte, bool, error)) ([]byte, error) {
 	var lastErr error
 	for i := 0; i < attempts; i++ {
 		if i > 0 {
-			time.Sleep(pause)
+			select {
+			case <-time.After(pause):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		}
 		body, retry, err := once()
 		if err == nil {
@@ -118,8 +128,12 @@ func retried(attempts int, pause time.Duration, once func() ([]byte, bool, error
 	return nil, lastErr
 }
 
-func get(web *http.Client, url string, limit int, unpublished string, parse func([]byte) error) (body []byte, retry bool, err error) {
-	resp, err := web.Get(url)
+func get(ctx context.Context, web *http.Client, url string, limit int, unpublished string, parse func([]byte) error) (body []byte, retry bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	resp, err := web.Do(req)
 	if err != nil {
 		return nil, true, err
 	}

@@ -1,6 +1,7 @@
 package conversation
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"strings"
@@ -247,7 +248,7 @@ func (r *relayNet) join(t *testing.T, name string, pt party, change func(*Config
 	t.Helper()
 	lp := &livePeer{name: name, party: pt, r: r}
 	start := time.Now()
-	first, err := lp.dial()
+	first, err := lp.dial(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,8 +283,8 @@ func (r *relayNet) join(t *testing.T, name string, pt party, change func(*Config
 	return lp
 }
 
-func (lp *livePeer) dial() (Circuit, error) {
-	cl, err := client.Dial(client.Config{Provider: lp.r.p, Chain: lp.r.chain})
+func (lp *livePeer) dial(ctx context.Context) (Circuit, error) {
+	cl, err := client.DialContext(ctx, client.Config{Provider: lp.r.p, Chain: lp.r.chain})
 	if err != nil {
 		return nil, err
 	}

@@ -188,7 +188,7 @@ func TestPeerRouteRefusesAMailboxUnderProof(t *testing.T) {
 		var out bytes.Buffer
 		r := newRoute(tb, words(pick(4, rogue)), &d, &out)
 		r.sel.consistency = consistency
-		_, err := r.first()
+		_, err := r.first(t.Context())
 		if !errors.Is(err, errNoMailbox) || err.Error() != "the entry holds no bundle for the mailbox" || r.draws != 0 || len(d.chains) != 0 {
 			t.Fatalf("consistency %v, first: %v after %d draws and %d dials", consistency, err, r.draws, len(d.chains))
 		}
@@ -198,14 +198,14 @@ func TestPeerRouteRefusesAMailboxUnderProof(t *testing.T) {
 	var d dialLog
 	var out bytes.Buffer
 	r := newRoute(tb, words(pick(4, rogue), pick(3, 0)), &d, &out)
-	c, err := r.first()
+	c, err := r.first(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	end(c)
 	tb.publishWithProofs(t, map[int]*pki.Proof{bedExit: against(bedExit)})
 	for range 3 {
-		if _, err := r.rebuild(); !errors.Is(err, errNoMailbox) || r.draws != 1 {
+		if _, err := r.rebuild(t.Context()); !errors.Is(err, errNoMailbox) || r.draws != 1 {
 			t.Fatalf("rebuild over a mirror with the mailbox under proof: %v, %d draws", err, r.draws)
 		}
 	}
@@ -218,7 +218,7 @@ func TestPeerRouteRefusesAMailboxUnderProof(t *testing.T) {
 	out.Reset()
 	r = newRoute(tb, words(pick(4, rogue), pick(2, 0)), &d, &out)
 	r.sel.missing = 0
-	c, err = r.first()
+	c, err = r.first(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestPeerRouteRefusesAMailboxUnderProof(t *testing.T) {
 	for range 3 {
 		d.answer(t, c)
 		end(c)
-		if c, err = r.rebuild(); err != nil {
+		if c, err = r.rebuild(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}

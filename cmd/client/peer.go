@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -78,6 +79,7 @@ var (
 	errNoMailbox = errors.New("the entry holds no bundle for the mailbox")
 	errNotServed = errors.New("the entry holds no bundle for a node of the chain")
 	errSilent    = errors.New("circuits through the chain ended before any reply")
+	errStopped   = errors.New("stopped before the first circuit")
 )
 
 type peerFlags struct {
@@ -105,8 +107,7 @@ type peerSetup struct {
 }
 
 // runs the -peer mode until a signal or the end of the conversation and
-// returns the exit code; every key is released by the time it returns, but
-// for a first -vault chain still being dialled answerFor after a stop
+// returns the exit code; every key is released by the time it returns
 func runPeer(f peerFlags, logger *log.Logger, stop <-chan os.Signal) int {
 	set, code := prelude(f, logger)
 	if set == nil {
@@ -135,7 +136,10 @@ func runPeer(f peerFlags, logger *log.Logger, stop <-chan os.Signal) int {
 	logger.Printf("card_hash=%x", hash)
 
 	r := peerRoute(set, f, logger)
-	first, err := r.first()
+	first, err := firstCircuit(r.first, stop, func() { logger.Print("shutting down") })
+	if err == errStopped {
+		return 0
+	}
 	if err != nil {
 		logger.Printf("refusing to build the circuit: %s", peerCause(err))
 		return 1
@@ -170,6 +174,33 @@ func runPeer(f peerFlags, logger *log.Logger, stop <-chan os.Signal) int {
 	logger.Printf("admin listening on %s", ln.Addr())
 
 	return serve(conv, ct, newTalk(conv, f, logger, false), logger, stop, true, nil)
+}
+
+// the first circuit takes minutes over an entry that does not answer. A stop is told
+// at once, then ends the build and waits for it, since it holds the keys of a circuit
+func firstCircuit(build func(context.Context) (conversation.Circuit, error), stop <-chan os.Signal, stopped func()) (conversation.Circuit, error) {
+	type result struct {
+		c   conversation.Circuit
+		err error
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	built := make(chan result, 1)
+	go func() {
+		c, err := build(ctx)
+		built <- result{c, err}
+	}()
+	select {
+	case r := <-built:
+		return r.c, r.err
+	case <-stop:
+	}
+	stopped()
+	cancel()
+	if r := <-built; r.c != nil {
+		_ = r.c.Close()
+	}
+	return nil, errStopped
 }
 
 // the memory policy, the flags and the trust anchor; nil with the exit code
@@ -262,8 +293,8 @@ func peerRoute(set *peerSetup, f peerFlags, logger *log.Logger) *route {
 			web: fetch.NewClient(), attempts: fetchAttempts, pause: fetchPause,
 			rnd: rand.Reader, now: time.Now,
 		},
-		dial: func(chain []client.Node) (conversation.Circuit, error) {
-			c, err := client.Dial(client.Config{Provider: set.p, Chain: chain, Jitter: f.jitter, LinkKEM: set.kem})
+		dial: func(ctx context.Context, chain []client.Node) (conversation.Circuit, error) {
+			c, err := client.DialContext(ctx, client.Config{Provider: set.p, Chain: chain, Jitter: f.jitter, LinkKEM: set.kem})
 			if err != nil {
 				return nil, err
 			}
@@ -273,7 +304,7 @@ func peerRoute(set *peerSetup, f peerFlags, logger *log.Logger) *route {
 }
 
 func startConversation(p jcrypto.CryptoProvider, f peerFlags, logger *log.Logger, id *e2e.Identity, capability *secmem.Buffer,
-	first conversation.Circuit, dial func() (conversation.Circuit, error)) (*conversation.Conversation, error) {
+	first conversation.Circuit, dial func(context.Context) (conversation.Circuit, error)) (*conversation.Conversation, error) {
 	return conversation.Start(conversation.Config{
 		Provider:   p,
 		Self:       id,
@@ -371,9 +402,9 @@ func checkPeer(p jcrypto.CryptoProvider, kem e2e.KEM, f peerFlags) (addrs []stri
 	switch {
 	case f.hops < 2:
 		return nil, 0, fmt.Errorf("-hops %d: -peer needs at least 2, or the mailbox would be the entry", f.hops)
-	case f.mode != "fixed":
+	case f.mode != modeFixed:
 		return nil, 0, errors.New("-peer sends one request per tick: -mode must be fixed")
-	case f.cover > 0:
+	case f.cover != 0:
 		return nil, 0, errors.New("-cover: -peer sends one request per tick and no cover cells besides")
 	case f.rate < minRate:
 		return nil, 0, fmt.Errorf("-rate %v: want at least %v, the requests sent while one waits %v for its reply must fit the reply buffer", f.rate, minRate, conversation.DefaultReplyTimeout)
@@ -537,7 +568,7 @@ type route struct {
 	p      jcrypto.CryptoProvider
 	sel    selection
 	exit   int
-	dial   func([]client.Node) (conversation.Circuit, error)
+	dial   func(context.Context, []client.Node) (conversation.Circuit, error)
 	logger *log.Logger
 
 	entry int
@@ -551,7 +582,7 @@ type route struct {
 	silent int
 }
 
-func (r *route) first() (conversation.Circuit, error) {
+func (r *route) first(ctx context.Context) (conversation.Circuit, error) {
 	if !r.sel.fixed {
 		entry, err := client.ChooseEntryExcept(len(r.sel.addrs), r.exit, r.sel.rnd)
 		if err != nil {
@@ -559,7 +590,7 @@ func (r *route) first() (conversation.Circuit, error) {
 		}
 		r.entry = entry
 	}
-	v, err := r.mirror(r.sel.attempts)
+	v, err := r.mirror(ctx, r.sel.attempts)
 	if err != nil {
 		return nil, err
 	}
@@ -571,7 +602,7 @@ func (r *route) first() (conversation.Circuit, error) {
 	} else if err := r.draw(v); err != nil {
 		return nil, err
 	}
-	return r.open(v)
+	return r.open(ctx, v)
 }
 
 // Dial of the conversation. A close by the far side, a reply timeout, a
@@ -579,7 +610,7 @@ func (r *route) first() (conversation.Circuit, error) {
 // dialled again, and it counts as one that cannot be dialled only when the
 // mirror lacks a node of it, its setup fails, or silentCircuits circuits in a
 // row through it ended before any reply
-func (r *route) rebuild() (conversation.Circuit, error) {
+func (r *route) rebuild(ctx context.Context) (conversation.Circuit, error) {
 	if r.last != nil {
 		if r.last.answered.Load() {
 			r.silent = 0
@@ -588,43 +619,45 @@ func (r *route) rebuild() (conversation.Circuit, error) {
 		}
 		r.last = nil
 	}
-	// one request per attempt: the conversation spaces the attempts out itself,
-	// and a stop waits for the attempt under way
-	v, err := r.mirror(1)
-	if err != nil {
-		r.logger.Printf("circuit rebuild failed: %s", peerCause(err))
+	// a stop has its own line, and what it cut short tells nothing of the chain
+	fail := func(err error) (conversation.Circuit, error) {
+		if ctx.Err() == nil {
+			r.logger.Printf("circuit rebuild failed: %s", peerCause(err))
+		}
 		return nil, err
+	}
+	// one request per attempt: the conversation spaces the attempts out itself
+	v, err := r.mirror(ctx, 1)
+	if err != nil {
+		return fail(err)
 	}
 	exhausted := r.sel.fixed || r.draws > maxRedraws
 	err = errNotServed
 	if r.silent >= silentCircuits && !exhausted {
 		err = errSilent
 	} else if v.Holds(r.path) {
-		c, dialErr := r.open(v)
+		c, dialErr := r.open(ctx, v)
 		if dialErr == nil {
 			return c, nil
 		}
 		err = dialErr
 	}
-	if exhausted {
-		r.logger.Printf("circuit rebuild failed: %s", peerCause(err))
-		return nil, err
+	if exhausted || ctx.Err() != nil {
+		return fail(err)
 	}
 	if err := r.draw(v); err != nil {
-		r.logger.Printf("circuit rebuild failed: %s", peerCause(err))
-		return nil, err
+		return fail(err)
 	}
 	r.logger.Printf("the chain could not be dialled again, new middle hops drawn, redraw %d of %d", r.draws-1, maxRedraws)
-	c, err := r.open(v)
+	c, err := r.open(ctx, v)
 	if err != nil {
-		r.logger.Printf("circuit rebuild failed: %s", peerCause(err))
-		return nil, err
+		return fail(err)
 	}
 	return c, nil
 }
 
-func (r *route) open(v verify.View) (conversation.Circuit, error) {
-	c, err := r.dial(v.Chain(r.path))
+func (r *route) open(ctx context.Context, v verify.View) (conversation.Circuit, error) {
+	c, err := r.dial(ctx, v.Chain(r.path))
 	if err != nil {
 		return nil, err
 	}
@@ -644,10 +677,10 @@ func (r *route) draw(v verify.View) error {
 
 // the mirror of the entry when the client takes it: with a drawn chain the
 // rule of JudgeMirrorTo, with a fixed one every node of the chain
-func (r *route) mirror(attempts int) (verify.View, error) {
+func (r *route) mirror(ctx context.Context, attempts int) (verify.View, error) {
 	sel := r.sel
 	sel.attempts = attempts
-	v, err := sel.mirror(r.p, r.entry)
+	v, err := sel.mirror(ctx, r.p, r.entry)
 	if err != nil {
 		return v, err
 	}

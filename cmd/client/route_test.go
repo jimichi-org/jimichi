@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -57,7 +58,7 @@ type dialLog struct {
 // colluder
 func (d *dialLog) rogue(chain []int) bool { return len(d.chains) == 1 || chain[1] == colluder }
 
-func (d *dialLog) dial(chain []client.Node) (conversation.Circuit, error) {
+func (d *dialLog) dial(_ context.Context, chain []client.Node) (conversation.Circuit, error) {
 	path := make([]int, len(chain))
 	for i, node := range chain {
 		path[i] = slices.Index(d.addrs, node.Addr)
@@ -131,14 +132,14 @@ func TestRebuildDialsTheChainItHad(t *testing.T) {
 	var d dialLog
 	var out bytes.Buffer
 	r := newRoute(tb, stream, &d, &out)
-	c, err := r.first()
+	c, err := r.first(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for range 10 {
 		d.answer(t, c)
 		end(c)
-		if c, err = r.rebuild(); err != nil {
+		if c, err = r.rebuild(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -174,7 +175,7 @@ func TestSilentChainIsDrawnAgain(t *testing.T) {
 	var d dialLog
 	var out bytes.Buffer
 	r := newRoute(tb, stream, &d, &out)
-	c, err := r.first()
+	c, err := r.first(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +195,7 @@ func TestSilentChainIsDrawnAgain(t *testing.T) {
 			d.answer(t, c)
 		}
 		end(c)
-		if c, err = r.rebuild(); err != nil {
+		if c, err = r.rebuild(t.Context()); err != nil {
 			t.Fatalf("rebuild %d: %v", i, err)
 		}
 		if got := d.chains[len(d.chains)-1]; got[0] != 0 || got[1] != s.middle {
@@ -240,7 +241,7 @@ func TestRogueEntryGetsAtMostTheBoundOfDraws(t *testing.T) {
 			}
 			var out bytes.Buffer
 			r := newRoute(tb, stream, &d, &out)
-			circ, err := r.first()
+			circ, err := r.first(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -257,7 +258,7 @@ func TestRogueEntryGetsAtMostTheBoundOfDraws(t *testing.T) {
 					}
 				}
 				draws := r.draws
-				circ, err = r.rebuild()
+				circ, err = r.rebuild(t.Context())
 				if c.refuse && err == nil {
 					t.Fatalf("rebuild %d through the rogue entry succeeded", i)
 				}
@@ -337,7 +338,7 @@ func TestSteeringOfTheMiddleHopIsBounded(t *testing.T) {
 		d.takes = d.rogue
 		var out bytes.Buffer
 		r := newRoute(tb, stream, &d, &out)
-		c, err := r.first()
+		c, err := r.first(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +348,7 @@ func TestSteeringOfTheMiddleHopIsBounded(t *testing.T) {
 			}
 			end(c)
 			serveWithout(t, tb, r.path[1])
-			c, err = r.rebuild()
+			c, err = r.rebuild(t.Context())
 			if err != nil && !errors.Is(err, errEntryRefuses) && !errors.Is(err, errNotServed) {
 				t.Fatal(err)
 			}
@@ -380,7 +381,7 @@ func TestRogueMailboxSteersTheMiddleHopWithinTheBound(t *testing.T) {
 		var d dialLog
 		var out bytes.Buffer
 		r := newRoute(tb, stream, &d, &out)
-		c, err := r.first()
+		c, err := r.first(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -389,7 +390,7 @@ func TestRogueMailboxSteersTheMiddleHopWithinTheBound(t *testing.T) {
 				d.answer(t, c)
 			}
 			end(c)
-			if c, err = r.rebuild(); err != nil {
+			if c, err = r.rebuild(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -405,6 +406,33 @@ func TestRogueMailboxSteersTheMiddleHopWithinTheBound(t *testing.T) {
 	}
 }
 
+// a rebuild cut short by a stop dials no second time, draws nothing and leaves no line:
+// it says nothing of the chain
+func TestAStopEndsARebuildWithoutARedraw(t *testing.T) {
+	tb := newTestbed(t, jcrypto.SuiteC25519, bedNodes)
+	tb.publish(t, tb.bundles)
+	var out bytes.Buffer
+	ctx, cancel := context.WithCancel(t.Context())
+	var d dialLog
+	// a second pick of the middle hop is there for the taking
+	r := newRoute(tb, words(pick(4, 2), pick(3, 0), pick(3, 0)), &d, &out)
+	c, err := r.first(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	end(c)
+	d.takes = func([]int) bool { cancel(); return false }
+	if _, err := r.rebuild(ctx); err == nil || r.draws != 1 || len(d.chains) != 2 {
+		t.Fatalf("rebuild: %v, %d draws, %d dials", err, r.draws, len(d.chains))
+	}
+	if _, err := r.rebuild(ctx); !errors.Is(err, context.Canceled) || len(d.chains) != 2 {
+		t.Fatalf("a rebuild after the stop: %v, %d dials", err, len(d.chains))
+	}
+	if out.Len() != 0 {
+		t.Fatalf("lines after the stop: %q", out.String())
+	}
+}
+
 // a fixed chain is dialled as it is configured at every rebuild, whatever the
 // entry does
 func TestFixedChainIsNeverDrawn(t *testing.T) {
@@ -414,17 +442,17 @@ func TestFixedChainIsNeverDrawn(t *testing.T) {
 	var out bytes.Buffer
 	r := newRoute(tb, words(), &d, &out)
 	r.sel.fixed, r.exit = true, bedHops-1
-	if _, err := r.first(); !errors.Is(err, errEntryRefuses) {
+	if _, err := r.first(t.Context()); !errors.Is(err, errEntryRefuses) {
 		t.Fatalf("first dial: %v", err)
 	}
 	for range 5 {
-		if _, err := r.rebuild(); !errors.Is(err, errEntryRefuses) {
+		if _, err := r.rebuild(t.Context()); !errors.Is(err, errEntryRefuses) {
 			t.Fatalf("rebuild: %v", err)
 		}
 	}
 	d.takes = nil
 	for range 5 {
-		c, err := r.rebuild()
+		c, err := r.rebuild(t.Context())
 		if err != nil {
 			t.Fatalf("rebuild: %v", err)
 		}
@@ -440,7 +468,7 @@ func TestFixedChainIsNeverDrawn(t *testing.T) {
 	}
 	serveWithout(t, tb, 1)
 	var node *nodeError
-	if _, err := r.rebuild(); !errors.As(err, &node) || namesAny(err.Error(), tb.addrs) {
+	if _, err := r.rebuild(t.Context()); !errors.As(err, &node) || namesAny(err.Error(), tb.addrs) {
 		t.Fatalf("a fixed chain without its middle node: %v", err)
 	}
 }
@@ -464,7 +492,7 @@ func TestRouteRefusesAMirrorItCannotDrawFrom(t *testing.T) {
 			var d dialLog
 			var out bytes.Buffer
 			r := newRoute(tb, words(pick(4, rogue)), &d, &out)
-			_, err := r.first()
+			_, err := r.first(t.Context())
 			if !errors.Is(err, c.want) || r.draws != 0 || len(d.chains) != 0 {
 				t.Fatalf("first: %v after %d draws and %d dials, want %v", err, r.draws, len(d.chains), c.want)
 			}
@@ -479,14 +507,14 @@ func TestRouteRefusesAMirrorItCannotDrawFrom(t *testing.T) {
 	var d dialLog
 	var out bytes.Buffer
 	r := newRoute(tb, words(pick(4, rogue), pick(3, 0), pick(3, 0)), &d, &out)
-	c, err := r.first()
+	c, err := r.first(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	end(c)
 	serveWithout(t, tb, bedExit)
 	for range 3 {
-		if _, err := r.rebuild(); !errors.Is(err, errNoMailbox) || r.draws != 1 {
+		if _, err := r.rebuild(t.Context()); !errors.Is(err, errNoMailbox) || r.draws != 1 {
 			t.Fatalf("rebuild over a mirror without the mailbox: %v, %d draws", err, r.draws)
 		}
 	}
@@ -505,7 +533,7 @@ func TestRebuildAsksTheEntryOnce(t *testing.T) {
 	r := newRoute(tb, words(pick(4, rogue), pick(3, 0)), &d, &out)
 	r.sel.attempts = 3
 	tb.info[rogue].unready.Store(2)
-	c, err := r.first()
+	c, err := r.first(t.Context())
 	if err != nil {
 		t.Fatalf("first after two unready answers: %v", err)
 	}
@@ -513,16 +541,16 @@ func TestRebuildAsksTheEntryOnce(t *testing.T) {
 	end(c)
 	asked := tb.info[rogue].requests.Load()
 	tb.info[rogue].unready.Store(2)
-	if _, err := r.rebuild(); err == nil {
+	if _, err := r.rebuild(t.Context()); err == nil {
 		t.Fatal("a rebuild over an unready entry dialled")
 	}
 	if got := tb.info[rogue].requests.Load() - asked; got != 1 {
 		t.Fatalf("a rebuild asked the entry %d times", got)
 	}
-	if _, err := r.rebuild(); err == nil {
+	if _, err := r.rebuild(t.Context()); err == nil {
 		t.Fatal("a rebuild over an unready entry dialled")
 	}
-	if _, err := r.rebuild(); err != nil || r.draws != 1 || len(d.chains) != 2 {
+	if _, err := r.rebuild(t.Context()); err != nil || r.draws != 1 || len(d.chains) != 2 {
 		t.Fatalf("rebuild once the entry is ready: %v, %d draws, %d dials", err, r.draws, len(d.chains))
 	}
 }

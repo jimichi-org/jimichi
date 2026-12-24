@@ -1,7 +1,6 @@
 package main
 
 import (
-	"flag"
 	"fmt"
 	"math"
 	"time"
@@ -9,14 +8,6 @@ import (
 	"github.com/jimichi-org/jimichi/internal/sandbox"
 	"github.com/jimichi-org/jimichi/relay"
 )
-
-// named by its place alone: an argument may be an address
-func checkStray(fs *flag.FlagSet, args []string) error {
-	if fs.NArg() == 0 {
-		return nil
-	}
-	return fmt.Errorf("argument %d is not a flag, and what follows it was not read; a switch takes its value as -name=false", len(args)-fs.NArg()+1)
-}
 
 // the values below have no meaning under zero. The limits of links, circuits
 // and info connections do, which is how each is turned off

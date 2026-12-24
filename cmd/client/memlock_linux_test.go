@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -296,7 +297,7 @@ func TestTheOutboxLocksItsPagesAtTheStart(t *testing.T) {
 		return conversation.Start(conversation.Config{
 			Provider: p, Self: own.id, Fetch: own.f,
 			First: &fakeCircuit{replies: make(chan []byte)},
-			Dial:  func() (conversation.Circuit, error) { return nil, errEntryRefuses },
+			Dial:  func(context.Context) (conversation.Circuit, error) { return nil, errEntryRefuses },
 			Rate:  time.Second,
 		})
 	}

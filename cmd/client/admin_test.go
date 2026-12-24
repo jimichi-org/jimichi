@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -333,6 +334,50 @@ func TestAnotherCardStopsTheClient(t *testing.T) {
 	}
 }
 
+const testAdmin = "127.0.0.1:9201"
+
+// a request that names another host, or that a page sent, changes nothing in
+// any state and learns nothing of it
+func foreignRequests(t *testing.T, h http.Handler, paths map[string]string, body string) {
+	t.Helper()
+	for path, method := range paths {
+		for _, c := range []struct{ host, origin string }{
+			{"rebound.example:9201", ""}, {testAdmin, "http://rebound.example:9201"}, {testAdmin, "null"},
+		} {
+			req := httptest.NewRequest(method, path, strings.NewReader(body))
+			req.Host = c.host
+			if c.origin != "" {
+				req.Header.Set("Origin", c.origin)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden || !strings.HasPrefix(rec.Body.String(), "this port takes ") {
+				t.Errorf("%s %s with host %q and origin %q: %d %q", method, path, c.host, c.origin, rec.Code, rec.Body)
+			}
+		}
+	}
+}
+
+func TestAdminPortRefusesAnotherHostAndAnyOrigin(t *testing.T) {
+	p := provider(t, jcrypto.SuiteC25519)
+	b := newAdminBed(t, p)
+	paths := map[string]string{"/card": http.MethodGet, "/contact": http.MethodPut, "/none": http.MethodGet}
+	other := newPeerID(t, p, testMailbox).card.String()
+	foreignRequests(t, b.ct.handler(), paths, other)
+	card := newPeerID(t, p, testMailbox).card.String()
+	if code, _ := b.call(t, http.MethodPut, "/contact", card); code != http.StatusNoContent {
+		t.Fatalf("the first card after the refused ones: %d", code)
+	}
+	foreignRequests(t, b.ct.handler(), paths, other)
+	if code, _ := b.call(t, http.MethodPut, "/contact", card); code != http.StatusNoContent || b.ct.halted() {
+		t.Fatalf("the pinned card after the refused ones: %d, halted %v", code, b.ct.halted())
+	}
+	if code, _ := b.call(t, http.MethodPut, "/contact", other); code != http.StatusConflict {
+		t.Fatalf("another card: %d", code)
+	}
+	foreignRequests(t, b.ct.handler(), paths, card)
+}
+
 // the 409 is written and flushed before the stop, which may wait for a rebuild
 // under way
 func TestAnotherCardIsAnsweredBeforeTheStop(t *testing.T) {
@@ -347,6 +392,7 @@ func TestAnotherCardIsAnsweredBeforeTheStop(t *testing.T) {
 	var body string
 	b.ct.halt = func() { code, flushed, body = rec.Code, rec.Flushed, rec.Body.String() }
 	req := httptest.NewRequest(http.MethodPut, "/contact", strings.NewReader(newPeerID(t, p, testMailbox).card.String()))
+	req.Host = testAdmin
 	b.ct.handler().ServeHTTP(rec, req)
 	if code != http.StatusConflict || !flushed || !strings.HasPrefix(body, "stopped: ") {
 		t.Fatalf("at the stop: %d, flushed %v, body %q; want the flushed 409", code, flushed, body)
@@ -361,7 +407,7 @@ func TestStopReleasesTheConversationAndTheKeys(t *testing.T) {
 	conv, err := conversation.Start(conversation.Config{
 		Provider: p, Self: own.id, Fetch: own.f,
 		First: &fakeCircuit{replies: make(chan []byte)},
-		Dial:  func() (conversation.Circuit, error) { return nil, errEntryRefuses },
+		Dial:  func(context.Context) (conversation.Circuit, error) { return nil, errEntryRefuses },
 		Rate:  50 * time.Millisecond,
 	})
 	if err != nil {
@@ -467,6 +513,7 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 		{"five hops", func(f *peerFlags) { f.hops = 5 }},
 		{"immediate mode", func(f *peerFlags) { f.mode = "immediate" }},
 		{"cover cells", func(f *peerFlags) { f.cover = time.Second }},
+		{"negative cover", func(f *peerFlags) { f.cover = -time.Second }},
 		{"a rate below the reply buffer", func(f *peerFlags) { f.rate = 39 * time.Millisecond }},
 		{"a rate that lets the contact go stale", func(f *peerFlags) { f.rate = 3*time.Second + 1 }},
 		{"jitter as long as the rate", func(f *peerFlags) { f.jitter = f.rate }},

@@ -20,6 +20,7 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/e2e"
+	"github.com/jimichi-org/jimichi/internal/loopback"
 	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/noise"
@@ -253,7 +254,7 @@ func (va *vaultAdmin) handler() http.Handler {
 	mux.HandleFunc("GET /card", va.whenRunning(func(l *live, w http.ResponseWriter, r *http.Request) { l.ct.card(w, r) }))
 	mux.HandleFunc("PUT /contact", va.whenRunning(func(l *live, w http.ResponseWriter, r *http.Request) { l.ct.pin(w, r) }))
 	mux.HandleFunc("GET /status", va.whenRunning(va.status))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return loopback.Only(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !va.enter() {
 			http.Error(w, leavingText, http.StatusServiceUnavailable)
 			return
@@ -264,7 +265,7 @@ func (va *vaultAdmin) handler() http.Handler {
 			return
 		}
 		mux.ServeHTTP(w, r)
-	})
+	}))
 }
 
 // every request in flight is counted, so the keys it holds are released
@@ -637,48 +638,26 @@ func pinClass(err error) string {
 // the open of a volume up to its answer. The first chain is built in a
 // goroutine, since its mirror may take minutes and a stop must end the wait;
 // nil and the exit code when the open ends the process
-func (va *vaultAdmin) start(req *handover, build, dial func() (conversation.Circuit, error), stop <-chan os.Signal) (*live, int) {
-	type built struct {
-		c   conversation.Circuit
-		err error
-	}
-	ch := make(chan built, 1)
-	go func() {
-		c, err := build()
-		ch <- built{c, err}
-	}()
-	select {
-	case <-stop:
+func (va *vaultAdmin) start(req *handover, build, dial func(context.Context) (conversation.Circuit, error), stop <-chan os.Signal) (*live, int) {
+	first, err := firstCircuit(build, stop, func() {
 		va.logger.Print("shutting down")
 		va.notStarted(req, "shutdown")
-		// a dial has no cancel: a chain that comes later than answerFor is
-		// closed by the goroutine if the process still runs
-		closeBuilt := func(b built) {
-			if b.c != nil {
-				_ = b.c.Close()
-			}
-		}
-		select {
-		case b := <-ch:
-			closeBuilt(b)
-		case <-time.After(answerFor):
-			go func() { closeBuilt(<-ch) }()
-		}
+	})
+	if err == errStopped {
 		return nil, 0
-	case b := <-ch:
-		if b.err != nil {
-			va.logger.Printf("refusing to build the circuit: %s", peerCause(b.err))
-			va.notStarted(req, "circuit")
-			return nil, 1
-		}
-		va.logger.Printf("circuit of %d hops among %d listed nodes to the mailbox, request period %v, link_kem=%s, e2e_kem=%s", va.f.hops, va.listed, va.f.rate, va.kem, va.e2eKEM)
-		return va.attach(req, b.c, dial)
 	}
+	if err != nil {
+		va.logger.Printf("refusing to build the circuit: %s", peerCause(err))
+		va.notStarted(req, "circuit")
+		return nil, 1
+	}
+	va.logger.Printf("circuit of %d hops among %d listed nodes to the mailbox, request period %v, link_kem=%s, e2e_kem=%s", va.f.hops, va.listed, va.f.rate, va.kem, va.e2eKEM)
+	return va.attach(req, first, dial)
 }
 
 // the conversation of an opened volume: a contact the volume fixed is pinned
 // before the client takes any request of the running state
-func (va *vaultAdmin) attach(req *handover, first conversation.Circuit, dial func() (conversation.Circuit, error)) (*live, int) {
+func (va *vaultAdmin) attach(req *handover, first conversation.Circuit, dial func(context.Context) (conversation.Circuit, error)) (*live, int) {
 	id, err := req.pr.Identity(va.p)
 	if err != nil {
 		_ = first.Close()

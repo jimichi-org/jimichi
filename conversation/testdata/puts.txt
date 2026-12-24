@@ -59,10 +59,10 @@ the responder pairs later, D 0
   initiator 1-2:kk1#0 3-33:none 34-35:d0 36-70:d1-35
   responder 1-30:none 31-32:kk2#0 33-70:d0-37
 a silent circuit of the initiator, D 0
-  initiator 1-2:kk1#0 3-5:none 6-7:d0 8-22:d1-15 23-56:none 57-62:off 63-128:d16-81
+  initiator 1-2:kk1#0 3-5:none 6-7:d0 8-22:d1-15 23-57:none 58-63:off 64-128:d16-80
   responder 1-2:none 3-4:kk2#0 5-128:d0-123
 a silent circuit under kk1, D 0
-  initiator 1-16:kk1#0 17-50:none 51-56:off 57-58:kk1#0 59-120:none
+  initiator 1-16:kk1#0 17-51:none 52-57:off 58-59:kk1#0 60-120:none
   responder 1-2:none 3-4:kk2#0 5-120:d0-115
 spoiled replies to data, D 0
   initiator 1-4:kk1#0 5-9:none 10-13:d0 14-74:d1-61
@@ -152,10 +152,10 @@ the responder pairs later, no cover puts
   initiator 1-2:kk1#0 3-33:none 34-35:d0 36-70:none
   responder 1-30:none 31-32:kk2#0 33-70:none
 a silent circuit of the initiator, no cover puts
-  initiator 1-2:kk1#0 3-5:none 6-7:d0 8:none 9:d1 10-56:none 57-62:off 63-64:d2 65-128:none
+  initiator 1-2:kk1#0 3-5:none 6-7:d0 8:none 9:d1 10-57:none 58-63:off 64-65:d2 66-128:none
   responder 1-2:none 3-4:kk2#0 5-128:none
 a silent circuit under kk1, no cover puts
-  initiator 1-16:kk1#0 17-50:none 51-56:off 57-58:kk1#0 59-120:none
+  initiator 1-16:kk1#0 17-51:none 52-57:off 58-59:kk1#0 60-120:none
   responder 1-2:none 3-4:kk2#0 5-120:none
 spoiled replies to data, no cover puts
   initiator 1-4:kk1#0 5-9:none 10-13:d0 14:none 15-18:d1-4 19-36:d1 37-40:d2 41-44:d3 45-48:d4 49:d5 50-74:none

@@ -221,13 +221,6 @@ func resumesAfterARestart(t *testing.T, s jcrypto.Suite) {
 	}
 	mustCall(t, http.MethodPut, adminA+"/contact", textB, http.StatusNoContent)
 	mustCall(t, http.MethodPut, "http://"+b.admin(t)+"/contact", cardA.String(), http.StatusNoContent)
-	out := a.out.String()
-	if w, p := strings.Index(out, " vault written\n"), strings.Index(out, " contact pinned\n"); w < 0 || p < w {
-		t.Fatalf("the write and the pin:\n%s", out)
-	}
-	written := fileBytes(t, path)
-
-	trips := func(admin string) uint64 { return vaultStatus(t, admin).RoundTrips }
 	waitFor := func(what string, wait time.Duration, done func() bool) {
 		t.Helper()
 		for limit := time.Now().Add(wait); !done(); time.Sleep(50 * time.Millisecond) {
@@ -236,6 +229,18 @@ func resumesAfterARestart(t *testing.T, s jcrypto.Suite) {
 			}
 		}
 	}
+	// the answer can overtake the line on its way through the pipe
+	pinned := func(out *logBuffer) func() bool {
+		return func() bool { return strings.Contains(out.String(), " contact pinned\n") }
+	}
+	waitFor("line of the pin", maxWait, pinned(a.out))
+	out := a.out.String()
+	if w, p := strings.Index(out, " vault written\n"), strings.Index(out, " contact pinned\n"); w < 0 || p < w {
+		t.Fatalf("the write and the pin:\n%s", out)
+	}
+	written := fileBytes(t, path)
+
+	trips := func(admin string) uint64 { return vaultStatus(t, admin).RoundTrips }
 	waitFor("round trips both ways", maxWait, func() bool { return trips(adminA) >= 2 && roundTrips(b.out.String()) >= 2 })
 	if st := vaultStatus(t, adminA); st.LastRoundTripMS == nil || st.LastRoundTripAt == nil || st.SilentFor == nil ||
 		st.Container != containerWritten || (st.State != "established" && st.State != "confirmed") {
@@ -252,9 +257,7 @@ func resumesAfterARestart(t *testing.T, s jcrypto.Suite) {
 	if got := vaultCard(t, adminA); !bytes.Equal(got.Bytes(), cardA.Bytes()) {
 		t.Fatalf("the card after the restart %s, before it %s", got, cardA)
 	}
-	if !strings.Contains(again.out.String(), " contact pinned\n") {
-		t.Fatalf("no pin from the volume before the answer:\n%s", again.out.String())
-	}
+	waitFor("pin from the volume", maxWait, pinned(again.out))
 	seen := roundTrips(b.out.String())
 	// when the other side is the initiator it hands the conversation over only
 	// after its stale timeout, so the recovery takes up to stale plus a handshake

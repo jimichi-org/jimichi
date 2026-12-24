@@ -3,6 +3,7 @@ package mailbox
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -159,11 +160,66 @@ func TestNewStoreRefusesBadLimits(t *testing.T) {
 		func(l *Limits) { l.Queues = -1 },
 		func(l *Limits) { l.Records = 0 },
 		func(l *Limits) { l.Circuits = 0 },
+		// one limit raised or lowered alone leaves the queues less room than they
+		// may take: 1024 x 17 = 17408 and 1025 x 16 = 16400 records over 16384
+		func(l *Limits) { l.Depth = 17 },
+		func(l *Limits) { l.Queues = 1025 },
+		func(l *Limits) { l.Records-- },
+		func(l *Limits) { l.Depth, l.Queues = 1<<62, 4 },
 	} {
 		lim := DefaultLimits()
 		change(&lim)
 		if _, err := NewStore(p, lim, nil); err == nil {
 			t.Fatalf("limits %+v accepted", lim)
+		}
+	}
+	for _, change := range []func(*Limits){
+		func(l *Limits) { l.Depth = 1 },
+		func(l *Limits) { l.Depth, l.Records = 256, 256*1024 },
+		func(l *Limits) { l.Depth, l.Queues, l.Records = 3, 5, 15 },
+		func(l *Limits) { l.Depth, l.Queues, l.Records = 3, 5, 16 },
+	} {
+		lim := DefaultLimits()
+		change(&lim)
+		s, err := NewStore(p, lim, nil)
+		if err != nil {
+			t.Fatalf("limits %+v: %v", lim, err)
+		}
+		s.Close()
+	}
+	lim := DefaultLimits()
+	lim.Depth, lim.Queues, lim.Records = 3, 5, 14
+	if _, err := NewStore(p, lim, nil); !errors.Is(err, ErrLimits) {
+		t.Fatalf("14 records for 5 queues of 3: %v", err)
+	}
+}
+
+// strangers fill every queue but the one of a live pair, to the last record
+// they may; the pair, which fetches as it puts, gets no refusal
+func TestFullQueuesOfOthersTakeNoRoomFromAPair(t *testing.T) {
+	const depth, queues = 3, 5
+	f := newFixture(t, func(l *Limits) { l.Depth, l.Queues, l.Records = depth, queues, depth*queues })
+	own := capOf(0xaa)
+	if st := f.put(100, f.id(own), 1); st != PutStored {
+		t.Fatalf("the first put of the pair: %#02x", st)
+	}
+	for q := range queues - 1 {
+		for i := range depth + 1 {
+			want := PutStored
+			if i == depth {
+				want = PutFull
+			}
+			if st := f.put(uint64(q), f.id(capOf(byte(q+1))), 7); st != want {
+				t.Fatalf("put %d of queue %d: %#02x, want %#02x", i, q, st, want)
+			}
+		}
+	}
+	for i := range 2 * depth {
+		if st := f.put(100, f.id(own), byte(i+2)); st != PutStored {
+			t.Fatalf("put %d of the pair: %#02x", i, st)
+		}
+		if got := f.fetch(200, own); got != byte(i+1) {
+			t.Fatalf("fetch %d of the pair: %d", i, got)
 		}
 	}
 }
@@ -400,7 +456,7 @@ func TestPutLimits(t *testing.T) {
 		}
 	})
 	t.Run("records", func(t *testing.T) {
-		f := newFixture(t, func(l *Limits) { l.Records = 3 })
+		f := newFixture(t, func(l *Limits) { l.Depth, l.Queues, l.Records = 1, 3, 3 })
 		for i := range 3 {
 			if st := f.put(uint64(i), f.id(capOf(byte(i+1))), 1); st != PutStored {
 				t.Fatalf("put %d: %#02x", i, st)
@@ -447,6 +503,49 @@ func TestFetchedRecordIsZeroedInTheStore(t *testing.T) {
 		t.Fatalf("fetched %d", got)
 	}
 	expectZero(t, "fetched", arrays...)
+}
+
+// a circuit bound to one queue each way holds two, and for longer than a TTL
+// only the one it fetches: the other goes with its record and comes back with
+// the next put. A TTL without a request takes the binding itself, and by then
+// neither queue is held
+func TestAnOpenCircuitHoldsTwoQueues(t *testing.T) {
+	f := newFixture(t, func(l *Limits) { l.TTL = time.Minute })
+	a, b := capOf(0xaa), capOf(0xbb)
+	f.put(9, f.id(a), 1)
+	both := Request{Tag: 1, Fetch: a, Put: f.id(b), Record: recordOf(2)}
+	f.do(1, both)
+	other := Request{Tag: 2, Fetch: capOf(0xcc), Put: f.id(capOf(0xdd)), Record: recordOf(3)}
+	queues := func() uint64 { return f.s.Stats().Queues }
+	for round := range 3 {
+		f.clk.add(59 * time.Second)
+		f.fetch(1, a)
+		if queues() != 2 {
+			t.Fatalf("round %d: %d queues within the TTL of the put, want 2", round, queues())
+		}
+		f.clk.add(time.Second)
+		f.s.Sweep(f.clk.now())
+		if queues() != 1 {
+			t.Fatalf("round %d: %d queues once the put is a TTL old, want 1", round, queues())
+		}
+		if st := f.do(1, both).Status; st&PutMask != PutStored || queues() != 2 {
+			t.Fatalf("round %d: the put again: %#02x, %d queues", round, st, queues())
+		}
+	}
+
+	f.clk.add(59 * time.Second)
+	f.s.Sweep(f.clk.now())
+	if out := f.s.Deliver(1, other.Bytes()); out[3] != StatusBad {
+		t.Fatalf("other queues within the TTL: status %#02x", out[3])
+	}
+	f.clk.add(time.Second)
+	f.s.Sweep(f.clk.now())
+	if s := f.s.Stats(); s.Bindings != 0 || s.Queues != 0 {
+		t.Fatalf("a TTL without a request: %+v", s)
+	}
+	if st := f.do(1, other).Status; st&PutMask != PutStored || queues() != 1 {
+		t.Fatalf("other queues after the TTL: %#02x, %d queues", st, queues())
+	}
 }
 
 func TestBindingTableIsBounded(t *testing.T) {

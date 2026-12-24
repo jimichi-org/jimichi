@@ -385,7 +385,7 @@ func TestBundlesComeFromTheEntryOnly(t *testing.T) {
 			tb.publish(t, tb.bundles)
 			tb.info[0].unready.Store(2)
 
-			entries, err := nodeBundles(tb.web, tb.addrs, 0, "9100", 5, time.Millisecond)
+			entries, err := nodeBundles(t.Context(), tb.web, tb.addrs, 0, "9100", 5, time.Millisecond)
 			if err != nil {
 				t.Fatalf("nodeBundles: %v", err)
 			}
@@ -403,7 +403,7 @@ func TestBundlesComeFromTheEntryOnly(t *testing.T) {
 				t.Fatalf("requests per node %v, want two retries and the answer at the entry and none elsewhere", got)
 			}
 
-			if _, err := nodeBundles(tb.web, tb.addrs, 2, "9100", 1, 0); err != nil {
+			if _, err := nodeBundles(t.Context(), tb.web, tb.addrs, 2, "9100", 1, 0); err != nil {
 				t.Fatalf("nodeBundles: %v", err)
 			}
 			if got := tb.requests(); !slices.Equal(got, []int32{3, 0, 1}) {
@@ -418,7 +418,7 @@ func TestMissingNodeIsNotAskedItself(t *testing.T) {
 	m := mirrorOf(t, tb.addrs[:2], tb.bundles[:2])
 	tb.info[0].mirror.Store(&m)
 
-	entries, err := nodeBundles(tb.web, tb.addrs, 0, "9100", 3, time.Millisecond)
+	entries, err := nodeBundles(t.Context(), tb.web, tb.addrs, 0, "9100", 3, time.Millisecond)
 	if err != nil || len(entries) != 3 || entries[0].Bundle == nil || entries[1].Bundle == nil || entries[2].Bundle != nil || entries[2].Proof != nil {
 		t.Fatalf("nodeBundles = %d entries, %v, want the two the entry serves and none for the third", len(entries), err)
 	}
@@ -436,7 +436,7 @@ func TestMissingNodeIsNotAskedItself(t *testing.T) {
 
 func TestEntryWithoutDescriptorsRefusesTheChain(t *testing.T) {
 	tb := newTestbed(t, jcrypto.SuiteC25519, 3)
-	_, err := nodeBundles(tb.web, tb.addrs, 0, "9100", 3, time.Millisecond)
+	_, err := nodeBundles(t.Context(), tb.web, tb.addrs, 0, "9100", 3, time.Millisecond)
 	var failed *entryError
 	var status *fetch.StatusError
 	if !errors.As(err, &failed) || !errors.As(err, &status) || status.Code != http.StatusServiceUnavailable {
@@ -445,7 +445,7 @@ func TestEntryWithoutDescriptorsRefusesTheChain(t *testing.T) {
 	if got := tb.requests(); !slices.Equal(got, []int32{3, 0, 0}) {
 		t.Fatalf("requests per node %v, want three tries at the entry", got)
 	}
-	if _, err := nodeBundles(tb.web, []string{"relay-1"}, 0, "9100", 1, 0); !errors.As(err, &failed) {
+	if _, err := nodeBundles(t.Context(), tb.web, []string{"relay-1"}, 0, "9100", 1, 0); !errors.As(err, &failed) {
 		t.Fatalf("nodeBundles with an entry address without a port = %v, want a failure of the entry", err)
 	}
 }
@@ -1102,14 +1102,135 @@ func TestExchangeEndsWithTheCodeAndLineOfTheCircuit(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			var logged bytes.Buffer
 			circuit := &endingCircuit{answered: c.answered, sendErr: c.sendErr, refused: c.refused, replies: make(chan []byte, 1)}
-			code, line := exchange(circuit, log.New(&logged, "", 0), []byte("ping"), c.count, 0, selection{fixed: c.fixed}.cause)
+			x := exchange{c: circuit, logger: log.New(&logged, "", 0), message: []byte("ping"), count: c.count, wait: 5 * time.Second, cause: selection{fixed: c.fixed}.cause}
+			code, line := x.run()
 			if code != c.code || line != c.line {
-				t.Fatalf("exchange = %d, %q, want %d, %q", code, line, c.code, c.line)
+				t.Fatalf("run = %d, %q, want %d, %q", code, line, c.code, c.line)
 			}
 			if got := strings.Count(logged.String(), "round trip 4 bytes"); got != c.answered {
 				t.Fatalf("%d round trips logged, want %d:\n%s", got, c.answered, logged.String())
 			}
 		})
+	}
+}
+
+// a circuit whose exit answers each message the way the test says
+type echoCircuit struct {
+	answer  func(n int, payload []byte)
+	sends   int
+	replies chan []byte
+}
+
+func (c *echoCircuit) Send(payload []byte) error {
+	c.sends++
+	c.answer(c.sends, bytes.Clone(payload))
+	return nil
+}
+
+func (c *echoCircuit) Replies() <-chan []byte { return c.replies }
+
+func (c *echoCircuit) Refused() error { return nil }
+
+func echoTimes(t *testing.T, logged string) []time.Duration {
+	t.Helper()
+	var out []time.Duration
+	for line := range strings.Lines(logged) {
+		if _, took, ok := strings.Cut(strings.TrimSpace(line), "round trip 4 bytes in "); ok {
+			d, err := time.ParseDuration(took)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// the reply to every message comes once the next one is out, so after the
+// 200 ms its own message waited. Its time counts from its own message, not from
+// the next one, and only the last message stays without a reply
+func TestLateReplyCountsForItsOwnMessage(t *testing.T) {
+	const wait = 200 * time.Millisecond
+	c := &echoCircuit{replies: make(chan []byte, 8)}
+	var held []byte
+	c.answer = func(_ int, payload []byte) {
+		if held != nil {
+			c.replies <- held
+		}
+		held = payload
+	}
+	var logged bytes.Buffer
+	x := exchange{c: c, logger: log.New(&logged, "", 0), message: []byte("ping"), count: 4, wait: wait}
+	code, line := x.run()
+	if code != 1 || line != "1 of 4 messages got no reply" {
+		t.Errorf("run = %d, %q", code, line)
+	}
+	trips := echoTimes(t, logged.String())
+	if len(trips) != 3 || strings.Count(logged.String(), "no reply within 200ms") != 4 {
+		t.Fatalf("want 3 round trips and 4 waits run out:\n%s", logged.String())
+	}
+	for _, d := range trips {
+		if d < wait {
+			t.Errorf("a round trip of %v, its message had waited %v", d, wait)
+		}
+	}
+}
+
+// a bounded run is a success only when every message was answered by its own
+// text; an answer to nothing, a repeat among them, counts for no message
+func TestBoundedRunFailsWithoutItsReplies(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		each  func(n int, payload []byte) [][]byte
+		trips int
+		code  int
+		line  string
+	}{
+		{"every message answered", func(_ int, b []byte) [][]byte { return [][]byte{b} }, 3, 0, ""},
+		{"no reply at all", func(int, []byte) [][]byte { return nil }, 0, 1, "3 of 3 messages got no reply"},
+		{"one lost on the way", func(n int, b []byte) [][]byte {
+			if n == 2 {
+				return nil
+			}
+			return [][]byte{b}
+		}, 2, 1, "1 of 3 messages got no reply"},
+		{"the first reply again and again", func(_ int, b []byte) [][]byte { return [][]byte{append(make([]byte, 4), b[4:]...)} }, 1, 1, "2 of 3 messages got no reply"},
+		{"another text", func(_ int, b []byte) [][]byte { return [][]byte{append(b, '!')} }, 0, 1, "3 of 3 messages got no reply"},
+		{"replies shorter than the number", func(int, []byte) [][]byte { return [][]byte{{}, {1}} }, 0, 1, "3 of 3 messages got no reply"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ec := &echoCircuit{replies: make(chan []byte, 8)}
+			ec.answer = func(n int, payload []byte) {
+				for _, b := range c.each(n, payload) {
+					ec.replies <- b
+				}
+			}
+			var logged bytes.Buffer
+			x := exchange{c: ec, logger: log.New(&logged, "", 0), message: []byte("ping"), count: 3, wait: 300 * time.Millisecond}
+			if code, line := x.run(); code != c.code || line != c.line || len(echoTimes(t, logged.String())) != c.trips {
+				t.Fatalf("run = %d, %q, want %d, %q and %d round trips:\n%s", code, line, c.code, c.line, c.trips, logged.String())
+			}
+		})
+	}
+}
+
+// the slot of a schedule slower than 5 s must not count as a lost reply: 5 s
+// and one rate of 6 s, then two jitters of 1 s on top
+func TestWaitCoversTheSlotOfTheMessage(t *testing.T) {
+	for _, c := range []struct {
+		mode         string
+		rate, jitter time.Duration
+		want         time.Duration
+	}{
+		{modeImmediate, 6 * time.Second, 0, 5 * time.Second},
+		{modeImmediate, 6 * time.Second, time.Second, 6 * time.Second},
+		{modeFixed, 6 * time.Second, 0, 11 * time.Second},
+		{modeFixed, 6 * time.Second, time.Second, 13 * time.Second},
+	} {
+		x := newExchange(nil, nil, peerFlags{mode: c.mode, rate: c.rate, jitter: c.jitter}, nil)
+		if x.wait != c.want {
+			t.Errorf("mode %s, rate %v, jitter %v: %v, want %v", c.mode, c.rate, c.jitter, x.wait, c.want)
+		}
 	}
 }
 

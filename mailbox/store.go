@@ -24,6 +24,11 @@ func DefaultLimits() Limits {
 	return Limits{TTL: 5 * time.Minute, Depth: 16, Queues: 1024, Records: 16384, Circuits: 4096}
 }
 
+// Roomy tells whether every queue can be full at once. Short of that the queues
+// of strangers can use up the records, and a queue its owner fetches gets 10
+// for records that are not in it
+func (l Limits) Roomy() bool { return l.Depth > 0 && l.Records/l.Depth >= l.Queues }
+
 // Queues, Records and Bindings are the current sizes, the rest count events;
 // none of them names a queue or a circuit
 type Counters struct {
@@ -81,7 +86,7 @@ type Store struct {
 }
 
 func NewStore(p jcrypto.CryptoProvider, lim Limits, now func() time.Time) (*Store, error) {
-	if p == nil || lim.TTL <= 0 || lim.Depth <= 0 || lim.Queues <= 0 || lim.Records <= 0 || lim.Circuits <= 0 {
+	if p == nil || lim.TTL <= 0 || lim.Depth <= 0 || lim.Queues <= 0 || lim.Records <= 0 || lim.Circuits <= 0 || !lim.Roomy() {
 		return nil, ErrLimits
 	}
 	if now == nil {

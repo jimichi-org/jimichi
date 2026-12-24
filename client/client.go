@@ -66,6 +66,9 @@ type Config struct {
 	// zero picks the default for each
 	DialTimeout      time.Duration
 	HandshakeTimeout time.Duration
+	// how long one cell may wait for an entry that does not read: past it the
+	// circuit ends, since a caller stands in Send all that time
+	WriteTimeout time.Duration
 	// the KEM of the entry link, which must match the one of the nodes; zero
 	// takes the one of the suite
 	LinkKEM link.KEM
@@ -74,6 +77,8 @@ type Config struct {
 const (
 	DefaultDialTimeout      = 10 * time.Second
 	DefaultHandshakeTimeout = 10 * time.Second
+	// half the reply timeout of a conversation, which its loop checks between sends
+	DefaultWriteTimeout = 5 * time.Second
 )
 
 type Client struct {
@@ -112,12 +117,22 @@ type Client struct {
 	release sync.Once
 }
 
-func Dial(cfg Config) (*Client, error) {
+func Dial(cfg Config) (*Client, error) { return DialContext(context.Background(), cfg) }
+
+// DialContext gives up as soon as ctx ends; the circuit it returns does not depend
+// on ctx any more
+func DialContext(ctx context.Context, cfg Config) (*Client, error) {
 	if cfg.Provider == nil {
 		return nil, errors.New("client: no provider")
 	}
 	if len(cfg.Chain) == 0 {
 		return nil, errors.New("client: empty chain")
+	}
+	switch {
+	case cfg.Mode > ConstantRate:
+		return nil, fmt.Errorf("client: unknown mode %d", cfg.Mode)
+	case cfg.Mode == ConstantRate && cfg.Rate <= 0:
+		return nil, fmt.Errorf("client: constant rate with a period of %v", cfg.Rate)
 	}
 	size, err := wire.PublicKeySize(cfg.Provider)
 	if err != nil {
@@ -167,12 +182,14 @@ func Dial(cfg Config) (*Client, error) {
 		return nil, err
 	}
 
-	raw, err := dialEntry(cfg)
+	raw, err := dialEntry(ctx, cfg)
 	if err != nil {
 		circuit.Close()
 		release()
 		return nil, err
 	}
+	stopWatching := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	defer stopWatching()
 	// a silent entry would otherwise hold Dial, and the circuit keys, for good
 	if err := raw.SetDeadline(time.Now().Add(orDefault(cfg.HandshakeTimeout, DefaultHandshakeTimeout))); err != nil {
 		circuit.Close()
@@ -201,6 +218,13 @@ func Dial(cfg Config) (*Client, error) {
 		_ = conn.Close()
 		return nil, err
 	}
+	conn.SetWriteTimeout(orDefault(cfg.WriteTimeout, DefaultWriteTimeout))
+	if !stopWatching() {
+		circuit.Close()
+		release()
+		_ = conn.Close()
+		return nil, ctx.Err()
+	}
 
 	c := &Client{
 		cfg:     cfg,
@@ -217,7 +241,7 @@ func Dial(cfg Config) (*Client, error) {
 	c.busy.Add(1)
 	go c.receive()
 	switch {
-	case cfg.Mode == ConstantRate && cfg.Rate > 0:
+	case cfg.Mode == ConstantRate:
 		c.startSchedule()
 	case cfg.CoverRate > 0:
 		c.startCover()
@@ -225,8 +249,8 @@ func Dial(cfg Config) (*Client, error) {
 	return c, nil
 }
 
-func dialEntry(cfg Config) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), orDefault(cfg.DialTimeout, DefaultDialTimeout))
+func dialEntry(ctx context.Context, cfg Config) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, orDefault(cfg.DialTimeout, DefaultDialTimeout))
 	defer cancel()
 	if cfg.Dial != nil {
 		return cfg.Dial(ctx, "tcp", cfg.Chain[0].Addr)
@@ -342,7 +366,7 @@ func (c *Client) Refused() error {
 func (c *Client) Broken() bool { return c.Refused() != nil }
 
 func (c *Client) Send(payload []byte) error {
-	if c.cfg.Mode == ConstantRate && c.cfg.Rate > 0 {
+	if c.cfg.Mode == ConstantRate {
 		// queued under mu, so Close empties a queue no Send fills after it
 		c.mu.Lock()
 		defer c.mu.Unlock()

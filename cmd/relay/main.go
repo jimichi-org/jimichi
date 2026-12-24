@@ -17,7 +17,9 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/internal/cmdline"
 	"github.com/jimichi-org/jimichi/internal/fetch"
+	"github.com/jimichi-org/jimichi/internal/loopback"
 	"github.com/jimichi-org/jimichi/internal/sandbox"
 	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/mailbox"
@@ -68,7 +70,7 @@ func main() {
 
 	logger := log.New(os.Stdout, "", log.LstdFlags|log.LUTC)
 
-	for _, err := range []error{checkStray(flag.CommandLine, os.Args[1:]), checkValues(cfg)} {
+	for _, err := range []error{cmdline.Stray(flag.CommandLine, os.Args[1:]), checkValues(cfg)} {
 		if err != nil {
 			logger.Print(err)
 			// the status the flag package ends with on a value it cannot read
@@ -158,9 +160,9 @@ func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, linkKEM, peers *st
 	fs.StringVar(&cfg.exit, "exit", exitEcho, "as an exit: echo sends the payload back along the circuit, mailbox keeps queues of end-to-end records and answers every request, none sends a cover reply")
 	cfg.mailbox = mailbox.DefaultLimits()
 	fs.DurationVar(&cfg.mailbox.TTL, "mailbox-ttl", cfg.mailbox.TTL, "with -exit mailbox: how long a record waits for its fetch, and how long a queue nobody fetches is held against eviction")
-	fs.IntVar(&cfg.mailbox.Depth, "mailbox-depth", cfg.mailbox.Depth, "with -exit mailbox: records one queue holds")
-	fs.IntVar(&cfg.mailbox.Queues, "mailbox-queues", cfg.mailbox.Queues, "with -exit mailbox: queues the node holds; a put for a new one evicts the queue fetched least recently only if nobody fetched it within -mailbox-ttl")
-	fs.IntVar(&cfg.mailbox.Records, "mailbox-records", cfg.mailbox.Records, fmt.Sprintf("with -exit mailbox: records the node holds in all, %d bytes each", mailbox.RecordSize))
+	fs.IntVar(&cfg.mailbox.Depth, "mailbox-depth", cfg.mailbox.Depth, "with -exit mailbox: records one queue holds; -mailbox-queues times this must fit -mailbox-records")
+	fs.IntVar(&cfg.mailbox.Queues, "mailbox-queues", cfg.mailbox.Queues, "with -exit mailbox: queues the node holds; a put for a new one evicts the queue fetched least recently only if nobody fetched it within -mailbox-ttl; this times -mailbox-depth must fit -mailbox-records")
+	fs.IntVar(&cfg.mailbox.Records, "mailbox-records", cfg.mailbox.Records, fmt.Sprintf("with -exit mailbox: records the node holds in all, %d bytes each; at least -mailbox-queues times -mailbox-depth, so that full queues of others leave room for any one queue", mailbox.RecordSize))
 	fs.DurationVar(&cfg.period, "period", 0, "send one frame per circuit and direction every period, padding when idle; 0 forwards at once")
 	fs.DurationVar(&cfg.delay, "delay", 0, "hold every data cell for an exponential time of this mean before it is queued or sent, in the order of its circuit; setup cells and padding are not held; 0 sends at once; at most 400ms")
 	fs.IntVar(&cfg.queue, "queue", 64, "cells a circuit may queue per direction when -period or -delay is set; with both, each holds this many; 0 for the default")
@@ -357,7 +359,7 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 		defer close(stopped)
 		go store.Run(stopped)
 	}
-	go serve(adminLn, &http.Server{Handler: n.adminMux(r.Stats().Snapshot, mailboxStats), ReadHeaderTimeout: headerTimeout}, logger)
+	go serve(adminLn, &http.Server{Handler: loopback.Guard(adminLn.Addr(), n.adminMux(r.Stats().Snapshot, mailboxStats)), ReadHeaderTimeout: headerTimeout}, logger)
 	if n.id != nil {
 		go n.keepFresh()
 	}
@@ -465,6 +467,9 @@ func checkExit(exit string, lim mailbox.Limits) error {
 	case exitMailbox:
 		if lim.TTL <= 0 || lim.Depth <= 0 || lim.Queues <= 0 || lim.Records <= 0 {
 			return errors.New("-mailbox-ttl, -mailbox-depth, -mailbox-queues and -mailbox-records must be positive")
+		}
+		if !lim.Roomy() {
+			return fmt.Errorf("-mailbox-records %d: must hold -mailbox-queues %d full to -mailbox-depth %d", lim.Records, lim.Queues, lim.Depth)
 		}
 		return nil
 	}

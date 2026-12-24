@@ -186,13 +186,14 @@ func FuzzDeliver(f *testing.F) {
 	f.Add([]byte{1, 0, 1, 1, 1, 0, 1, 2, 1, 0, 1, 3, 1, 0, 2, 4, 3, 1, 1, 9}, sampleRequest().Bytes())
 	// two queues held, a third refused, and let in once an hour has passed
 	f.Add([]byte{0, 0, 1, 1, 1, 0, 2, 3, 2, 0, 3, 5, 7 * tick, 0, 3, 7, 2, 3, 0, 0}, []byte{})
-	// the records of two queues reach the limit of all of them
-	f.Add([]byte{0, 0, 1, 1, 0, 0, 1, 3, 1, 0, 2, 5, 1, 0, 2, 7}, []byte{})
+	// the records of two queues reach the limit of all of them, and a third
+	// queue gets no record
+	f.Add([]byte{0, 0, 1, 1, 0, 0, 1, 3, 1, 0, 2, 5, 1, 0, 2, 7, 2, 0, 3, 9}, []byte{})
 	// a fourth circuit takes the binding of the first, which may bind anew
 	f.Add([]byte{0, 0, 1, 1, 1, 1, 0, 0, 2, 1, 0, 0, 3, 1, 0, 0, 0, 0, 2, 3, 1, 2, 0, 0}, []byte{})
 	f.Add([]byte{0, 0, 1, 1, 6 * tick, 1, 0, 0, 1, 0, 2, 3, 6*tick | sweep | 1, 0, 1, 5, 6*tick | sweep | 2, 2, 0, 0}, []byte{})
 	f.Fuzz(func(t *testing.T, steps, raw []byte) {
-		lim := Limits{TTL: time.Hour, Depth: 2, Queues: 2, Records: 3, Circuits: 3}
+		lim := Limits{TTL: time.Hour, Depth: 2, Queues: 2, Records: 4, Circuits: 3}
 		at := time.Unix(1_800_000_000, 0)
 		s, err := NewStore(c25519.New(), lim, func() time.Time { return at })
 		if err != nil {

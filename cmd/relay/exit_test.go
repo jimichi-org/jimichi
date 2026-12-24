@@ -63,6 +63,9 @@ func TestCheckExit(t *testing.T) {
 		func(l *mailbox.Limits) { l.Depth = 0 },
 		func(l *mailbox.Limits) { l.Queues = -1 },
 		func(l *mailbox.Limits) { l.Records = 0 },
+		func(l *mailbox.Limits) { l.Depth = 17 },
+		func(l *mailbox.Limits) { l.Queues = 1025 },
+		func(l *mailbox.Limits) { l.Records-- },
 	} {
 		lim := def
 		change(&lim)
@@ -72,6 +75,11 @@ func TestCheckExit(t *testing.T) {
 		if err := checkExit(exitEcho, lim); err != nil {
 			t.Fatalf("the mailbox limits matter to an echo exit: %v", err)
 		}
+	}
+	raised := def
+	raised.Depth, raised.Records = 256, 256*def.Queues
+	if err := checkExit(exitMailbox, raised); err != nil {
+		t.Fatalf("a depth raised together with the records: %v", err)
 	}
 }
 
@@ -99,6 +107,21 @@ func TestStatsCarryMailboxCountersOnlyForAMailbox(t *testing.T) {
 			t.Fatalf("/stats %s lacks %s", body, want)
 		}
 	}
+}
+
+func callUnder(t *testing.T, host, url string) int {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = host
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
 }
 
 func freeAddr(t *testing.T) string {
@@ -213,6 +236,12 @@ func TestEveryExitMode(t *testing.T) {
 				bytes.Contains(body, []byte(`"mailbox_puts":1`)) && bytes.Contains(body, []byte(`"mailbox_hits":1`))
 			if hasMailbox != (exit == exitMailbox) || exit != exitMailbox && bytes.Contains(body, []byte("mailbox")) {
 				t.Fatalf("/stats of -exit %s: %s", exit, body)
+			}
+			if code := callUnder(t, "rebound.example", "http://"+stats+"/stats"); code != http.StatusForbidden {
+				t.Fatalf("/stats under another host name: %d, want 403", code)
+			}
+			if code := callUnder(t, "relay-1", "http://"+addrs[2]+"/descriptor"); code != http.StatusOK {
+				t.Fatalf("the info port under the name of the node: %d, want 200", code)
 			}
 		})
 	}

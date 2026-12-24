@@ -14,6 +14,7 @@ import (
 	"github.com/jimichi-org/jimichi/conversation"
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/e2e"
+	"github.com/jimichi-org/jimichi/internal/loopback"
 )
 
 // a card is under 200 bytes of text; nothing larger is read
@@ -63,13 +64,13 @@ func (c *contact) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /card", c.card)
 	mux.HandleFunc("PUT /contact", c.pin)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return loopback.Only(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if c.stopped.Load() {
 			stoppedReply(w)
 			return
 		}
 		mux.ServeHTTP(w, r)
-	})
+	}))
 }
 
 func stoppedReply(w http.ResponseWriter) {

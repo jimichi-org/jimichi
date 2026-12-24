@@ -400,7 +400,7 @@ func clientChild(c *childIO) (err error) {
 		}
 		clear(ownCard.Static)
 		ownCard = e2e.Card{}
-		dial := func() (conversation.Circuit, error) {
+		dial := func(context.Context) (conversation.Circuit, error) {
 			next, generation, e := countedDial(&boundaryState, func() (*client.Client, uint32, error) { return dialObservedClient(cc, priv) })
 			if e != nil {
 				return nil, e

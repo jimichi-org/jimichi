@@ -369,7 +369,7 @@ The numbers are the node's own and are not sent; here are the defaults (ARCHITEC
 
 So a side that dials sends the setup as its first frame, and then on average no more than one cell per
 period of the node: faster ones fill its queues, which closes the circuit. A sender whose frames wait
-sees only that its writes block. If it has a write deadline of its own, as a node does, a write blocked
+sees only that its writes block. If it has a write deadline of its own, as a node and the client do, a write blocked
 past it fails and the sender closes the circuit: a neighbour whose period is shorter than half of the
 reader's loses circuits this way (ARCHITECTURE, "Node limits").
 

@@ -162,7 +162,7 @@ func TestPeerReadyWaitPreservesDeadlineCancellationAndClosure(t *testing.T) {
 			clear(<-circuit.replies)
 		}
 	}()
-	conv, e := conversation.Start(conversation.Config{Provider: p, Self: id, Fetch: fetch, First: circuit, Dial: func() (conversation.Circuit, error) { return nil, fail(ReasonBroken) }, Rate: 50 * time.Millisecond})
+	conv, e := conversation.Start(conversation.Config{Provider: p, Self: id, Fetch: fetch, First: circuit, Dial: func(context.Context) (conversation.Circuit, error) { return nil, fail(ReasonBroken) }, Rate: 50 * time.Millisecond})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -209,7 +209,7 @@ func TestPeerReadyWaitPreservesDeadlineCancellationAndClosure(t *testing.T) {
 			clear(<-peerCircuit.replies)
 		}
 	}()
-	peer, e := conversation.Start(conversation.Config{Provider: p, Self: peerID, Fetch: peerFetch, First: peerCircuit, Dial: func() (conversation.Circuit, error) { return nil, fail(ReasonBroken) }, Rate: 50 * time.Millisecond})
+	peer, e := conversation.Start(conversation.Config{Provider: p, Self: peerID, Fetch: peerFetch, First: peerCircuit, Dial: func(context.Context) (conversation.Circuit, error) { return nil, fail(ReasonBroken) }, Rate: 50 * time.Millisecond})
 	if e != nil {
 		t.Fatal(e)
 	}

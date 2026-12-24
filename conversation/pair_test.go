@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"reflect"
 	"slices"
@@ -272,7 +273,7 @@ func TestCloseZeroesTheOutbox(t *testing.T) {
 	pi, _ := parties(t, p)
 	conv, err := Start(Config{
 		Provider: p, Self: pi.id, Fetch: pi.f, First: n.circuit(1, 1),
-		Dial: func() (Circuit, error) { return nil, errors.New("no") },
+		Dial: func(context.Context) (Circuit, error) { return nil, errors.New("no") },
 		Rate: MaxRate(DefaultStaleAfter),
 	})
 	if err != nil {
@@ -445,7 +446,7 @@ func TestStartRefusesABadConfig(t *testing.T) {
 	gostSelf := newParty(t, mustSuite(t, jcrypto.SuiteGOST))
 
 	good := func() Config {
-		return Config{Provider: p, Self: pi.id, Fetch: pi.f, First: n.circuit(1, 1), Dial: func() (Circuit, error) { return nil, errors.New("no") }, Rate: testRate}
+		return Config{Provider: p, Self: pi.id, Fetch: pi.f, First: n.circuit(1, 1), Dial: func(context.Context) (Circuit, error) { return nil, errors.New("no") }, Rate: testRate}
 	}
 	for _, c := range []struct {
 		name   string

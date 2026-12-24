@@ -516,9 +516,13 @@ English | [Русский](../ru/LIMITATIONS.md)
   cover puts the queue drains between messages. This holds with `-drain-every 0`, the default.
   With `-drain-every D` (4, 8 or 16) every D-th request of a circuit goes without a put, and the
   backlog is drained within D x B ticks (B at most the queue depth) at the price of 1/D of the
-  put throughput; with a -mailbox-depth above 16 the bound grows with the depth. A client with
-  D > 0 is told apart at the mailbox by its requests without a put (ARCHITECTURE, subsection
-  "Conversation", drain).
+  put throughput; with a -mailbox-depth above 16 the bound grows with the depth, and
+  -mailbox-records has to grow with it: a depth of 256 at 1024 queues takes 262144 records, 98 MiB
+  when all are full. The memory limit of the node has to cover them with room for the collector, and
+  the 128 MiB of the testbed pod do not (an estimate, not measured): strangers who fill the queues
+  would get the node killed, and every queue with it. A lower -mailbox-queues satisfies the rule as
+  well: a depth of 256 with 64 queues fits the default 16384 records. A client with D > 0 is told
+  apart at the mailbox by its requests without a put (ARCHITECTURE, subsection "Conversation", drain).
 - Without cover puts (-cover-puts=false) a tick that seals a record (a message, a keepalive dummy
   or a record the session asks for, the responder's ask and the initiator's answer to it
   included) sends after the seal, while other ticks send at once: the lag of the request after the
@@ -710,8 +714,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   once the circuit is back. Three refused replies within 10 min or 10 min without a circuit end
   the client (codes 3 and 1).
 - Exhaustion of the mailbox: N queues that cannot be evicted cost about N/2 setups of short
-  circuits per TTL or N open circuits with one request per TTL, for up to 24 h (ARCHITECTURE,
-  "Store"); such queues stand in the way of new pairs. Quotas are planned
+  circuits per TTL or about N/2 open circuits with about two requests per TTL, for up to 24 h
+  (ARCHITECTURE, "Store"); such queues stand in the way of new pairs. Quotas are planned
   ([#84](https://github.com/jimichi-org/jimichi/issues/84)).
 - Without -vault the identity and the pin of a -peer client live only in process memory: a
   restart of either client gives a new identity and needs a new introduction
@@ -828,9 +832,10 @@ English | [Русский](../ru/LIMITATIONS.md)
   can substitute both during issuance and impersonate a node. That is the runtime administrator
   of the threat model.
 - While a port-forward to an admin port is open, every local process of the operator's machine
-  reaches that port. The scripts of the testbed keep contact cards off command lines and ask the
-  port without a proxy, and close the forwards when they end; the operator's machine itself is
-  trusted.
+  reaches that port: the port asks for no credentials, and its rule on Host and Origin
+  (ARCHITECTURE, "The -peer client") binds a browser, not a program that writes its own headers. The
+  scripts of the testbed keep contact cards off command lines and ask the port without a proxy, and
+  close the forwards when they end; the operator's machine itself is trusted.
 - The names of the relays stay inside the cluster only where the cluster was created with the empty
   networking.dnsSearch of deploy/kind. A cluster created earlier or in another way keeps the search
   domain of its host, and a name that does not resolve as written is then tried with that domain;

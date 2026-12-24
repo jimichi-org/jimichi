@@ -386,13 +386,13 @@ type eventPeer struct {
 	p     jcrypto.CryptoProvider
 	fetch *secmem.Buffer
 	id    *e2e.Identity
-	dial  func() (conversation.Circuit, error)
+	dial  func(context.Context) (conversation.Circuit, error)
 	conv  *conversation.Conversation
 }
 
 func newEventPeer(p jcrypto.CryptoProvider, mailboxAddr string, cfg client.Config) (*eventPeer, error) {
-	e := &eventPeer{p: p, dial: func() (conversation.Circuit, error) {
-		c, err := client.Dial(cfg)
+	e := &eventPeer{p: p, dial: func(ctx context.Context) (conversation.Circuit, error) {
+		c, err := client.DialContext(ctx, cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -414,7 +414,7 @@ func newEventPeer(p jcrypto.CryptoProvider, mailboxAddr string, cfg client.Confi
 }
 
 func (e *eventPeer) start(rate time.Duration, contact e2e.Card) error {
-	first, err := e.dial()
+	first, err := e.dial(context.Background())
 	if err != nil {
 		return err
 	}
