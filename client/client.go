@@ -108,7 +108,8 @@ type Client struct {
 	coverDone sync.WaitGroup
 	// goroutines still using the circuit keys; Close waits for them before it
 	// destroys the keys
-	busy sync.WaitGroup
+	busy    sync.WaitGroup
+	release sync.Once
 }
 
 func Dial(cfg Config) (*Client, error) {
@@ -511,26 +512,25 @@ func (c *Client) startCover() {
 	}()
 }
 
-func (c *Client) Close() error {
-	c.mu.Lock()
-	if c.closed {
+// every call, not only the first, returns once the keys are gone
+func (c *Client) Close() (err error) {
+	c.release.Do(func() {
+		c.mu.Lock()
+		c.closed = true
 		c.mu.Unlock()
-		return nil
-	}
-	c.closed = true
-	c.mu.Unlock()
 
-	err := c.conn.Close()
-	if c.stopCover != nil {
-		close(c.stopCover)
-		c.coverDone.Wait()
-	}
-	c.busy.Wait()
-	c.drain()
-	c.circuit.Close()
-	for _, k := range c.keys {
-		k.Release()
-	}
+		err = c.conn.Close()
+		if c.stopCover != nil {
+			close(c.stopCover)
+			c.coverDone.Wait()
+		}
+		c.busy.Wait()
+		c.drain()
+		c.circuit.Close()
+		for _, k := range c.keys {
+			k.Release()
+		}
+	})
 	return err
 }
 

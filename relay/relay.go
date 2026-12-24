@@ -354,6 +354,7 @@ func (r *Relay) Close() {
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
+		r.handlers.Wait()
 		return
 	}
 	r.closed = true

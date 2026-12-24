@@ -48,8 +48,8 @@ func serveOn(t *testing.T, p jcrypto.CryptoProvider, cfg Config, ln net.Listener
 	s := &served{r: r, addr: ln.Addr().String(), pub: pub, done: make(chan error, 1)}
 	go func() { s.done <- r.Serve(ln) }()
 	t.Cleanup(func() {
-		r.Close()
-		_ = ln.Close()
+		defer ln.Close()
+		within(t, "Close at the end of the test", r.Close)
 	})
 	return s
 }
