@@ -33,16 +33,17 @@ import (
 const (
 	exitFlags = 2
 
-	// a client at its peak locks about 19 pages, 20 on GOST, whose MixKey
-	// holds its seed and its output at once: the circuit and its link about 9,
-	// the identity and F 2, a session up to 8, its two key trees and a handshake
-	// over them; about 22 on c25519 while a hybrid entry link is rebuilt. With
-	// -vault a draft not yet written adds its key and buffer, and a write while
-	// the session runs the key and the buffer of its read back: 23 at most, 24
-	// on GOST, since the first write comes before the pairing. The hybrid link
-	// handshake of a rebuild at that point adds 3 on c25519: 26, a sum of peaks.
-	// An unlock or an init holds at most 17 before any circuit
-	minPeerMemlock = 104 << 10
+	// a client at its peak locks about 19 pages besides its outbox, 20 on GOST,
+	// whose MixKey holds its seed and its output at once: the circuit and its
+	// link about 9, the identity and F 2, a session up to 8, its two key trees and
+	// a handshake over them; about 22 on c25519 while a hybrid entry link is
+	// rebuilt. With -vault a draft not yet written adds its key and buffer, and a
+	// write while the session runs the key and the buffer of its read back: 23 at
+	// most, 24 on GOST, since the first write comes before the pairing. The hybrid
+	// link handshake of a rebuild at that point adds 3 on c25519: 26, a sum of
+	// peaks. An unlock or an init holds at most 17 before any circuit. The outbox
+	// is 23 pages for as long as the conversation runs, full or empty
+	minPeerMemlock = (26 + 23) * 4 << 10
 
 	// how often one process may draw new middle hops after the first chain;
 	// past this it dials its last chain again however often that fails

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/jimichi-org/jimichi/conversation"
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/e2e"
@@ -257,6 +259,74 @@ func TestSessionPeakOfLockedPages(t *testing.T) {
 	}
 }
 
+// a conversation locks 23 pages for its outbox when it starts and none after
+// that, however full the outbox is; one page short of them it does not start
+func TestTheOutboxLocksItsPagesAtTheStart(t *testing.T) {
+	if !lockingIsBounded(t) {
+		t.Skip("locked memory is not bounded by RLIMIT_MEMLOCK here")
+	}
+	const pages = 23
+	before := secmem.CurrentPolicy()
+	if err := secmem.SetPolicy(secmem.Protected); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = secmem.SetPolicy(before) })
+	p := provider(t, jcrypto.SuiteC25519)
+	own := newPeerID(t, p, testMailbox)
+	start := func() (*conversation.Conversation, error) {
+		return conversation.Start(conversation.Config{
+			Provider: p, Self: own.id, Fetch: own.f,
+			First: &fakeCircuit{replies: make(chan []byte)},
+			Dial:  func() (conversation.Circuit, error) { return nil, errEntryRefuses },
+			Rate:  time.Second,
+		})
+	}
+	held := lockedPages(t)
+	conv, err := start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lockedPages(t) - held; got != pages {
+		t.Fatalf("an empty outbox locks %d pages, want %d", got, pages)
+	}
+	for range conversation.DefaultOutbox + 1 {
+		if err := conv.Send(make([]byte, e2e.MaxBody)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := conv.Stats().OutboxDropped; got != 1 {
+		t.Fatalf("%d messages dropped of one past the depth", got)
+	}
+	if got := lockedPages(t) - held; got != pages {
+		t.Fatalf("a full outbox locks %d pages, want %d", got, pages)
+	}
+	conv.Close()
+	if got := lockedPages(t); got != held {
+		t.Fatalf("%d pages locked after the end, %d before the start", got, held)
+	}
+
+	var was unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_MEMLOCK, &was); err != nil {
+		t.Fatal(err)
+	}
+	for _, room := range []int{pages - 1, pages} {
+		lim := unix.Rlimit{Cur: uint64((held + room) * os.Getpagesize()), Max: was.Max}
+		if err := unix.Setrlimit(unix.RLIMIT_MEMLOCK, &lim); err != nil {
+			t.Fatal(err)
+		}
+		conv, err := start()
+		if back := unix.Setrlimit(unix.RLIMIT_MEMLOCK, &was); back != nil {
+			t.Fatal(back)
+		}
+		if conv != nil {
+			conv.Close()
+		}
+		if (err == nil) != (room == pages) || err != nil && !errors.Is(err, secmem.ErrNotLocked) {
+			t.Fatalf("with room for %d pages: %v", room, err)
+		}
+	}
+}
+
 // two clients at the minimum of the binary, each in a process of its own with
 // every key memory measure on: both start, are introduced, hold a handshake
 // and talk without a page they could not lock
@@ -280,6 +350,50 @@ func TestPeersTalkAtTheMemlockMinimum(t *testing.T) {
 				return roundTrips(a.out.String()) >= 3 && roundTrips(b.out.String()) >= 3
 			})
 			time.Sleep(200 * time.Millisecond)
+			for _, pr := range []*peerProc{a, b} {
+				out := pr.out.String()
+				if pr.exited() || strings.Contains(out, "secmem: ") || strings.Contains(out, "not locked") {
+					t.Fatalf("%s ran short of locked memory:\n%s", pr.name, out)
+				}
+			}
+		})
+	}
+}
+
+// the same with the outbox of one client full: both lose their circuit, build
+// new ones and go on talking
+func TestPeersWithAFullOutboxTalkAtTheMemlockMinimum(t *testing.T) {
+	if !lockingIsBounded(t) {
+		t.Skip("locked memory is not bounded by RLIMIT_MEMLOCK here")
+	}
+	suites := []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST}
+	if testing.Short() {
+		suites = suites[:1]
+	}
+	full := regexp.MustCompile(` outbox_dropped=[1-9]`)
+	for _, s := range suites {
+		t.Run(s.String(), func(t *testing.T) {
+			bed := newPeerBed(t, s)
+			env := []string{asBoundClient + "=" + strconv.Itoa(minPeerMemlock), reportEveryVar + "=" + bed.reportEvery().String()}
+			// sixteen messages a tick against the one a tick carries: 256 are
+			// waiting after some 17 ticks
+			a := bed.start(t, "a", env, "-interval", (bed.rate / 16).String(), "-count", "320", "-respond")
+			b := bed.start(t, "b", env, "-interval", "0", "-respond")
+			bed.introduce(t, a, b)
+			bed.wait(t, "a full outbox", bed.legs(handshakeLegs)+20, func() bool { return full.MatchString(a.out.String()) })
+			for _, g := range bed.gates {
+				g.cut()
+			}
+			bed.wait(t, "both circuits ended", 10, func() bool {
+				return strings.Contains(a.out.String(), " circuit closed") && strings.Contains(b.out.String(), " circuit closed")
+			})
+			for _, g := range bed.gates {
+				g.open()
+			}
+			seen := roundTrips(a.out.String())
+			bed.wait(t, "round trips over new circuits", bed.legs(4)+ticksOf(3*time.Second, bed.rate), func() bool {
+				return roundTrips(a.out.String()) >= seen+3 && strings.Contains(b.out.String(), " circuit rebuilt ")
+			})
 			for _, pr := range []*peerProc{a, b} {
 				out := pr.out.String()
 				if pr.exited() || strings.Contains(out, "secmem: ") || strings.Contains(out, "not locked") {

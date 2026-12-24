@@ -266,6 +266,7 @@ func TestAFullInboxDropsAndCounts(t *testing.T) {
 
 // Close zeroes a body still waiting in the outbox
 func TestCloseZeroesTheOutbox(t *testing.T) {
+	onTheHeap(t)
 	p := c25519(t)
 	n := newNet(t, p, nil)
 	pi, _ := parties(t, p)
@@ -281,7 +282,7 @@ func TestCloseZeroesTheOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	conv.mu.Lock()
-	body := conv.outbox[0].body
+	body := conv.outbox.queue[0].body
 	conv.mu.Unlock()
 	conv.Close()
 	if !allZero(body) {
@@ -292,6 +293,7 @@ func TestCloseZeroesTheOutbox(t *testing.T) {
 // a body is zeroed once the mailbox stored its record, and at the end of the
 // conversation every body and held record it still has
 func TestBodiesAreZeroed(t *testing.T) {
+	onTheHeap(t)
 	p := c25519(t)
 	t.Run("stored", func(t *testing.T) {
 		n := newNet(t, p, nil)
@@ -348,6 +350,25 @@ func TestBodiesAreZeroed(t *testing.T) {
 			}
 		})
 	}
+	t.Run("records to put again at the end", func(t *testing.T) {
+		n := newNet(t, p, nil)
+		pi, pr := parties(t, p)
+		a := n.join("a", pi, 3, 3, coverPuts(false))
+		b := n.join("b", pr, 3, 3, coverPuts(false))
+		n.start(t, a, b)
+		n.run(10)
+		a.send(t, "f1", "f2", "f3")
+		bodies := a.queued()
+		n.run(3)
+		a.c.onEnd()
+		if got := a.repeated(); len(got) != 3 {
+			t.Fatalf("%q to put again", got)
+		}
+		a.c.teardown()
+		if !zeroed(bodies) {
+			t.Fatalf("%q after the end", bodies)
+		}
+	})
 	t.Run("held records", func(t *testing.T) {
 		n := newNet(t, p, nil)
 		_, pr := parties(t, p)
@@ -445,6 +466,7 @@ func TestStartRefusesABadConfig(t *testing.T) {
 		{"a period that lets the contact go stale", func(c *Config) { c.Rate = 3*time.Second + 1 }},
 		{"a period past a shorter stale bound", func(c *Config) { c.Keepalive, c.StaleAfter = time.Second, 30*testRate-1 }},
 		{"a reply timeout past the reply buffer", func(c *Config) { c.ReplyTimeout = 255 * testRate }},
+		{"a window of 1 without cover puts", func(c *Config) { c.CoverPuts, c.Window = false, 1 }},
 		{"a drain slot every request", func(c *Config) { c.CoverPuts, c.DrainEvery = true, 1 }},
 		{"a drain slot every 2 requests", func(c *Config) { c.CoverPuts, c.DrainEvery = true, 2 }},
 		{"a drain slot every 3 requests", func(c *Config) { c.CoverPuts, c.DrainEvery = true, 3 }},

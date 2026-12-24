@@ -395,8 +395,8 @@ func TestEitherRefusalStallsAndSendsTheBodyAgain(t *testing.T) {
 }
 
 // each way a reply can fail the strict parse: it is counted, the outcome of
-// its put is unknown, so the body goes out again, and the circuit stays
-func TestBadRepliesAreCountedAndTheBodySentAgain(t *testing.T) {
+// its put is unknown, so the same record goes out again, and the circuit stays
+func TestBadRepliesAreCountedAndTheRecordPutAgain(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		// whether the reply spoilt is the one to a request with a put
@@ -444,9 +444,9 @@ func TestBadRepliesAreCountedAndTheBodySentAgain(t *testing.T) {
 			if st.BadReplies != 1 || st.Unanswered != 0 || st.Rebuilds != 0 || len(a.events) != 0 || a.c.stall {
 				t.Fatalf("after the bad reply: %+v, events %v, stall %v", st, a.events, a.c.stall)
 			}
-			// the mailbox did store the put, so the body sent again arrives twice
-			if want := map[bool]int{true: 2, false: 0}[c.withPut]; b.count("body") != want {
-				t.Fatalf("b got %q", b.got)
+			// the mailbox did store the put, and the peer drops the copies
+			if want := map[bool]int{true: 1, false: 0}[c.withPut]; b.count("body") != want || b.session().Copies == 0 && c.withPut {
+				t.Fatalf("b got %q, %+v", b.got, b.session())
 			}
 			b.send(t, "still")
 			n.until("a message after it", 10, func() bool { return a.count("still") == 1 })

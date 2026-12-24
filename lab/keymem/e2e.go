@@ -125,9 +125,9 @@ func newE2EReport(c Config) E2EReport {
 		StartedUTC: time.Now().UTC().Format(time.RFC3339Nano), Planned: uint64(len(cells)),
 		Limitations: []string{
 			"exact contiguous copies only: a copy cut into cipher blocks or registers is not found, and no key is searched",
-			"under none the secmem buffer of F lies on the heap and Release does not wipe it: fetch is found whatever the libraries leave",
-			"the client zeroes these copies under every policy, none included: the QueueID transcript with the copies its hash makes and the payload conversation.send builds, which hold F, and the outbox copy of a body once PutStored or when the conversation ends",
-			"after PutStored body_out is what sealing left, not the outbox; the undelivered payload the exit zeroes belongs to the relay, which this target does not scan",
+			"under none the secmem buffers of F and of the outbox lie on the heap and neither PutStored nor Release wipes them: fetch and body_out are found whatever the libraries leave",
+			"the client zeroes these copies under every policy, none included: the QueueID transcript with the copies its hash makes and the payload conversation.send builds, which hold F",
+			"where a policy zeroes, body_out after PutStored is what sealing left, not the outbox; the undelivered payload the exit zeroes belongs to the relay, which this target does not scan",
 			"link_kem none is not the default of cmd/client on c25519; no key of the link is searched",
 			"body_gc: a view whose collection count equals the first had no collection after either body, one past the second by two or more, or a view at closed-gc, had a whole one after both; with none, secret had no chance to erase the heap",
 			"the workload is short and normally ends before a collection frees the copies: what secret erases on the heap is tested only by S against none in self-resident-private-v1 at closed-gc, with one forced after the close; all - Z estimates it at no point, since both are predicted zero",

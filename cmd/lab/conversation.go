@@ -39,7 +39,7 @@ const (
 	// copy of minPeerMemlock in cmd/client/peer.go, the pages one -peer
 	// client locks at its peak, over a hybrid link; over a classical one an
 	// upper bound
-	peerMemlock = 104 << 10
+	peerMemlock = 196 << 10
 	// keys of one circuit on one relay: the link it came in on and the one it
 	// leaves by, two cipher keys each, its cell key and a handshake in flight
 	relayCircuitPages = 6

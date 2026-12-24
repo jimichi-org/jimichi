@@ -576,8 +576,10 @@ circuit arrive strictly in order, and the tag is a check. A reply is bad when:
 - the tag differs, 0x80 answers a correct request, the put bits are not 00 for a request without
   a put or 00 for a request with one, or 0x04 answers a request without F (Reply.Answers).
 
-A bad reply does not close the circuit: the outcome of the put is unknown and the record is
-dropped. The mailbox can drop everything anyway, and closing would give it one more cheap lever.
+A bad reply does not close the circuit: the mailbox can drop everything anyway, and closing would
+give it one more cheap lever. The outcome of the put is unknown. A record in a reply that does not
+parse is dropped; one in a reply that parsed but fails Reply.Answers still goes to the session
+("Conversation").
 
 ### Store
 
@@ -673,18 +675,21 @@ Tick:
 |---|---|
 | a drain slot (below) | none; if this tick would have sealed a new record, the slot does the same work and erases the result |
 | W requests with a put are already in flight | none |
+| without CoverPuts: there is a sticky data record, 30 s have passed since the last sealed record, and the session can seal | a new record in place of the data records put as copies (Unknown outcome), which becomes sticky |
+| without CoverPuts: there is a sticky data record, and W - 1 requests with a put are in flight | none: the last place in the window is kept for the seal due at the keepalive |
 | there is a sticky record of the current epoch | a copy of it, the same bytes |
 | the session offers a handshake record (kk1 at the initiator, kk2 at the responder) | that record, which becomes sticky |
 | the initiator has not yet sealed its first record after kk2 | a new record, which becomes sticky (the confirming record) |
 | without CoverPuts: an unconfirmed responder with an ask raised | a new dummy record with the ask, which becomes sticky |
 | without CoverPuts: an ask opened at the initiator and the limiter lets it through | a new record (the answer), which becomes sticky |
-| the first new record of a circuit after the end of the last one took a sticky record off (Rebuild) | a new record, which becomes sticky |
+| the first new record after the end of a circuit took data records off, with CoverPuts only if a sticky one was among them (Rebuild) | a new record, which becomes sticky |
 | stall mode | a new record, which becomes sticky (the probe) |
+| without CoverPuts: fewer new records since then than were taken off | a new record |
 | otherwise | a new record |
 
 - A new record is real when there is a message and the session can seal it (the responder only after
   confirmation). Otherwise it is a dummy when cover puts (CoverPuts) are on, when the initiator has
-  not yet sealed its first record after kk2, when it replaces a sticky record taken off, or when
+  not yet sealed its first record after kk2, when it replaces a data record taken off, or when
   30 s have passed since the last sealed record (keepalive). Otherwise there is no put. A stale session
   and a session whose handshake has not finished give no new record.
 
@@ -719,7 +724,9 @@ Window and sticky record:
   forgotten, a sticky record stays.
 - In stall mode one record (the probe) is put as copies of the same bytes on every tick until
   one of the copies gets 01; then stall mode is off and the pipeline resumes. The receiver drops
-  the copies by the record number.
+  the copies by the record number. Without CoverPuts these copies end at the keepalive as well: 30 s after
+  the last sealed record the probe is sealed under a new number, so a mailbox that goes on refusing gets
+  one more seal every 30 s.
 - A handshake record is also put as copies until 01; then the session learns that the mailbox
   holds it, and from that moment the initiator waits for kk2. Copies of kk2 also stop once the
   first record of the initiator has arrived.
@@ -727,9 +734,19 @@ Window and sticky record:
   copies until 01: only it lets the responder seal real messages, and without CoverPuts nothing
   else would follow it until the keepalive. In stall mode it is the probe. After 01 it is not put
   again, like any record (Rebuild).
-- A sticky data record does not outlive a silent circuit: it is taken off, and the
-  first new record of the next circuit is sealed under a new number and becomes sticky again (Rebuild).
-- The outcome of a copy of a sticky record already taken off changes nothing.
+- Without CoverPuts a data record with an unknown outcome becomes sticky too, a message and a dummy
+  alike; several go one by one in the order of their numbers, since the peer refuses a number below one
+  it has taken, and a later data record already sticky waits behind them. Nothing new is sealed before
+  them until 30 s after the last sealed record (Unknown outcome).
+- Without CoverPuts copies of a data record take at most W - 1 places in the window. The seal due at the
+  keepalive always finds the last one, as long as the reply timeout is shorter than the keepalive: with a
+  full window whoever holds the replies back would pick the tick of that seal. So a window of 1 is refused
+  without CoverPuts.
+- No data record outlives a silent circuit: they are taken off, and the
+  first new record of the next circuit is sealed under a new number and becomes sticky again, with
+  CoverPuts only in place of a sticky one (Rebuild).
+- The outcome of a copy of a sticky record already taken off changes nothing. A sticky record that went
+  behind an earlier one is not taken off: an 01 for its copy counts, and it is not put again.
 
 Reply:
 
@@ -738,8 +755,8 @@ Reply:
 - 01: the sticky record is taken off; a real body, of the probe, of the confirming record or of a
   record that is not sticky, counts as delivered to the mailbox and is zeroed.
 - 10 and 11: stall mode; the sticky record stays and goes on being put.
-- A bad reply: the outcome of the put is unknown, which is handled as 10 but without turning
-  stall mode on; the circuit is not closed. A record in a reply that parsed still goes to the
+- A bad reply: the outcome of the put is unknown (Unknown outcome), stall mode stays as it is and
+  the circuit is not closed. A record in a reply that parsed still goes to the
   session: the mailbox has already taken it from the queue, and the session authenticates it and
   drops a repeat.
 - A record in a reply is held before pinning (up to 16, the oldest pushed out) and goes to the
@@ -749,28 +766,79 @@ Reply:
 - A message that opened goes to the caller through a queue of 256; when the queue is full it is
   dropped and counted.
 
+Outbox:
+
+- One secmem buffer of 256 slots of 368 bytes, 94208 bytes, 23 pages. It is made when the conversation
+  starts and released when it ends, so the number of waiting messages does not change the locked memory,
+  and a full outbox takes no page from a handshake. If the pages cannot be locked, the conversation does
+  not start.
+- Send copies a body into a free slot. It stays there while the message waits, while its record is in
+  flight, sticky or put again, and while it is given back; sealing reads it from there.
+- The 01 of its record frees the slot, zeroed under zeroing. Without a free slot Send drops the message
+  and counts it, so 256 is the bound of the messages without an 01, those in flight included.
+
+Unknown outcome (a bad reply, or the end of the circuit before the reply):
+
+- The rule: an unknown outcome does not call for a seal at its moment. The moment of a bad reply or of a
+  close is picked by the mailbox or a node, and an observer of the entry could see a seal made at it.
+
+| | Without CoverPuts, where a seal shows | With CoverPuts, where every tick seals |
+|---|---|---|
+| bad reply | the same record again, sticky, until 01 or the keepalive | a sticky record stays; any other body goes back to the outbox and is sealed on a later tick, a dummy is forgotten |
+| the circuit closed, refused or failed | the same record again on the next circuit, sticky, until 01 or the keepalive | sealed anew (Rebuild) |
+| the reply timeout ran out | sealed anew at once, the one exception (Rebuild) | sealed anew (Rebuild) |
+
+- Without CoverPuts the copies of data records end 30 s after the last sealed record, when a keepalive would
+  be sealed anyway. Holding replies back does not move that moment, since the copies leave a place in the
+  window. Without a circuit at that moment the seal goes with the first request of the next one, so a node
+  that closes the circuit can put it off that far. All data records put as copies are taken off, the sticky
+  one and those behind it, and the bodies go back to the outbox. The first new record becomes sticky. A stale
+  session can seal nothing, so its copies go on.
+- As many new records are sealed as were taken off, there and after a silent circuit: the first at once, the
+  others from its 01 on, one per tick, a dummy when no message waits. Fewer would tell the mailbox that
+  some of the records were dummies.
+- So without CoverPuts a mailbox that spoils replies and a node that closes circuits get no new seal of a
+  record already sealed before the keepalive, however often they do it, and the mailbox cannot tell a message
+  from a dummy by what follows a spoiled reply. Two other seals are left to them: the asks of an unconfirmed
+  responder, at most 2 per epoch (Rebuild), and the messages sent meanwhile. Those wait behind the copies and
+  are sealed from the 01 of the last copied record on, one per tick, and the mailbox or a node picks that
+  moment by letting the 01 through. The peer drops the copies by their number, so no duplicate comes of a
+  copy.
+- Why the copies end: the mailbox may have stored the records, and the peer then opens nothing while their
+  copies go out. 16 records of a closed circuit at a round trip of 6 s would take 96 s, past the
+  staleness bound.
+- The price: the repeats wait for each other, one round trip each, and hold back new messages meanwhile, for
+  up to 30 s after one disturbance. A mailbox or a node that keeps the outcome unknown holds back all later
+  messages for as long as it does so: at the keepalive the oldest body is sealed first again. Past the 256
+  of the outbox Send drops them. A body sealed anew at the keepalive may arrive twice, and once more per 30 s
+  of such a disturbance. A record that was in fact refused, while
+  a later one was stored and opened, comes behind a taken number, and its message is lost: when the reply
+  with the refusal was spoiled, and when the circuit ended before it.
+
 Epochs:
 
 - The epoch of the session grows with every new handshake: a restart of the initiator (no kk2
   60 s after kk1 was stored, staleness, record numbers exhausted) and the responder replacing its
   session on a fresh kk1.
-- On a change of epoch the sticky record of the previous epoch is dropped, the real bodies of the
-  pending requests of the previous epoch go back to the outbox at once, the outcomes of their
-  puts no longer affect anything, and the handshake record of the new epoch goes first.
-- A body with an unknown outcome is sent again, so a duplicate is possible; the order of messages
-  is not guaranteed across refusals.
+- On a change of epoch the sticky record of the previous epoch and those waiting behind it are
+  dropped, their real bodies and those of the pending requests of the previous epoch go back to the
+  outbox at once, the outcomes of their puts no longer affect anything, and the handshake record of
+  the new epoch goes first.
+- A body sealed anew after an unknown outcome may arrive twice; the order of messages is not guaranteed
+  across refusals.
 
 Staleness and a new handshake:
 
 - A session goes stale after 90 s of answered fetches without a record of the peer that opened;
   the session gets it as 90 s / rate fetches, 450 at a rate of 200 ms (CRYPTO, subsection "KK
   handshake").
-- An honest conversation does not go stale: with CoverPuts each side puts a record on every tick
-  outside the drain slots, without them a keepalive every 30 s. Once the initiator has sealed its first
-  record after kk2 and the responder no longer offers kk2 (its 01 came, or that first record opened),
-  this holds for any number of silent circuits in a row as well, at any rate from 39.22 ms to 3 s and in
-  any state of the put. A silent circuit is one whose requests reach the mailbox while no reply comes
-  back until the reply timeout.
+- An honest conversation does not go stale: with CoverPuts each side puts a record on every tick outside
+  the drain slots, without them it seals a new one every 30 s, copies waiting or not. Once the initiator
+  has sealed its first record after kk2 and the responder no longer offers kk2 (its 01 came, or that
+  first record opened), this holds for any number of silent circuits in a row as well, at any rate from
+  39.22 ms to 3 s and in any state of the put, and for circuits closed before the reply timeout and
+  replies that come late as long as the requests pass (Parameter rule). A silent circuit is one whose
+  requests reach the mailbox while no reply comes back until the reply timeout.
 - If the circuits of the responder go silent while it still offers kk2, the initiator gets only copies of
   kk2, opens nothing, goes stale after 90 s and starts a new handshake.
 - A gap in the record numbers of any length leads to no new handshake (CRYPTO, "Hash ratchet").
@@ -785,18 +853,20 @@ Rebuild:
   oldest request has waited for its reply longer than 10 s (then the driver closes the circuit
   itself).
 - Unanswered requests get the outcome "unknown". A sticky handshake record stays: its bytes cannot
-  be made again without a new epoch. A sticky data record is taken off, its body goes back to the
-  outbox, and the first new record of the next circuit is sealed anew and becomes sticky: with
-  CoverPuts whatever ended the circuit, without them only when the reply timeout ran out.
+  be made again without a new epoch. Data records stay too when nothing shows but a close, and go on as
+  copies until the keepalive (Unknown outcome). Otherwise, that is with CoverPuts whatever ended the
+  circuit and without them when the reply timeout ran out, the bodies go back to the outbox. With CoverPuts
+  the first new record of the next circuit becomes sticky only if it takes the place of a sticky record, a
+  dummy when no message waits. Without them every data record in flight gets a new one in its place, a dummy
+  when no message waits, and the first of these becomes sticky.
 - Why not a copy: the mailbox may have stored the record and handed it to the peer while the 01 was
   lost with its reply. From then on the peer would refuse the copies by their number, open nothing
   new and go stale after 90 s. Without CoverPuts a seal shows at the entry by itself, so a node that
-  breaks circuits cannot call for one, and after a silence it comes at most once in 11 s, on the
-  first request of the new circuit. The price: without CoverPuts circuits closed before the reply timeout
-  for longer than 90 s can make the peer stale (LIMITATIONS).
+  breaks circuits cannot call for one before the keepalive, and after a silence each waiting record is
+  sealed again at most once in 11 s, from the first request of the new circuit on.
 - So a message of the side whose circuits are silent may arrive once per such circuit and once more,
-  and with CoverPuts once per circuit closed on it as well. An ask stays an ask, and sealing anew does
-  not add to the count of asks and answers of the epoch.
+  with CoverPuts once per circuit closed on it as well, and without them once per 30 s of copies. An ask
+  stays an ask, and sealing anew does not add to the count of asks and answers of the epoch.
 - A record the mailbox handed out in the reply to an unanswered request is gone: the mailbox
   removes a record when it hands it out, and once a copy got 01 the sender does not put it again.
   Unless another stored copy reaches the receiver (with a round trip shorter than the rate the
@@ -816,8 +886,8 @@ Rebuild:
   puts no such record before its keepalive, so an ask that crossed the confirming record still
   stands after 2 s and buys one needless answer; so does one that crossed it on a round trip longer
   than that.
-- At most 2 stored asks and 2 answers begun per epoch, a record sealed anew after a silent circuit not
-  counted; after that the keepalive in 30 s remains. A change of
+- At most 2 stored asks and 2 answers begun per epoch, a record sealed anew after a silent circuit or at
+  the keepalive not counted; after that the keepalive in 30 s remains. A change of
   epoch resets both counts, the confirmation the count of asks. With CoverPuts the driver neither
   raises an ask nor answers one: the initiator puts a new record on every tick anyway.
 - The caller's Dial builds the new circuit. For the -peer client it is the same entry, a fresh
@@ -857,6 +927,11 @@ G + 2 rate <= staleness                                         2 rate: rounding
 30 + 10 + 1 + B + 6 rate <= 90                                  rate = 3 s: B <= 31 s
 ```
 
+- Without CoverPuts copies add no term to the rule, however many records wait and however long the round trip
+  is: they end at the keepalive. The first tick after it finds a place in the window, but there may be no
+  circuit; that lasts the pause and B, and G has both.
+- The rule takes the requests to pass at once. A node that holds back the request with the new record adds
+  less than the reply timeout, since the circuit ends by then: at a rate of 3 s that leaves B <= 21 s.
 - Hence the upper bound of the rate: staleness / 30, which is 3 s. The connection and the link handshake
   take up to 10 + 10 s and the mirror comes on top, so 5 s would leave nothing to spare. Failed rebuilds
   with their pauses are outside the rule. So is -jitter: it holds back the puts of one side and the
@@ -870,7 +945,7 @@ G + 2 rate <= staleness                                         2 rate: rounding
 | Parameter | Default |
 |---|---|
 | request period rate | set by the caller, from 39.22 ms to 3 s |
-| window W | 16 |
+| window W | 16; at least 2 without CoverPuts |
 | keepalive without CoverPuts | 30 s |
 | drain slot D | 0 (off); 4, 8 or 16 |
 | asks and answers per epoch | 2 and 2, at most once in 10 s |
@@ -878,23 +953,25 @@ G + 2 rate <= staleness                                         2 rate: rounding
 | reply timeout | 10 s |
 | rebuild | 1 s pause, doubling up to 60 s, at most 10 min |
 | replies refused by the client | 3 within 10 min |
-| outbox, records before pinning, received messages | 256, 16, 256 |
+| outbox (messages without an 01), records before pinning, received messages | 256, 16, 256 |
 
-What the mailbox sees: put timing/outcomes, public record kinds/numbers and identical copies.
-CoverPuts aims to keep a put on every tick of an established fresh session while fewer than W
-requests with a put are in flight. With the drain every D-th request of a circuit carries no put, a
-function of the public tag, and the record numbers in the headers run on across a slot; a client
-with D > 0 is told apart by its requests without a put. Without CoverPuts, puts can still carry real
-records, keepalive dummy records or repeated records, and also the responder's ask after a lost
-fetch and the initiator's answer to it, at most 2 of each per epoch. After a silent circuit a new
-number stands where the sticky record was, not a copy: the mailbox knew of the circuit anyway. These
-observations alone do not reveal exact source-message times/counts and, once the responder is
-confirmed, do not label real/dummy records. Before that the responder seals no real message: until
-the mailbox has handed out an initiator data record of the epoch intact, it knows that every data
-record of the responder is a dummy, an ask after a reply it spoiled included. Sticky copies have
-identical bytes: the mailbox sees a repeat, but several requests carrying copies do not imply
-several source messages. Before pinning the requests only fetch, so the first put shows when the
-contact was pinned: at once at the initiator (kk1), at the responder with kk2 once kk1 has come.
+What the mailbox sees: put timing/outcomes, public record kinds/numbers and identical copies. CoverPuts
+aims to keep a put on every tick of an established fresh session while fewer than W requests with a put
+are in flight. With the drain every D-th request of a circuit carries no put, a function of the public
+tag, and the record numbers in the headers run on across a slot; a client with D > 0 is told apart by
+its requests without a put. Without CoverPuts, puts can still carry real records, keepalive dummy
+records or repeated records, and also the responder's ask after a lost fetch and the initiator's answer
+to it, at most 2 of each per epoch. After an unknown outcome a message and a dummy are repeated alike
+(Unknown outcome); after a silent circuit and at the keepalive a new number stands where each record
+was, not a copy: the mailbox knew of the circuit anyway. These observations alone do not reveal exact
+source-message times/counts and, once the responder is confirmed, do not label real/dummy records,
+except that without CoverPuts a refused message is sealed again at once and a refused dummy is not
+(LIMITATIONS). Before that the responder seals no real message: until the mailbox has handed out an
+initiator data record of the epoch intact, it knows that every data record of the responder is a dummy,
+an ask after a reply it spoiled included. Sticky copies have identical bytes: the mailbox sees a repeat,
+but several requests carrying copies do not imply several source messages. Before pinning the requests
+only fetch, so the first put shows when the contact was pinned: at once at the initiator (kk1), at the
+responder with kk2 once kk1 has come.
 
 ### The -peer client
 
@@ -927,13 +1004,13 @@ list and the anchor.
 Start order:
 
 1. The key memory policy and the dump prevention. With locked memory (-keymem all, the default)
-   RLIMIT_MEMLOCK must be at least 104 KiB, or the client refuses with code 1 before any key: at its
-   peak a client without a container holds about 19 locked pages (the circuit and its link about 9,
-   the identity and F 2, a session up to 8: the two buffers of its key trees and a handshake over
-   them), about 22 on c25519 while a hybrid entry link is rebuilt, and the bound is set by the
-   client with a container. With `-keymem all,lockall`, as in the manifests, the client locks all
-   memory of the process even before this check and does not start unless RLIMIT_MEMLOCK is unlimited
-   (section "Deployment").
+   RLIMIT_MEMLOCK must be at least 196 KiB, or the client refuses with code 1 before any key: the
+   outbox takes 23 pages for the whole conversation, and at its peak a client without a container
+   holds about 19 more (the circuit and its link about 9, the identity and F 2, a session up to 8:
+   the two buffers of its key trees and a handshake over them), about 22 on c25519 while a hybrid
+   entry link is rebuilt, and the bound is set by the client with a container. With `-keymem
+   all,lockall`, as in the manifests, the client locks all memory of the process even before this
+   check and does not start unless RLIMIT_MEMLOCK is unlimited (section "Deployment").
 2. The suite, the KEM of the link with a trial round, the check of the flags, the anchor.
 3. The fetch capability F, 16 random bytes drawn straight into secmem, not all zero, and the
    identity: a static agreement key from GenerateEphemeral in secmem and a card with the mailbox
@@ -1041,7 +1118,7 @@ cannot be removed (`the leftover of a vault creation could not be removed`).
 
 Start order with -vault:
 
-1. The key memory policy, the dump prevention, RLIMIT_MEMLOCK of at least 104 KiB, unlimited under
+1. The key memory policy, the dump prevention, RLIMIT_MEMLOCK of at least 196 KiB, unlimited under
    lockall; the suite, the KEM of the link, the flags, the anchor, as above.
 2. vault.Clean removes a `<path>.tmp` that a creation killed before its link left behind, or a
    write that did not end after its link.
@@ -1263,22 +1340,25 @@ Restart and exit:
   confirmed; a mailbox that replays old kk1s after every fresh one delays the recovery for as long
   as it does so (CRYPTO, "KK handshake").
 
-Locked memory without lockall (one page a secmem buffer, counted from the code; the bound is checked
-by a test under a real RLIMIT_MEMLOCK on both suites):
+Locked memory without lockall (one page a secmem buffer, 23 for the outbox, counted from the code; the
+bound is checked by a test under a real RLIMIT_MEMLOCK on both suites):
 
 | Peak, pages at most | X25519 | GOST |
 |---|---|---|
 | unlock, the check of the contact | 7 | 8 |
 | init of two volumes | 16 | 17 |
-| running, written | 19 | 20 |
-| running, draft, the first PUT /contact | 19 | 20 |
-| running, draft, a repeated write during the handshake | 23 | 24 |
-| the same, with the circuit being rebuilt | 26 | 24 |
+| running, written | 42 | 43 |
+| running, draft, the first PUT /contact | 42 | 43 |
+| running, draft, a repeated write during the handshake | 46 | 47 |
+| the same, with the circuit being rebuilt | 49 | 47 |
+
+A running client includes the 23 pages of the outbox, the same whether it is empty or full; a test under
+the bound fills it and rebuilds the circuits of both sides.
 
 GOST is one page higher at each point of a KK handshake: its MixKey holds its input and its output at
 once. The last row is a sum of peaks: the hybrid NK handshake of the entry link holds three pages more
 at the initiator than the classical one (the seed, K and its chaining), and GOST has no KEM. The bound
-of 104 KiB (26 pages) is one for both suites.
+of 196 KiB (49 pages) is one for both suites.
 
 ## Circuit setup
 
