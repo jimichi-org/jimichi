@@ -238,14 +238,21 @@ func TestSequenceWithAFixedStart(t *testing.T) {
 	}
 }
 
-// an exit layer sealed by hand, so its first forward counter can be any value
 func exitSetup(t *testing.T, p jcrypto.CryptoProvider, nodePub []byte, link, first uint64) *Cell {
+	t.Helper()
+	header := make([]byte, setupHdr)
+	binary.BigEndian.PutUint64(header[setupFlags+AddrSize:], first)
+	return sealedSetup(t, p, nodePub, nil, link, header)
+}
+
+// the layer of the first node sealed by hand, so its header can be any bytes
+func sealedSetup(t *testing.T, p jcrypto.CryptoProvider, nodePub, identity []byte, link uint64, header []byte) *Cell {
 	t.Helper()
 	ephPriv, ephPub, err := p.GenerateEphemeral()
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, err := setupContext(p, 0, link, nodePub, ephPub, nil)
+	ctx, err := setupContext(p, 0, link, nodePub, ephPub, identity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +272,7 @@ func exitSetup(t *testing.T, p jcrypto.CryptoProvider, nodePub []byte, link, fir
 		t.Fatal(err)
 	}
 	plain := make([]byte, setupHdr+setupLayerLen(1, perHopCost(sz.pub, sz.overhead)))
-	binary.BigEndian.PutUint64(plain[setupFlags+AddrSize:setupHdr], first)
+	copy(plain[:setupHdr], header)
 	aead, err := p.NewAEAD(setupKey)
 	if err != nil {
 		t.Fatal(err)

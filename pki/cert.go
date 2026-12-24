@@ -115,7 +115,7 @@ func ValidName(s string) bool {
 	return true
 }
 
-// wire drops trailing NULs from the address field, so an address with a NUL,
+// wire fills the address field up with NULs, so an address with a NUL,
 // a space or a byte outside ASCII could name one node and reach another
 func ValidAddr(s string) bool {
 	if len(s) == 0 || len(s) > wire.AddrSize {
@@ -127,7 +127,8 @@ func ValidAddr(s string) bool {
 		}
 	}
 	host, port, err := net.SplitHostPort(s)
-	return err == nil && validHost(host) && validPort(port)
+	// brackets around a name or an IPv4 address split off as well
+	return err == nil && net.JoinHostPort(host, port) == s && validHost(host) && validPort(port)
 }
 
 // one spelling per host as well: IP literals in their canonical form, an IPv4

@@ -1290,6 +1290,16 @@ An empty next address marks the exit node. The exit has no next link, so the fie
 identifier in the exit's layer carries the counter of the first forward cell, and the setup cell
 does not grow.
 
+The header of a layer has one encoding, and a node refuses a layer with any other:
+
+| Field | Size | At a node with a next one | At the exit |
+|---|---|---|---|
+| Flag | 1 byte | 1 | 0 |
+| Address of the next node | 64 bytes | not empty, no zero byte inside, zeros up to the end of the field | zeros |
+| Number, big-endian | 8 bytes | identifier of the next link | counter of the first forward cell, below 2^62 |
+
+The client builds no layer with a zero byte in the address.
+
 Onion key epochs:
 
 - With -onion-rotate (1 h by default and on the testbed) a node opens setup layers with an onion
@@ -1503,14 +1513,15 @@ transmitted.
 - Name: 1 to 32 characters from `a-z`, `0-9` and `-`.
 - Address: 1 to 64 bytes (the size of the address field in a control cell), printable ASCII
   0x21..0x7e only, parsed as host:port with a non-empty host; the port is decimal, with no sign or
-  leading zero, from 1 to 65535. wire drops trailing NULs from an address, so an address with a
-  NUL, a space or a byte outside ASCII could name one node and lead to another. Host and port
-  have one spelling each (host names in lower case without a trailing dot, IP literals in
-  canonical form, an IPv4 address only as IPv4 and not as ::ffff:a.b.c.d) because Verify compares
-  addresses byte for byte. A host is an IP literal without a zone or DNS labels of a-z, 0-9 and the
-  hyphen joined by dots, no label empty or starting or ending with a hyphen, the last label neither
-  all digits nor starting with 0x (some resolvers read such a name as an address): an address
-  carries nothing a URL would read as a path, a query, user information or another port.
+  leading zero, from 1 to 65535. wire fills the address field up with NULs, so an address with a
+  NUL, a space or a byte outside ASCII could name one node and lead to another. Host and port have
+  one spelling each (host names in lower case without a trailing dot, IP literals in canonical
+  form, an IPv4 address only as IPv4 and not as ::ffff:a.b.c.d, square brackets around an IPv6
+  address and nothing else) because Verify compares addresses byte for byte. A host is an IP
+  literal without a zone or DNS labels of a-z, 0-9 and the hyphen joined by dots, no label empty or
+  starting or ending with a hyphen, the last label neither all digits nor starting with 0x (some
+  resolvers read such a name as an address): an address carries nothing a URL would read as a path,
+  a query, user information or another port.
 - Keys and signatures are at most 128 bytes. cert_hash is the Hash of the whole certificate,
   signature included.
 - Parsing rejects an unknown version (ErrVersion), an unknown suite (ErrSuite), a field over its
@@ -2238,13 +2249,13 @@ ordinary tests in `make check`.
 
 | Input | Package | What must hold besides no panic |
 |---|---|---|
-| cells, setup layers, frames of the innermost layer | wire | a layer opens only as it was sealed; what is sealed at one end comes out at the other; a refused setup leaves no key; the counter order and the setup cache agree with a model |
+| cells, setup layers, frames of the innermost layer | wire | a layer opens only as it was sealed; what is sealed at one end comes out at the other; the header of a setup layer has one encoding; a refused setup leaves no key; the counter order and the setup cache agree with a model |
 | handshake messages and frames of a link | link, noise | an authenticated message is accepted only as its author wrote it; a wrong header costs three bytes, a refusal sends nothing and leaves no key; cells come out in order up to the first foreign frame |
 | cells of a stranger's link | relay | only genuine cells in turn are delivered and answered; once the link is gone no circuit, no link and no key of either is left |
 | cells from the next hop | relay, wire | only data cells with counters in a row go on, the first other one closes the circuit and its keys are destroyed; a genuine reply reaches the client unchanged, a changed one does not open |
 | replies that reach the client | client | only a genuine reply opens, in turn and to a cell that was sent; every refusal has its class |
 | public keys, KEM keys and ciphertexts, signatures | crypto/gost, crypto/c25519 | a key is taken exactly when the curve equation, the check for a small order and the range check of FIPS 203, computed apart, take it; nothing but the genuine signature verifies |
-| certificates, descriptors, requests, rosters, mirrors, proofs, the anchor | pki | an accepted encoding is the only one of its value; a changed bundle, one whose certificate the CA did not sign and one of another address do not pass; two consistent bundles of a node are no proof |
+| certificates, descriptors, requests, rosters, mirrors, proofs, the anchor, node addresses | pki | an accepted encoding is the only one of its value; an address has one spelling, and a URL reads the same host and port in it; a changed bundle, one whose certificate the CA did not sign and one of another address do not pass; two consistent bundles of a node are no proof |
 | answers of an info port | internal/fetch | a canonical document or an error after a bounded number of bytes, also from a node that never stops sending |
 | mailbox requests and replies, end-to-end records, contact cards | mailbox, e2e | one encoding for each value; the store agrees with a model of its queues, bindings, limits and lifetimes; a refused record leaves the session as it was |
 | container files and what they hold, the body of an init | vault, vault/profile, cmd/client | only the canonical form opens; a refusal leaves the volume its identity |
