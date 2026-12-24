@@ -516,19 +516,19 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 	}
 }
 
-// the design sets 104 KiB: a client at its peak locks about 19 pages of 4 KiB,
-// 20 on GOST; with -vault 23 while its container waits for the write, 24 on
-// GOST; on c25519 the hybrid link handshake of a rebuild adds 3 to its 23,
-// which fills the limit
-func TestPeerMemlockMinimumIs104KiB(t *testing.T) {
-	if minPeerMemlock != 106496 {
-		t.Fatalf("minPeerMemlock is %d bytes, want 104 KiB", minPeerMemlock)
+// the design sets 196 KiB, 49 pages of 4 KiB: 23 of the outbox, 256 x 368 bytes,
+// and 26 of the keys. A client at its peak locks about 19 for keys, 20 on GOST;
+// with -vault 23 while its container waits for the write, 24 on GOST; on c25519
+// the hybrid link handshake of a rebuild adds 3 to its 23
+func TestPeerMemlockMinimumIs196KiB(t *testing.T) {
+	if minPeerMemlock != 200704 {
+		t.Fatalf("minPeerMemlock is %d bytes, want 196 KiB", minPeerMemlock)
 	}
-	if err := memlockFits(106496, minPeerMemlock); err != nil {
-		t.Fatalf("a limit of 104 KiB refused: %v", err)
+	if err := memlockFits(200704, minPeerMemlock); err != nil {
+		t.Fatalf("a limit of 196 KiB refused: %v", err)
 	}
-	err := memlockFits(106495, minPeerMemlock)
-	if err == nil || err.Error() != "RLIMIT_MEMLOCK is 106495 bytes, need at least 106496 to lock key pages" {
+	err := memlockFits(200703, minPeerMemlock)
+	if err == nil || err.Error() != "RLIMIT_MEMLOCK is 200703 bytes, need at least 200704 to lock key pages" {
 		t.Fatalf("a limit one byte short: %v", err)
 	}
 }

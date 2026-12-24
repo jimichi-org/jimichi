@@ -15,8 +15,9 @@ var errRefusedReply = errors.New("client: reply refused: did not open")
 
 // the far side closes the circuit while two messages are in flight: the
 // conversation dials again after a second, through Dial, keeps its session
-// and sends the two again on the new circuit, whose tags start from zero
-func TestRebuildKeepsTheSessionAndSendsTheBodiesAgain(t *testing.T) {
+// and puts the same two records again on the new circuit, whose tags start
+// from zero
+func TestRebuildKeepsTheSessionAndPutsTheRecordsAgain(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		n := newNet(t, p, nil)
 		pi, pr := parties(t, p)
@@ -42,8 +43,8 @@ func TestRebuildKeepsTheSessionAndSendsTheBodiesAgain(t *testing.T) {
 		if st := a.c.Stats(); st.Unanswered != 4 || st.Refusals != 0 {
 			t.Fatalf("%+v", st)
 		}
-		if got := a.outbox(); !slices.Equal(got, []string{"r0", "r1", "r2"}) {
-			t.Fatalf("outbox %q", got)
+		if got := a.repeated(); !slices.Equal(got, []string{"r0", "r1"}) || !slices.Equal(a.outbox(), []string{"r2"}) {
+			t.Fatalf("records %q to put again, outbox %q", got, a.outbox())
 		}
 
 		n.until("the rebuild", 10, func() bool { return a.c.circ != nil })
@@ -56,6 +57,9 @@ func TestRebuildKeepsTheSessionAndSendsTheBodiesAgain(t *testing.T) {
 		n.until("the bodies at b", 20, func() bool { return b.count("r0") == 1 && b.count("r1") == 1 && b.count("r2") == 1 })
 		if a.c.session != session || a.c.epoch != epoch || a.state() != e2e.StateEstablished {
 			t.Fatal("the rebuild changed the session")
+		}
+		if sent := a.session().Sent; sent != 3 {
+			t.Fatalf("%d seals of three messages", sent)
 		}
 		for i, req := range a.circ().sent {
 			if req.Tag != uint16(i) {
@@ -91,9 +95,10 @@ func TestTheWindowReopensAfterARebuild(t *testing.T) {
 	}
 }
 
-// the circuit ends in stall mode with a real probe in flight: the rebuilt
-// circuit puts the same bytes first and the epoch stays, so a copy the old
-// circuit may have left stored is never followed by the body sealed again,
+// the circuit ends in stall mode with a real probe in flight and, sealed before
+// it, a record whose reply was still on its way: the rebuilt circuit puts the
+// same bytes of both, the lower number first, and the epoch stays, so a copy the
+// old circuit may have left stored is never followed by the body sealed again,
 // and each message arrives once
 func TestTheProbeOutlivesTheCircuit(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
@@ -109,21 +114,30 @@ func TestTheProbeOutlivesTheCircuit(t *testing.T) {
 		a.send(t, bodies...)
 		n.until("a real probe", 10, func() bool { return a.c.stall && a.c.sticky != nil && a.c.sticky.body != nil })
 		probe, epoch := bytes.Clone(a.c.sticky.rec), a.c.epoch
+		sent := a.session().Sent
 		a.circ().closed = true
 		a.c.onEnd()
 		n.until("the rebuild", 10, func() bool { return a.c.circ != nil })
 		if a.c.epoch != epoch || a.c.session.Epoch() != epoch {
 			t.Fatalf("epoch %d, session epoch %d after the rebuild, was %d", a.c.epoch, a.c.session.Epoch(), epoch)
 		}
-		if !a.c.stall || a.c.sticky == nil || !bytes.Equal(a.c.sticky.rec, probe) {
-			t.Fatalf("after the rebuild: stall %v, sticky %+v", a.c.stall, a.c.sticky)
+		if !a.c.stall || a.c.sticky == nil || len(a.c.repeats) != 1 || !bytes.Equal(a.c.repeats[0].rec, probe) {
+			t.Fatalf("after the rebuild: stall %v, sticky %+v, then %d", a.c.stall, a.c.sticky, len(a.c.repeats))
 		}
+		before := bytes.Clone(a.c.sticky.rec)
 		n.step()
-		if puts := a.circ().puts(); len(puts) != 1 || !bytes.Equal(puts[0], probe) {
-			t.Fatal("the new circuit does not start with the probe")
+		if puts := a.circ().puts(); len(puts) != 1 || !bytes.Equal(puts[0], before) || number(before) != number(probe)-1 {
+			t.Fatal("the new circuit does not start with the record sealed before the probe")
 		}
 
 		b.paused = false
+		n.until("the probe again", 20, func() bool {
+			puts := a.circ().puts()
+			return bytes.Equal(puts[len(puts)-1], probe)
+		})
+		if got := a.session().Sent; got != sent {
+			t.Fatalf("%d records sealed before the probe went out again", got-sent)
+		}
 		n.until("every message at b", 100, func() bool {
 			return slices.IndexFunc(bodies, func(s string) bool { return b.count(s) == 0 }) < 0
 		})

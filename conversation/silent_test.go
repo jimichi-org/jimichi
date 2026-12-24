@@ -59,7 +59,7 @@ func (n *testNet) silentPair(t testing.TB, c silentCase) (ini, resp *testPeer) {
 	change := func(rate time.Duration) func(*Config) {
 		return func(x *Config) {
 			x.Rate, x.CoverPuts, x.DrainEvery = rate, c.put.cover, c.put.every
-			x.Outbox, x.Inbox = 1<<12, 1<<12
+			x.Outbox, x.Inbox = 1<<10, 1<<12
 		}
 	}
 	pi, pr := parties(t, n.p)
@@ -319,12 +319,12 @@ func TestClosedCircuitsKeepTheSessionWithCoverPuts(t *testing.T) {
 	})
 }
 
-// without cover puts a sticky record stays a copy when a node closes the circuit,
-// since a seal would show at the entry. Held replies and a close a second before
-// the reply timeout, for longer than the stale bound, then leave the peer with
-// copies alone, and it goes stale. An initiator starts a new handshake, a
-// responder waits for the next record under the same one
-func TestClosedCircuitsWithoutCoverPutsMakeThePeerStale(t *testing.T) {
+// without cover puts a data record stays a copy when a node closes the circuit,
+// since a seal would show at the entry, but only until the keepalive. So held
+// replies and a close a second before the reply timeout, for longer than the
+// stale bound, leave the session as it was. At the longest rate the next circuit
+// takes the 31 s the rule leaves
+func TestClosedCircuitsKeepTheSessionWithoutCoverPuts(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		for _, c := range []silentCase{
 			{state: "confirming", who: silentInitiator},
@@ -332,39 +332,66 @@ func TestClosedCircuitsWithoutCoverPutsMakeThePeerStale(t *testing.T) {
 			{state: "answer", who: silentInitiator},
 			{state: "refused body", who: silentResponder},
 			{state: "ask", who: silentResponder},
+			{state: "calm", who: silentInitiator},
+			{state: "calm", who: silentResponder},
 		} {
-			t.Run(fmt.Sprintf("%s/%v", c.state, c.who), func(t *testing.T) {
-				c.ini, c.resp = testRate, testRate
-				n := newNet(t, p, nil)
-				ini, resp := n.silentPair(t, c)
-				to, from := c.reach(t, n, ini, resp)
-				sticky, epoch := to.c.sticky, resp.c.epoch
-				for end := n.tick + n.steps(150*time.Second); n.tick < end; {
-					f := to.circ()
-					f.silence(n.tick)
-					n.run(n.steps(DefaultReplyTimeout - time.Second))
-					to.c.onEnd()
-					if to.c.sticky != sticky {
-						t.Fatalf("the sticky record did not stay: %+v", to.c.sticky)
+			for _, longest := range []bool{false, true} {
+				if !longest && costly(p) {
+					continue
+				}
+				c.beat, c.ini, c.resp, c.build = testRate, testRate, testRate, 0
+				if longest {
+					c.beat, c.ini, c.resp, c.build = time.Second, 3*time.Second, 3*time.Second, 31*time.Second
+				}
+				t.Run(fmt.Sprintf("%s/%v/%v", c.state, c.who, c.ini), func(t *testing.T) {
+					n := newNet(t, p, nil)
+					n.beat = c.beat
+					ini, resp := n.silentPair(t, c)
+					to, from := c.reach(t, n, ini, resp)
+					if c.state == "calm" {
+						to.put(t, false)
 					}
-					n.until("rebuilt", 100, func() bool { return to.circ() != nil && to.circ() != f })
-				}
-				if s := from.session(); s.Stale != 1 {
-					t.Fatalf("%+v, want one stale session", s)
-				}
-				// a confirmed responder refuses the new kk1 until it is stale as well,
-				// and what it seals before that is lost
-				if from == ini {
-					n.until("a new session", n.steps(5*time.Minute), func() bool { return resp.c.epoch > epoch && confirmed(ini, resp) })
-				}
-				there, back := numbered("t", 40), numbered("b", 40)
-				from.send(t, there...)
-				to.send(t, back...)
-				n.until("every message both ways", n.steps(10*time.Minute), func() bool { return to.has(there) && from.has(back) })
-				if from == resp && resp.c.epoch != epoch {
-					t.Fatal("a stale responder took a new handshake")
-				}
-			})
+					to.c.firstPause = firstPause + c.build
+					epochs, seals := [2]uint64{ini.c.epoch, resp.c.epoch}, to.seals()
+					sealed, last := seals, to.c.lastSealed
+					to.around = func(tick func()) {
+						tick()
+						if got := to.seals(); got != sealed {
+							if took := to.c.lastSealed.Sub(last); got != sealed+1 || took < DefaultKeepalive {
+								t.Fatalf("%d new records %v after the last", got-sealed, took)
+							}
+							sealed, last = got, to.c.lastSealed
+						}
+					}
+					start := n.tick
+					for n.tick < start+n.steps(300*time.Second) {
+						f := to.circ()
+						f.silence(n.tick)
+						n.run(n.steps(DefaultReplyTimeout - time.Second))
+						to.c.onEnd()
+						n.until("rebuilt", n.steps(2*time.Minute), func() bool { return to.circ() != nil && to.circ() != f })
+					}
+					to.around = nil
+					if got := to.seals() - seals; got < 4 || got > 10 {
+						t.Fatalf("%d seals in %d s", got, int(time.Duration(n.tick-start)*n.beat/time.Second))
+					}
+					there, back := numbered("t", 40), numbered("b", 40)
+					from.send(t, there...)
+					to.send(t, back...)
+					if c.state == "refused body" {
+						back = append(back, numbered("s", 40)...)
+					}
+					n.until("every message both ways", n.steps(10*time.Minute), func() bool { return to.has(there) && from.has(back) })
+					if got := [2]uint64{ini.c.epoch, resp.c.epoch}; got != epochs {
+						t.Fatalf("epochs %v, were %v", got, epochs)
+					}
+					for _, x := range []*testPeer{ini, resp} {
+						if s := x.session(); s.Handshakes != 1 || s.Stale+s.Bad != 0 {
+							t.Fatalf("%s: %+v", x.name, s)
+						}
+					}
+				})
+			}
 		}
 	})
 }
@@ -561,7 +588,7 @@ func TestANewEpochNeedsNoReplacement(t *testing.T) {
 		ini.c.session.Fetched()
 	}
 	n.until("a new session at the responder", 60, func() bool { return resp.c.epoch > epoch })
-	if resp.c.again {
+	if resp.c.again || resp.c.owed != 0 {
 		t.Fatal("the replacement outlived its epoch")
 	}
 }
@@ -651,7 +678,7 @@ func (r randomSilence) run(t *testing.T, p jcrypto.CryptoProvider) (handed, miss
 	n.beat = r.rate
 	pi, pr := parties(t, p)
 	change := func(x *Config) {
-		x.Rate, x.CoverPuts, x.Outbox, x.Inbox = r.rate, r.cover, 1<<12, 1<<12
+		x.Rate, x.CoverPuts, x.Outbox, x.Inbox = r.rate, r.cover, 1<<10, 1<<12
 	}
 	trip := 1 + rnd.Intn(n.steps(450*time.Millisecond)+1)
 	ini, resp := n.join("initiator", pi, trip, trip, change), n.join("responder", pr, trip, trip, change)

@@ -457,9 +457,20 @@ func (pr *testPeer) count(body string) int {
 func (pr *testPeer) outbox() []string {
 	pr.c.mu.Lock()
 	defer pr.c.mu.Unlock()
-	out := make([]string, len(pr.c.outbox))
-	for i, it := range pr.c.outbox {
+	out := make([]string, len(pr.c.outbox.queue))
+	for i, it := range pr.c.outbox.queue {
 		out[i] = string(it.body)
+	}
+	return out
+}
+
+// the messages whose records go out again, by the order they do
+func (pr *testPeer) repeated() []string {
+	var out []string
+	for _, s := range append([]*sticky{pr.c.sticky}, pr.c.repeats...) {
+		if s != nil && s.body != nil {
+			out = append(out, string(s.body.body))
+		}
 	}
 	return out
 }
@@ -468,11 +479,21 @@ func (pr *testPeer) outbox() []string {
 func (pr *testPeer) queued() [][]byte {
 	pr.c.mu.Lock()
 	defer pr.c.mu.Unlock()
-	out := make([][]byte, len(pr.c.outbox))
-	for i, it := range pr.c.outbox {
+	out := make([][]byte, len(pr.c.outbox.queue))
+	for i, it := range pr.c.outbox.queue {
 		out[i] = it.body
 	}
 	return out
+}
+
+// buffers that stay readable after their release, to see them zeroed
+func onTheHeap(t *testing.T) {
+	t.Helper()
+	before := secmem.CurrentPolicy()
+	if err := secmem.SetPolicy(secmem.Policy{Zero: true}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = secmem.SetPolicy(before) })
 }
 
 func zeroed(bufs [][]byte) bool {

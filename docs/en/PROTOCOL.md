@@ -516,13 +516,25 @@ the end of the circuit before the reply, leaves the outcome unknown. What the pe
 | kk1, kk2 | with the same bytes until stored, on the next circuits too |
 | the first data record of the initiator, a message or a dummy | with the same bytes until stored |
 | a data record the mailbox had no room for | the message is sealed again under a new number; while the mailbox goes on refusing, one record is put with the same bytes until it is stored |
-| a data record of unknown outcome | the message is sealed again under a new number. A record that was being put with the same bytes goes on so, except after a silent circuit |
+| a data record of unknown outcome | by a client that puts a record in every request: the message is sealed again under a new number. By one that does not: with the same bytes until stored, at most 30 s from the last sealed record |
 
+- Records put again with the same bytes go one at a time in the order of their numbers: the peer refuses a
+  number below one it has taken.
 - A silent circuit is one whose requests get no reply for 10 s. The mailbox may have handed the record out
   while its reply was lost; the peer then refuses every copy by its number, opens nothing and goes
-  stale. So no data record is put with the same bytes after such a circuit: the next one starts with a
-  new record, a dummy when there is no message, and that one is put until stored. This client does the
-  same after any end of a circuit when it puts a record in every request.
+  stale. So no data record is put with the same bytes after such a circuit. If data records were waiting
+  for their outcome, the next circuit starts with a new record in their place, a dummy when there is no
+  message, and that one is put until stored; if none was, nothing is sealed for the end of the circuit. A
+  client that puts a record in every request drops the old bytes after any end of a circuit, and its next
+  record is put until stored only if one was being put that way before.
+- For the same reason a client that does not put a record in every request ends the copies of data records
+  30 s after its last sealed record. This bounds "until stored" in the table for every data record, the first
+  one and the refused one included. As many new records take the place of those put as copies, dummies when
+  messages are short: fewer would tell the mailbox which of them were dummies. A client that puts a record in
+  every request has no such limit: its copies go until stored or until the circuit ends.
+- A client that does not put in every request shows an observer each new seal. It repeats bytes for that
+  reason: a mailbox that spoils a reply and a node that closes a circuit could otherwise pick the moment of
+  a seal.
 - A side with nothing to say puts a dummy at least every 30 s, or the peer goes stale.
 - The peer drops a copy by its number. A message sealed again can arrive twice.
 - The period of requests is 3 s at most: with a longer one a silent circuit makes the peer stale.

@@ -2,6 +2,8 @@ package conversation
 
 import (
 	"bytes"
+	"cmp"
+	"slices"
 	"time"
 
 	"github.com/jimichi-org/jimichi/crypto/secmem"
@@ -83,6 +85,7 @@ func (c *Conversation) decide() choice {
 			c.sticky = &sticky{rec: rec, handshake: true}
 		}
 	}
+	c.nextRepeat()
 	if c.sticky != nil {
 		return copySticky
 	}
@@ -95,11 +98,18 @@ func (c *Conversation) choosePut(now time.Time) *put {
 		c.n.windowFull.Add(1)
 		return nil
 	case copySticky:
-		return &put{rec: c.sticky.rec, epoch: c.epoch, sticky: c.sticky}
+		if !c.copiesEnd(now) {
+			if c.lastSlot() {
+				c.n.windowFull.Add(1)
+				return nil
+			}
+			return &put{rec: c.sticky.rec, epoch: c.epoch, sticky: c.sticky}
+		}
+		c.takeOff()
 	}
 	need, ask, answer := c.wanted(now)
 	need = need || c.again
-	p := c.fresh(now, need)
+	p := c.fresh(now, need || c.owed > 0)
 	if p == nil || !c.stall && !need {
 		return p
 	}
@@ -109,7 +119,7 @@ func (c *Conversation) choosePut(now time.Time) *put {
 		c.answersInEpoch++
 		c.n.answers.Add(1)
 	}
-	c.sticky = &sticky{rec: p.rec, body: p.body, ask: ask}
+	c.sticky = &sticky{rec: p.rec, order: p.order, body: p.body, ask: ask}
 	return &put{rec: c.sticky.rec, epoch: c.epoch, sticky: c.sticky}
 }
 
@@ -157,8 +167,7 @@ func (c *Conversation) fresh(now time.Time, need bool) *put {
 		if it := c.takeBody(); it != nil {
 			rec, err := s.Seal(it.body)
 			if err == nil {
-				c.lastSealed = now
-				return &put{rec: rec, epoch: c.epoch, body: it}
+				return c.sealedPut(rec, it, now)
 			}
 			c.giveBack(it)
 		}
@@ -170,8 +179,14 @@ func (c *Conversation) fresh(now time.Time, need bool) *put {
 	if err != nil {
 		return nil
 	}
+	return c.sealedPut(rec, nil, now)
+}
+
+func (c *Conversation) sealedPut(rec []byte, body *item, now time.Time) *put {
 	c.lastSealed = now
-	return &put{rec: rec, epoch: c.epoch}
+	c.sealed++
+	c.owed = max(0, c.owed-1)
+	return &put{rec: rec, epoch: c.epoch, order: c.sealed, body: body}
 }
 
 // F follows the version and the tag of a request; written straight into the
@@ -299,23 +314,31 @@ func (c *Conversation) deliver(body []byte) {
 }
 
 // a put of a past epoch, or a copy of a sticky record already taken off,
-// changes nothing
+// changes nothing. One moved behind an earlier repeat is still live
 func (c *Conversation) outcome(p *put, status byte) {
 	refused := status == mailbox.PutFull || status == mailbox.PutRefused
 	if refused {
 		c.n.putRefused.Add(1)
 	}
-	if p.epoch != c.epoch || p.sticky != nil && p.sticky != c.sticky {
+	if p.epoch != c.epoch {
 		return
+	}
+	behind := -1
+	if p.sticky != nil && p.sticky != c.sticky {
+		if behind = slices.Index(c.repeats, p.sticky); behind < 0 {
+			return
+		}
 	}
 	switch {
 	case refused:
 		c.stall = true
-		if p.body != nil {
-			c.giveBack(p.body)
-		}
+		c.giveBack(p.body)
 	case p.sticky != nil:
-		c.sticky = nil
+		if behind < 0 {
+			c.sticky = nil
+		} else {
+			c.repeats = slices.Delete(c.repeats, behind, behind+1)
+		}
 		if p.sticky.ask {
 			c.ask, c.askedAt = false, c.now()
 			c.asksInEpoch++
@@ -325,24 +348,76 @@ func (c *Conversation) outcome(p *put, status byte) {
 			c.session.Stored(p.rec)
 		} else {
 			c.stall = false
-			forget(p.sticky.body)
+			c.forget(p.sticky.body)
 		}
 	default:
-		forget(p.body)
+		c.forget(p.body)
 	}
 }
 
-func forget(it *item) {
-	if it != nil {
-		clear(it.body)
-	}
-}
-
-// a bad reply or the end of the circuit: as 10, but stall mode stays as it is
+// a bad reply or the end of the circuit. Without cover puts the same record goes
+// out again: a new seal would show at the entry at a moment the mailbox or a
+// node picks. A dummy goes too, or a repeat would mark a message. With cover
+// puts every tick seals, so a tick with a copy would be the one that shows
 func (c *Conversation) unknown(p *put) {
-	if p != nil && p.epoch == c.epoch && p.body != nil {
+	switch {
+	case p == nil || p.epoch != c.epoch || p.sticky != nil:
+	case c.cfg.CoverPuts:
 		c.giveBack(p.body)
+	default:
+		c.repeat(&sticky{rec: p.rec, order: p.order, body: p.body})
 	}
+}
+
+// the peer refuses a number below one it has taken, so the repeats keep the
+// order of sealing, and a later data record already sticky waits behind s
+func (c *Conversation) repeat(s *sticky) {
+	if later := c.sticky; later != nil && !later.handshake && later.order > s.order {
+		c.sticky = nil
+		c.repeat(later)
+	}
+	i, _ := slices.BinarySearchFunc(c.repeats, s.order, func(x *sticky, order uint64) int { return cmp.Compare(x.order, order) })
+	c.repeats = slices.Insert(c.repeats, i, s)
+}
+
+func (c *Conversation) nextRepeat() {
+	if c.sticky == nil && len(c.repeats) > 0 {
+		c.sticky, c.repeats = c.repeats[0], c.repeats[1:]
+	}
+}
+
+// the peer opens no copy of a number it has taken, so copies alone would make it
+// stale. Without cover puts they end when a keepalive would be sealed anyway, and
+// lastSlot keeps held replies from moving that moment
+func (c *Conversation) copiesEnd(now time.Time) bool {
+	if c.cfg.CoverPuts || c.sticky.handshake || now.Sub(c.lastSealed) < c.cfg.Keepalive {
+		return false
+	}
+	st := c.session.State()
+	return st == e2e.StateEstablished || st == e2e.StateConfirmed
+}
+
+// copies leave the last put of the window to the seal due at the keepalive: with
+// a full window whoever holds the replies back would pick its moment
+func (c *Conversation) lastSlot() bool {
+	return !c.cfg.CoverPuts && !c.sticky.handshake && c.inflight >= c.cfg.Window-1
+}
+
+// the data records put as copies give way to as many new ones: fewer would tell
+// the mailbox how many of them were dummies
+func (c *Conversation) takeOff() {
+	if c.sticky != nil && !c.sticky.handshake {
+		c.repeat(c.sticky)
+		c.sticky = nil
+	}
+	if len(c.repeats) == 0 {
+		return
+	}
+	for _, s := range c.repeats {
+		c.giveBack(s.body)
+	}
+	c.owed += len(c.repeats)
+	c.repeats, c.again = nil, true
 }
 
 // a new handshake makes the records of the previous epoch worthless to the
@@ -355,12 +430,15 @@ func (c *Conversation) syncEpoch(now time.Time) {
 	c.epoch = epoch
 	c.ask, c.askedAt, c.asksInEpoch = false, time.Time{}, 0
 	c.answeredAt, c.answersInEpoch = time.Time{}, 0
-	if c.sticky != nil && c.sticky.body != nil {
+	if c.sticky != nil {
 		c.giveBack(c.sticky.body)
 	}
-	c.sticky, c.again = nil, false
+	for _, s := range c.repeats {
+		c.giveBack(s.body)
+	}
+	c.sticky, c.repeats, c.again, c.owed = nil, nil, false, 0
 	for _, r := range c.pending {
-		if r.put != nil && r.put.body != nil {
+		if r.put != nil {
 			c.giveBack(r.put.body)
 			r.put.body = nil
 		}

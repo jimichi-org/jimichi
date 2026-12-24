@@ -977,7 +977,7 @@ In repeat r every level runs on the seed of repeat r in a random order from stre
 position of the level is written in the row. Before the first run comes a memlock preflight: under
 a policy that locks, a page that cannot be locked is an error of the call that wanted it, which may
 come mid-window from the ratchet, and a failed seal leaves the message in the queue without a
-counter. The estimate 2K x 104 KiB for the clients (the bound of cmd/client -peer, which covers the
+counter. The estimate 2K x 196 KiB for the clients (the bound of cmd/client -peer, which covers the
 hybrid link; over the classical one it is an upper bound) plus Hops x 2K x 6 pages of circuit keys on
 the relays is compared with RLIMIT_MEMLOCK, and a shortage gives code 2. Series run in the lab image
 through `scripts/sweep.sh`, whose container starts with `--ulimit memlock=-1`: echo runs that
@@ -1841,7 +1841,6 @@ Under every policy, `none` included, the code zeroes:
 |---|---|---|
 | the QueueID transcript in crypto.NewContext and the copies its hash makes | F | client, exit, container |
 | the payload of a request, which conversation.send builds on every tick | F | client |
-| the body in the outbox after PutStored or when the conversation ends | plaintext | client |
 | a payload the exit does not deliver | F | exit, the client has none |
 
 No series of block 4 measures that wiping. The baseline `none` is the behaviour without the secmem
@@ -2053,18 +2052,18 @@ or at `closed-*` is not closed by them or sends a request after closing, is excl
 |---|---|---|
 | `fetch` | F, 16 bytes | a copy of the fetch capability outside a protected buffer |
 | `body_in` | the 32 bytes of the contact's body | plaintext left by opening a record and delivering it |
-| `body_out` | the 32 bytes of the child's body | plaintext left by sealing a record; the copy in the outbox shows only before PutStored, and at every endpoint it is already zeroed |
+| `body_out` | the 32 bytes of the child's body | plaintext left by sealing a record; under `none` the outbox as well, which lies on the heap there and is not zeroed |
 | `live_marker`, `dead_marker`, `swept_marker`, `negative` | as in the stretch target; `dead_marker` is dropped at `exchanged`, `swept_marker` before F is drawn | controls and a diagnostic |
 
 Bounds of the features:
 - the child passes its body to Send from a buffer of the harness outside both views, cleared under
   every policy, so a `body_out` match is a copy made by the system. The body Messages returns is
   cleared under every policy too, as `cmd/client` does: a `body_in` match is another copy;
-- under `none` the secmem buffer of F lies on the heap: `fetch` at `exchanged` is always found, and
-  Release does not wipe it. It says nothing about the libraries there;
-- the QueueID transcript with the copies of its hash, the payload of a request and the body in the
-  outbox are zeroed under every policy (above): once zeroed these copies do not show under `none`
-  either, and their wiping shows in no
+- under `none` the secmem buffers of F and of the outbox lie on the heap: `fetch` and `body_out` at
+  `exchanged` are always found, and neither PutStored nor Release wipes them. They say nothing about the
+  libraries there;
+- the QueueID transcript with the copies of its hash and the payload of a request are zeroed under every
+  policy (above): once zeroed these copies do not show under `none` either, and their wiping shows in no
   difference between policies;
 - `body_gc` is compared with the collection count before a snapshot. Equal to the first number: no
   collection ran since the copies of the bodies appeared. Above the second by two or more: a whole one ran
@@ -2092,8 +2091,8 @@ endpoint, view and feature, with the Wilson interval at level 0.95 (`wilson_low`
 summary.json, null without evaluated trials); descriptive, no p-values.
 
 Hypotheses, stated from the code before the series:
-- H1: none: at the first three endpoints all three features above zero in both views; `fetch` with the
-  caveat above. At `closed-gc` they are possible in R2: a collection does not erase what it frees.
+- H1: none: at the first three endpoints all three features above zero in both views; `fetch` and
+  `body_out` with the caveat above. At `closed-gc` they are possible in R2: a collection does not erase what it frees.
 - H2: Z: the bodies zero at every endpoint and `fetch` zero at the three `closed-*` ones, on both suites:
   the QueueID hash leaves no copy of its input under any policy (CRYPTO, "Libraries"), and zero clears
   the frame of wire.Circuit.Seal. A `fetch` match at any `closed-*` endpoint, in either view, refutes
@@ -2103,8 +2102,9 @@ Hypotheses, stated from the code before the series:
 - H3: S: `fetch` above zero in both views at the first three endpoints and possible in R2 at
   `closed-gc`, since the frame of wire.Circuit.Seal is outside Secret and only zero clears it. The bodies
   are possible at the first three endpoints and zero at `closed-gc` in both views: secret erases them
-  when a collection frees them. The comparison is none in R2 at the same endpoint: if the bodies are not
-  found there either, erasing is not shown.
+  when a collection frees them. The comparison is none in R2 at the same endpoint, by `body_in`
+  alone: a `body_out` match under `none` can be the outbox. If `body_in` is not found there either, erasing
+  is not shown.
 - H4: all: the same zeroes as under Z, on both suites: zero wipes the copies and they need no collection.
   A `fetch` match at any `closed-*` endpoint refutes H4, with the same candidate causes; at `exchanged` it
   is inconclusive, as under Z.

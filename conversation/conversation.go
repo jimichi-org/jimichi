@@ -6,7 +6,6 @@ package conversation
 
 import (
 	"bytes"
-	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -79,7 +78,7 @@ type Config struct {
 	// carries no put, so a backlog in the peer's queue drains; 0 turns it
 	// off, else 4, 8 or 16, and only with CoverPuts
 	DrainEvery int
-	// zero picks the default for each of these
+	// zero picks the default for each of these; a Window of 1 needs CoverPuts
 	Window       int
 	Keepalive    time.Duration
 	StaleAfter   time.Duration
@@ -137,14 +136,12 @@ type counters struct {
 	drainSlots, asks, answers                    atomic.Uint64
 }
 
-type item struct {
-	seq  uint64
-	body []byte
-}
-
 type put struct {
 	rec   []byte
 	epoch uint64
+	// how many records of data had been sealed with this one; zero for a
+	// handshake
+	order uint64
 	// the message a real record carries; nil for a dummy, a handshake and a
 	// copy of the sticky record, which keeps its own
 	body   *item
@@ -152,11 +149,12 @@ type put struct {
 }
 
 // the one record put as copies until the mailbox stores one: a handshake
-// record, the confirming record, an ask, an answer, or the probe in stall mode.
-// A handshake record outlives its circuit, any other is sealed anew on the next
-// one, see endCircuit
+// record, the confirming record, an ask, an answer, the probe in stall mode, or
+// one whose outcome is unknown. A handshake record outlives its circuit, for any
+// other see endCircuit
 type sticky struct {
 	rec       []byte
+	order     uint64
 	handshake bool
 	ask       bool
 	body      *item
@@ -202,9 +200,15 @@ type Conversation struct {
 	pending  []*request
 	inflight int
 	sticky   *sticky
-	stall    bool
-	// a sticky record went with its circuit: the next one sealed takes its place
-	again bool
+	// the records of an unknown outcome waiting to become the sticky one, by
+	// the order of sealing
+	repeats []*sticky
+	stall   bool
+	// data records were taken off: the next one sealed is sticky, and owed counts
+	// the seals still due in their place, a dummy for want of a message
+	again  bool
+	owed   int
+	sealed uint64
 	// the responder's ask after a lost fetch and when the mailbox stored the
 	// last one, the initiator's last answer, and how many of each this epoch
 	ask            bool
@@ -235,8 +239,7 @@ type Conversation struct {
 	n counters
 
 	mu         sync.Mutex
-	outbox     []*item
-	seq        uint64
+	outbox     outbox
 	ended      bool
 	err        error
 	shared     *e2e.Session
@@ -304,6 +307,10 @@ func newConversation(cfg Config) (*Conversation, error) {
 	if cfg.DrainEvery != 0 && !cfg.CoverPuts {
 		return nil, errors.New("conversation: drain slots need cover puts")
 	}
+	// copies leave one put of the window free
+	if cfg.Window < 2 && !cfg.CoverPuts {
+		return nil, errors.New("conversation: a window of 1 needs cover puts")
+	}
 	if cfg.Rate < MinRate(cfg.ReplyTimeout) {
 		return nil, fmt.Errorf("conversation: a reply timeout of %v holds more than %d requests in flight", cfg.ReplyTimeout, replyBuffer-1)
 	}
@@ -318,7 +325,12 @@ func newConversation(cfg Config) (*Conversation, error) {
 	if opts.Now == nil {
 		opts.Now = cfg.Now
 	}
+	waiting, err := newOutbox(cfg.Outbox)
+	if err != nil {
+		return nil, fmt.Errorf("conversation: outbox: %w", err)
+	}
 	return &Conversation{
+		outbox:     waiting,
 		cfg:        cfg,
 		opts:       opts,
 		firstPause: firstPause,
@@ -397,7 +409,8 @@ func (c *Conversation) Pair(peer e2e.Card) error {
 	}
 }
 
-// Send queues a message; when the outbox is full it is dropped and counted
+// Send copies a message into the outbox, which holds it until the mailbox has
+// stored its record; when the outbox is full the message is dropped and counted
 func (c *Conversation) Send(body []byte) error {
 	if len(body) > e2e.MaxBody {
 		return e2e.ErrTooLong
@@ -407,12 +420,9 @@ func (c *Conversation) Send(body []byte) error {
 	if c.ended {
 		return ErrClosed
 	}
-	if len(c.outbox) >= c.cfg.Outbox {
+	if !c.outbox.add(body) {
 		c.n.outboxDropped.Add(1)
-		return nil
 	}
-	c.seq++
-	c.outbox = append(c.outbox, &item{seq: c.seq, body: bytes.Clone(body)})
 	return nil
 }
 
@@ -486,26 +496,14 @@ func (c *Conversation) teardown() {
 	}
 	close(c.stopAll)
 	c.wg.Wait()
-	for _, r := range c.pending {
-		if r.put != nil {
-			forget(r.put.body)
-		}
-	}
-	c.pending = nil
-	if c.sticky != nil {
-		forget(c.sticky.body)
-	}
-	c.sticky = nil
+	c.pending, c.sticky, c.repeats = nil, nil, nil
 	for _, rec := range c.held {
 		clear(rec)
 	}
 	c.held = nil
 	c.mu.Lock()
 	c.ended = true
-	for _, it := range c.outbox {
-		forget(it)
-	}
-	c.outbox = nil
+	c.outbox.release()
 	c.mu.Unlock()
 	close(c.messages)
 	close(c.done)
@@ -615,16 +613,14 @@ func (c *Conversation) endCircuit(now time.Time, cause error) {
 	for _, r := range c.pending {
 		c.unknown(r.put)
 	}
-	// the mailbox may have stored the sticky record and handed it out while the
-	// 01 was lost with its reply. The peer would refuse further copies by their
-	// number, open nothing and go stale. Without cover puts a seal shows at the
-	// entry, so a node that closes circuits must not call for one
-	if c.sticky != nil && !c.sticky.handshake && (c.cfg.CoverPuts || cause == ErrReplyTimeout) {
-		if c.sticky.body != nil {
-			c.giveBack(c.sticky.body)
-		}
-		c.sticky, c.again = nil, true
+	// the mailbox may have stored a record and handed it out while the 01 was
+	// lost with its reply. The peer would refuse further copies by their number,
+	// open nothing and go stale. Without cover puts a seal shows at the entry, so
+	// a node that closes circuits must not call for one before the keepalive
+	if c.cfg.CoverPuts || cause == ErrReplyTimeout {
+		c.takeOff()
 	}
+	c.nextRepeat()
 	c.n.unanswered.Add(uint64(len(c.pending)))
 	clear(c.pending)
 	c.pending, c.inflight = c.pending[:0], 0
@@ -699,25 +695,24 @@ func (c *Conversation) onDial(circ Circuit, err error) {
 func (c *Conversation) takeBody() *item {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.outbox) == 0 {
-		return nil
-	}
-	it := c.outbox[0]
-	c.outbox[0] = nil
-	c.outbox = c.outbox[1:]
-	return it
+	return c.outbox.take()
 }
 
-// a body whose record did not reach the mailbox goes back to its place by the
-// order of Send
+// a nil item is a dummy's
 func (c *Conversation) giveBack(it *item) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.ended {
-		return
+	if it != nil && !c.ended {
+		c.outbox.giveBack(it)
 	}
-	i, _ := slices.BinarySearchFunc(c.outbox, it.seq, func(x *item, seq uint64) int { return cmp.Compare(x.seq, seq) })
-	c.outbox = slices.Insert(c.outbox, i, it)
+}
+
+func (c *Conversation) forget(it *item) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if it != nil && !c.ended {
+		c.outbox.forget(it)
+	}
 }
 
 func allZero(b []byte) bool {
