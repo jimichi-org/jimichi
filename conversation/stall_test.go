@@ -273,7 +273,7 @@ func TestAFullReplyBufferEndsTheCircuitOnTheFirstLateTick(t *testing.T) {
 }
 
 // the far side closes right after its last replies, and the driver learns of it from
-// a failed send: the replies on their way are taken first
+// a failed send: the replies already read from the connection are taken first
 func TestRepliesBeforeAFailedSendAreTaken(t *testing.T) {
 	p := c25519(t)
 	h := newHub(t, p)

@@ -595,13 +595,13 @@ type view struct {
 	NeedsRecord, HSStored, Pending bool
 	Asked                          bool
 	StoredAt                       time.Time
-	Fetches                        int
+	Fetches, HeldUntil, Holds      int
 	Accepted, SID                  []byte
 	Offer                          offer
 	EI                             []byte
 	Parts, Taken                   assembly
 	SendSlots, RecvSlots           []byte
-	SendReady                      bool
+	SendReady, Doubted             bool
 	SendN, RecvN, RecvOpened       uint64
 	Seen                           []string
 	SeenNext                       int
@@ -617,8 +617,9 @@ func (s *Session) view() view {
 	v.Offer.recs = slices.Clone(s.offer.recs)
 	v.Parts, v.Taken = s.parts, s.taken
 	v.Parts.msg = bytes.Clone(s.parts.msg)
-	v.Asked = s.asked
+	v.Asked, v.Doubted = s.asked, s.doubted
 	v.StoredAt, v.Fetches = s.offer.storedAt, s.fetches
+	v.HeldUntil, v.Holds = s.heldUntil, s.holds
 	v.Accepted, v.SID = bytes.Clone(s.accepted), bytes.Clone(s.sid)
 	if s.send.slots != nil {
 		v.SendSlots = bytes.Clone(s.send.slots.Bytes())

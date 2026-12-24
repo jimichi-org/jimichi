@@ -961,7 +961,7 @@ data record), stale. The epoch grows with every change of session.
 | handshake record | kk1 is offered until the mailbox has stored it | kk2 is offered until the mailbox has stored it or the initiator's first record has arrived |
 | waiting | kk2 is awaited for 60 s from the moment kk1 was stored and for 7.5 min at most from the moment it was written, stored or not, by the wall clock or the running time of the host, whichever says so first, otherwise a new handshake with a fresh e_I | none |
 | copies | a kk2 equal byte for byte to the accepted one is a copy; any other kk2 is refused without a change of state | a kk1 equal byte for byte to the accepted one is a copy; a kk1 whose E_I is in the ring of the last 64 seen (filled after a successful Open, the oldest pushed out) is a replay |
-| new handshake | after going stale, or when the record numbers ran out | a fresh kk1 that opens replaces the session if there is none, it is unconfirmed or it is stale; otherwise it is refused |
+| new handshake | after going stale, or when the record numbers ran out | a fresh kk1 that opens replaces the session if there is none, it is unconfirmed or it is stale; otherwise it is refused, and no message is sealed until a record of the initiator opens or a new session comes. A part of a hybrid kk1 that is not whole yet does the same, but for 32 fetches more at most; each further part of it starts them over. The two together at most 3 times per epoch, since the mailbox picks the end |
 | first records | right after kk2 a data record (real or dummy): the confirmation for the responder; may answer an opened ask of the responder with a new record | real messages only after the confirmation, dummies at any time; every dummy before the confirmation carries an ask |
 | going stale | 450 answered fetches (90 s at a 200 ms period) without an opened record of the responder | the same without a record of the initiator; a stale responder seals nothing, so the initiator goes stale too and starts a handshake the responder will accept |
 
@@ -974,7 +974,7 @@ them:
 
 | Message | Authentication | Confidentiality | Rule |
 |---|---|---|---|
-| kk1 | 1: key-compromise impersonation (KCI), whoever holds the responder's key forges a kk1 in the initiator's name; replayable | 2 | no data; the ring catches a replay; KCI and a replay of an old kk1 outside the ring reset only a session that is absent, unconfirmed or stale: the data keys need se = DH(s_I, e_R), without them no confirmation comes, and a live session cannot be reset |
+| kk1 | 1: key-compromise impersonation (KCI), whoever holds the responder's key forges a kk1 in the initiator's name; replayable | 2 | no data; the ring catches a replay; KCI and a replay of an old kk1 outside the ring reset only a session that is absent, unconfirmed or stale: the data keys need se = DH(s_I, e_R), without them no confirmation comes, and a live session cannot be reset, only its messages wait: for the next record of the initiator, after a part of a hybrid kk1 for 32 fetches at most, up to 3 times per epoch |
 | kk2 | 2 | 4 | no data |
 | data | 2 | 5 | the ratchet on top |
 

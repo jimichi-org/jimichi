@@ -452,8 +452,8 @@ func TestALongRoundTripDoesNotWidenTheGap(t *testing.T) {
 // mailbox, which hands a record into each until the reply timeout. The first
 // reply lost is the one to the request of the step before the silence, which
 // has waited 50 ticks 49 steps in and ends the circuit on the step after, so 51
-// requests go unanswered, each with a
-// record: the backlog of 20 ticks away and what a adds outlast them. With
+// requests go unanswered, each with a record: the backlog of 20 ticks away and
+// what a adds outlast them. With
 // every 4 the queue takes all of a's puts and b loses those 51. Otherwise it
 // fills: two records in flight are refused and the mailbox stores the probe
 // twice, so one of the 51 is a copy and b loses 52. The session lives on

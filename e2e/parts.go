@@ -99,6 +99,8 @@ type assembly struct {
 	// of the whole records, to tell a copy from another record
 	hashes [partCount][]byte
 	msg    []byte
+	// its parts hold the messages back
+	holding bool
 }
 
 func newAssembly(e []byte) assembly {
@@ -265,6 +267,7 @@ func (s *Session) receivePart(rec []byte) (Event, error) {
 	}
 	s.parts.add(i, rec[partHeader:RecordSize-partTagSize], hash)
 	if !s.parts.whole() {
+		s.holdForParts()
 		return Event{Kind: EventPart}, nil
 	}
 	whole := s.parts

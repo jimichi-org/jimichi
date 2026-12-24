@@ -223,6 +223,111 @@ func TestResponderReplacesOnlyADeadSession(t *testing.T) {
 	})
 }
 
+// a fresh kk1 to a live session may mean that the initiator holds it no more: the
+// responder keeps the session and seals dummies only, until a record of the
+// initiator opens or the next kk1 brings a new session. A replay the ring knows and
+// a record that does not open change nothing either way
+func TestARefusedKK1HoldsRealRecords(t *testing.T) {
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		pr := newPair(t, p, Options{StaleFetches: 5})
+		pr.handshake(t)
+		pr.confirm(t)
+		held := func(when string, want bool) {
+			t.Helper()
+			_, err := pr.resp.Seal([]byte("m"))
+			if pr.resp.CanSealReal() == want || errors.Is(err, ErrNotReady) != want {
+				t.Fatalf("%s: a message held %v, want %v: %v", when, !pr.resp.CanSealReal(), want, err)
+			}
+			mustReceive(t, pr.ini, sealDummy(t, pr.resp), EventDummy)
+		}
+		held("a confirmed session", false)
+
+		stranger := message(t, newSession(t, p, pr.idI, pr.idR.Card(), Options{}))
+		wantErr(t, "a fresh kk1", feed(t, pr.resp, stranger), ErrRefusedHandshake)
+		if pr.resp.State() != StateConfirmed {
+			t.Fatalf("the session went %v", pr.resp.State())
+		}
+		held("after the refusal", true)
+		_, err := pr.resp.Receive(append([]byte{kindData}, make([]byte, RecordSize-1)...))
+		if err == nil {
+			t.Fatal("a forged record opened")
+		}
+		held("after a forged record", true)
+
+		mustReceive(t, pr.resp, sealDummy(t, pr.ini), EventDummy)
+		held("after a record of the initiator", false)
+		wantErr(t, "the same kk1", feed(t, pr.resp, stranger), ErrReplayedHandshake)
+		held("after a replay", false)
+
+		again := newSession(t, p, pr.idI, pr.idR.Card(), Options{})
+		wantErr(t, "another kk1", feed(t, pr.resp, message(t, again)), ErrRefusedHandshake)
+		for range 5 {
+			pr.resp.Fetched()
+		}
+		if pr.resp.State() != StateStale || !pr.resp.Held() {
+			t.Fatalf("a session gone %v holds the messages: %v", pr.resp.State(), pr.resp.Held())
+		}
+		last := newSession(t, p, pr.idI, pr.idR.Card(), Options{})
+		deliver(t, pr.resp, message(t, last))
+		if pr.resp.State() != StateEstablished || pr.resp.Held() {
+			t.Fatalf("the next session, %v, holds the messages: %v", pr.resp.State(), pr.resp.Held())
+		}
+		deliver(t, last, message(t, pr.resp))
+		mustReceive(t, pr.resp, sealDummy(t, last), EventDummy)
+		if !pr.resp.CanSealReal() || pr.resp.Held() {
+			t.Fatal("the hold outlived its session")
+		}
+	})
+}
+
+// each refused kk1 lets whoever forges or withholds them pick the moment the next
+// record of the initiator frees the messages, so an epoch has three such holds. The
+// fourth kk1 is refused all the same
+func TestRefusedKK1sHoldThreeTimesAnEpoch(t *testing.T) {
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		pr := newPair(t, p, Options{})
+		pr.handshake(t)
+		pr.confirm(t)
+		for i := range 5 {
+			kk1 := message(t, newSession(t, p, pr.idI, pr.idR.Card(), Options{}))
+			wantErr(t, "a fresh kk1", feed(t, pr.resp, kk1), ErrRefusedHandshake)
+			if got, want := !pr.resp.CanSealReal(), i < 3; got != want {
+				t.Fatalf("kk1 %d: held %v, want %v", i+1, got, want)
+			}
+			mustReceive(t, pr.resp, sealDummy(t, pr.ini), EventDummy)
+			if !pr.resp.CanSealReal() {
+				t.Fatalf("kk1 %d: held after a record of the initiator", i+1)
+			}
+		}
+	})
+}
+
+// the three holds are counted within an epoch: a session that comes after they are
+// spent has its own three
+func TestANewSessionHasItsOwnHolds(t *testing.T) {
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		pr := newPair(t, p, Options{StaleFetches: 5})
+		pr.handshake(t)
+		pr.confirm(t)
+		for epoch := range 2 {
+			for i := range 4 {
+				kk1 := message(t, newSession(t, p, pr.idI, pr.idR.Card(), Options{}))
+				wantErr(t, "a fresh kk1", feed(t, pr.resp, kk1), ErrRefusedHandshake)
+				if got, want := pr.resp.Held(), i < 3; got != want {
+					t.Fatalf("session %d, kk1 %d: held %v, want %v", epoch+1, i+1, got, want)
+				}
+				mustReceive(t, pr.resp, sealDummy(t, pr.ini), EventDummy)
+			}
+			for range 5 {
+				pr.resp.Fetched()
+			}
+			pr.ini = newSession(t, p, pr.idI, pr.idR.Card(), Options{})
+			pr.handshake(t)
+			pr.confirm(t)
+		}
+	})
+}
+
 // the ring holds the last Seen ephemeral keys: a replay inside it is refused,
 // the oldest falls out, and a full ring does not stop new handshakes
 func TestSeenRing(t *testing.T) {

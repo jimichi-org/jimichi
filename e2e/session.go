@@ -54,6 +54,13 @@ const (
 	exchangeCheck   = "e2e/check"
 	exchangeStep    = "e2e/step"
 	purposeStepKey  = "e2e/step/key"
+
+	// the mailbox picks the end of a hold, and a seal may show at that moment, so an
+	// epoch has few. An honest handshake takes one, two after a set that lost a part
+	maxHolds = 3
+	// two queues of the default depth: the other parts come as slowly as the
+	// initiator puts them
+	partFetches = 32
 )
 
 var (
@@ -65,7 +72,9 @@ var (
 
 	// Receive leaves the session as it was on any of these but one: a whole hybrid
 	// kk2 that does not open is ErrBad, starts a new handshake and changes the
-	// epoch. A refused kk1 that opened enters the ring of seen handshakes all the same
+	// epoch. A refused kk1 that opened enters the ring of seen handshakes all the same,
+	// and the responder seals no message until a record of the initiator opens, at
+	// most maxHolds times in an epoch
 	ErrCopy              = errors.New("e2e: copy of a record already taken")
 	ErrLate              = errors.New("e2e: record behind one taken later")
 	ErrWindow            = errors.New("e2e: record past the last number")
@@ -123,7 +132,8 @@ const (
 	EventMessage
 	EventDummy
 	EventSession
-	// a part of a handshake message: nothing of the session changed
+	// a part of a handshake message: the session is as it was, and a confirmed
+	// responder holds its messages for a while
 	EventPart
 )
 
@@ -235,9 +245,16 @@ type Session struct {
 	stale       bool
 	needsRecord bool
 	asked       bool
-	sid         []byte
-	send, recv  chain
-	fetches     int
+	// a responder refused a fresh kk1 that opened, and no record of the initiator
+	// has opened since: it may hold this session no more
+	doubted bool
+	// a part of a kk1 says the same until that many fetches
+	heldUntil int
+	// how many times this epoch either has begun
+	holds      int
+	sid        []byte
+	send, recv chain
+	fetches    int
 
 	seen ring
 
@@ -424,8 +441,8 @@ func (s *Session) drop() {
 	s.recv.release()
 	s.offer, s.accepted, s.sid = offer{}, nil, nil
 	s.eI, s.parts, s.taken = nil, assembly{}, assembly{}
-	s.established, s.confirmed, s.stale, s.needsRecord, s.asked = false, false, false, false, false
-	s.fetches = 0
+	s.established, s.confirmed, s.stale, s.needsRecord, s.asked, s.doubted = false, false, false, false, false, false
+	s.fetches, s.heldUntil, s.holds = 0, 0, 0
 }
 
 func (s *Session) restart() {
@@ -508,12 +525,51 @@ func (s *Session) canSeal(real bool) error {
 		return ErrNotReady
 	case s.stale:
 		return ErrStale
-	case real && s.role == RoleResponder && !s.confirmed:
+	case real && s.role == RoleResponder && (!s.confirmed || s.held()):
 		return ErrNotReady
 	case s.send.n >= lastNumber:
 		return ErrExhausted
 	}
 	return nil
+}
+
+// Held tells if a refused kk1 or a part of one holds the messages of a responder,
+// whether the session has gone stale since or not. A stale session takes the kk1
+// once it is whole, so there the parts hold for as long as the rest takes
+func (s *Session) Held() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held() || s.role == RoleResponder && s.stale && s.parts.e != nil
+}
+
+func (s *Session) held() bool { return s.doubted || s.fetches < s.heldUntil }
+
+// a responder with a live session refused a kk1
+func (s *Session) doubt() {
+	if !s.held() {
+		if s.holds >= maxHolds {
+			return
+		}
+		s.holds++
+	}
+	s.doubted = true
+}
+
+// a part of a kk1 that is not whole yet. Another kk1 costs a hold even during
+// one, or parts of two that never become whole could take turns without end
+func (s *Session) holdForParts() {
+	if !s.confirmed || s.stale || s.doubted {
+		return
+	}
+	if !s.parts.holding || !s.held() {
+		if s.holds >= maxHolds {
+			return
+		}
+		s.holds++
+		s.parts.holding = true
+	}
+	// the reply with this part counts as a fetch too
+	s.heldUntil = s.fetches + 1 + partFetches
 }
 
 func (s *Session) Seal(body []byte) ([]byte, error) {
@@ -722,6 +778,7 @@ func (s *Session) receiveKK1(rec []byte) (Event, error) {
 func (s *Session) answer(hs *noise.HandshakeState, tag []byte, write func() ([][]byte, error)) error {
 	s.seen.add(tag)
 	if s.established && s.confirmed && !s.stale {
+		s.doubt()
 		return ErrRefusedHandshake
 	}
 	reply, err := write()
@@ -848,7 +905,10 @@ func (s *Session) receiveData(rec []byte) (Event, error) {
 	}
 	c.opened |= 1
 	c.n = n + 1
-	s.fetches, s.stale = 0, false
+	// an initiator that starts over puts its kk1 behind its last record, so from a
+	// mailbox that keeps the order one that opens now shows the kk1 or its part to be
+	// a replay
+	s.fetches, s.heldUntil, s.stale, s.doubted = 0, 0, false, false
 	if s.role == RoleResponder {
 		s.confirmed = true
 		// the initiator holds kk2 if it sealed under the session

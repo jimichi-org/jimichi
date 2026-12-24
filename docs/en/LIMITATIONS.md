@@ -535,6 +535,15 @@ English | [Русский](../ru/LIMITATIONS.md)
     of its circuit, which ends the circuit: up to 2 asks per epoch;
   - at the same responder with messages waiting, by the mailbox, which holds back the initiator's
     records: the responder seals the first message on the tick after it opens one, with no ask;
+  - at a confirmed responder with messages waiting, by the mailbox, which hands out a kk1 or a part of one it
+    withheld before: the messages then wait and are sealed from the next record of the initiator on, which the
+    mailbox holds back, and after a part from the 32nd reply on: up to 3 times per epoch;
+  - at the same responder after 90 s in which no reply told the outcome of a put, by the mailbox or a node of
+    its circuit: the messages are sealed from the 32nd reply after that on, which either can hold back: at
+    most once in 90 s, with no limit per epoch;
+  - at a stale responder, by the mailbox, which hands out a record of the initiator it held back: the next
+    record is sealed on the tick after it opens, a message or an overdue keepalive, at most once per 90 s of
+    withheld records;
   - at either side with messages in flight, by the mailbox, which refuses their puts: one new seal per
     refusal, and the message that waits longest then goes as copies, so nothing more is sealed until the
     mailbox stores it or until 30 s after the last sealed record, when it is sealed anew: one more seal
@@ -555,8 +564,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   A spoiled reply and a closed circuit call for no seal of a waiting record at their moment, a message or a
   dummy: the same bytes go out again until 01 or the keepalive (ARCHITECTURE, subsection "Conversation",
   Unknown outcome). A dummy gets a new record in its place as a message does, so the number of new records
-  does not tell them apart. Marks from asks and answers are thus bounded per epoch, from refusals by the
-  messages the mailbox stores in between or the 30 s the copies last, from held replies by the 10 s each
+  does not tell them apart. Marks from asks, answers and old kk1s are thus bounded per epoch, from refusals by
+  the messages the mailbox stores in between or the 30 s the copies last, from held replies by the 10 s each
   takes, from copies by the same 30 s, and from messages that wait behind copies by the number of messages;
   marks on both sides still link the two entries. With cover puts, the default, a record is sealed on every
   tick while the session can seal: the ticks of a handshake and of a stale session seal nothing, nor do
@@ -597,15 +606,45 @@ English | [Русский](../ru/LIMITATIONS.md)
   ([#84](https://github.com/jimichi-org/jimichi/issues/84)). A confirmed session survives any number of
   such circuits, and with -cover-puts=false circuits closed before the reply timeout and late replies as
   well: copies end 30 s after the last sealed record. If the requests do not reach the mailbox either, the
-  peer goes stale after 90 s, and some messages are lost until a new handshake: a stale initiator starts one,
-  a confirmed responder refuses it until it goes stale itself, and what it seals before that is lost
-  (ARCHITECTURE, subsection "Conversation").
+  peer goes stale after 90 s: a stale initiator starts a new handshake, and a confirmed responder refuses it
+  until it goes stale itself. The messages of the responder wait for the new session, up to about 4 min from
+  its return (ARCHITECTURE, subsection "Conversation").
+- A message stored under a session the initiator holds no more is lost, and its sender does not learn of it
+  ([#84](https://github.com/jimichi-org/jimichi/issues/84)). It happens in these cases:
+  - an initiator restarted under the same identity loses what the responder sealed or put as a
+    copy before the new kk1 reached it, and with cover puts one message more, if the mailbox had refused it:
+    its copies go on after the kk1;
+  - a restarted responder loses what the initiator sealed before it went stale, up to 90 s of messages;
+  - a responder back within about a round trip of the 90 s without the mailbox may have a message on its way
+    when the initiator goes stale;
+  - with a queue deeper than the default 16 a responder back after 90 s without the mailbox may seal messages
+    before it comes to the kk1 behind the old records;
+  - a responder back while the initiator, gone stale meanwhile, has no circuit itself may seal messages after its
+    32 replies: the full queue had no room for the kk1, and the initiator lost its circuit before there was any;
+  - a responder whose 32 periods are shorter than a period of the initiator and two round trips (at 200 ms, a
+    round trip above 3 s) may seal messages before the kk1, or its next part, reaches it;
+  - a mailbox can have messages sealed under such a session: when it has made them wait 3 times in an epoch by
+    old kk1s, or when it withholds a data record of the initiator and hands it out after the new kk1. It can drop
+    them as well.
+- A step of the wall clock counts as time that passed. After one forwards by 30 s or more a side without cover
+  puts seals its next record on the next tick, and after one by 90 s or more the messages of a
+  responder wait for 32 replies, 6.4 s at 200 ms and 96 s at 3 s. Whoever can set the clock of the host, over
+  NTP without authentication for one, picks that moment. A step backwards changes neither, since the running
+  time counts as well (ARCHITECTURE, subsection "Conversation").
 - There are no guard nodes: a client without -peer draws a fresh entry for every circuit, a -peer
   client one for every process (its rebuilds go through the same entry). One chain has a rogue
   entry and a rogue exit with probability p = k(k-1)/(N(N-1)), 0.1 for two rogue nodes of five
   (EXPERIMENT, block 3). Over c independent draws (circuits, or processes for a -peer client) the
   chance that at least one had both is 1 - (1 - p)^c, which grows towards one with every restart
   of the client.
+- Only the exit notices a loss at the start of a circuit: every other node takes the first forward
+  counter as it comes, and from then on a gap closes the circuit. A rogue entry can remove the
+  first k cells, and a rogue exit reads k from the first counter it gets and answers the missing
+  cells itself: with cover to a client without -peer, with forged mailbox replies to a -peer client,
+  whose tags start at 0 on every circuit. Neither the honest middle hop nor the client then closes the
+  circuit. Such a pair holds both ends and can link the circuit by time without this; here it gets
+  an exact link that does not depend on -period. Closing it takes a first counter that both ends
+  of every link derive, a change of the wire format that is not made.
 - A node keeps a peer's descriptor until it expires. After a peer restarts, the mirror serves its
   previous bundle for up to the descriptor lifetime (20 min), and circuits through that peer fail
   at setup: the new process holds another link key and does not pass the link handshake. A

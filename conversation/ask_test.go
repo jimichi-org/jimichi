@@ -427,12 +427,12 @@ func (n *testNet) silence(pr *testPeer) *int {
 // a circuit that goes silent is noticed only by the reply timeout. Hand
 // trace: the confirming record is handed out on step 6 in the reply to the
 // request of step 5, which has waited 50 ticks on 55 and ends the circuit on 56,
-// the second tick that finds it late; the rebuild waits 5
-// ticks, step 61, and from the first tick on the new circuit, 62, the trace
-// is the one of TestALostConfirmingRecordIsAskedFor from its step 13: ping on
-// 68, 62 ticks or 12.4 s after the loss. With the first ask hidden from the
-// initiator the trace is the one of TestALostAskIsAskedAgain: ping on 120,
-// 114 ticks or 22.8 s after the loss
+// the second tick that finds it late; the rebuild waits 5 ticks, step 61, and
+// from the first tick on the new circuit, 62, the trace is the one of
+// TestALostConfirmingRecordIsAskedFor from its step 13: ping on 68, 62 ticks or
+// 12.4 s after the loss. With the first ask hidden from the initiator the trace
+// is the one of TestALostAskIsAskedAgain: ping on 120, 114 ticks or 22.8 s after
+// the loss
 func TestASilentCircuitAddsTheReplyTimeout(t *testing.T) {
 	for _, c := range []struct {
 		name  string

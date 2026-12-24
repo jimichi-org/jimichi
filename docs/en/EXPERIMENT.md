@@ -1083,19 +1083,23 @@ counter is in the nonce of the layer as well. Therefore:
   the client sees this in flow_closed and broken_flows, while the count of circuits closed by a
   node is not a sign of it;
 - forward, a participating node that breaks the counter order (a drop or a copy without
-  renumbering) closes the circuit at the next node: relay_broken_circuits; renumbering after a drop
-  does not pass the layer at the next node: the cell is dropped (relay_dropped_cells), the circuit
-  does not close, but the forward flow stops;
+  renumbering) closes the circuit at the next node once that node has taken a cell of the circuit:
+  relay_broken_circuits; renumbering after a drop does not pass the layer at the next node: the
+  cell is dropped (relay_dropped_cells), the circuit does not close, but the forward flow stops;
 - backward, nodes open no layer and check only the counter: a gap or a copy closes the circuit at
   the next node (relay_broken_circuits), or at the client when the entry breaks the order; a
   renumbered cell does not open at the client, and the client closes the circuit (flow_closed).
 
-These are visible refusals, not a covert mark. A packet lost on the line does not drop a cell: TCP
-retransmits it, and for a mark it is the same delay. There is no separate series of marks by drop.
-Only a delay that keeps the order can stay covert; that is what the block measures, against nodes
-sending on their own clocks (the periods in the table below). At a period of 75 ms the circuits
-closed in every run, with the mark and in sham alike: this is availability loss from the node
-period, not a trace of the mark (table below).
+These are visible refusals, not a covert mark, with one exception. The first forward cell sets the
+counter at every node but the exit, so only the exit notices cells the entry dropped before any had
+passed, and an entry and an exit that are rogue together share their number without a refusal
+(LIMITATIONS). Such a pair holds both ends of the circuit; the block does not measure it. A packet
+lost on the line does not drop a cell: TCP retransmits it, and for a mark it is the same delay.
+There is no separate series of marks by drop. Past the start of a circuit only a delay that keeps
+the order can stay covert; that is what the block measures, against nodes sending on their own
+clocks (the periods in the table below). At a period of 75 ms the circuits closed in every run,
+with the mark and in sham alike: this is availability loss from the node period, not a trace of the
+mark (table below).
 
 The synchronous lab wrapper delays encrypted frames of one selected client-entry connection,
 after encryption and before the entry completed-frame tap. It bypasses handshake bytes and
