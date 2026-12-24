@@ -367,12 +367,36 @@ func TestBenchPairsTheEndToEndHandshakes(t *testing.T) {
 	}
 }
 
+// BenchmarkVKO as crypto/gost names it: the samples stay by call, the deviations
+// 7, 9, 8 have the median 8, and a suite alone has no pair
+func TestBenchKeepsTheSpreadOfTheAgreement(t *testing.T) {
+	packages, err := benchPackages("crypto/gost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pkg, leaf = "github.com/jimichi-org/jimichi/crypto/gost", "BenchmarkVKO/gost/scalar=randomised/key=dense"
+	call := func(ns, sd string) string {
+		return "goos: linux\npkg: " + pkg + "\n" + leaf + " \t 5 \t " + ns + " ns/op \t " + sd + " sd-ns/op \t 64 B/op \t 2 allocs/op\nok  \t" + pkg + "\t0.1s\n"
+	}
+	rep, err := summariseBench(parsedCalls(t, call("300", "7"), call("100", "9"), call("200", "8")), packages, 22*time.Minute, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Rows) != 1 || len(rep.SuiteRatio)+len(rep.KEMRatio)+len(rep.MlockRatio)+len(rep.KeysRatio) != 0 {
+		t.Fatalf("%s", encode(t, rep))
+	}
+	row := rep.Rows[0]
+	if row.Name != leaf || row.Suite != "gost" || !slices.Equal(row.SamplesNs, []float64{300, 100, 200}) || row.OtherMedians["sd-ns/op"] != 8 {
+		t.Fatalf("%s", encode(t, row))
+	}
+}
+
 func TestBenchPackagesFlag(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "call-1.txt"), []byte(handshakeCall(100, 300, true)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for list, want := range map[string]int{"link,crypto/suite": 0, "link,mailbox": 2, "link,link": 2, "": 2, "relay,wire": 1} {
+	for list, want := range map[string]int{"link,crypto/suite": 0, "crypto/gost": 1, "link,mailbox": 2, "link,link": 2, "": 2, "relay,wire": 1} {
 		var out, errOut bytes.Buffer
 		if code := command([]string{"-set", "bench", "-bench-in", dir, "-bench-packages", list, "-rev", testRev, "-out", t.TempDir()}, &out, &errOut); code != want {
 			t.Errorf("%q: exit %d, want %d; stderr %q", list, code, want, errOut.String())

@@ -286,7 +286,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	perfSetupGap := fs.Duration("perf-setup-gap", 10*time.Millisecond, "perf set: pause of the setup part between the close of a circuit and the next one, 0..1s")
 	perfQuiet := fs.Duration("perf-quiet", time.Second, "perf set: each of the two quiet windows around a run, where foreign work is measured")
 	benchIn := fs.String("bench-in", "", "bench set: directory of call-<k>.txt files, one go test call each")
-	benchPkgs := fs.String("bench-packages", defaultBenchPackages, "bench set: packages every call must hold, out of relay, wire, link, crypto/suite, e2e")
+	benchPkgs := fs.String("bench-packages", defaultBenchPackages, "bench set: packages every call must hold, out of relay, wire, link, crypto/suite, crypto/gost, e2e")
 	benchGrace := fs.Duration("bench-grace", 22*time.Minute, "bench set: time a node holds two onion keys per rotation")
 	benchRotate := fs.Duration("bench-rotate", time.Hour, "bench set: onion key rotation period")
 	hostLoad := fs.String("host-load", "", "main, rates, paced, cover, conversation, silent, events and trace sets: the hostload-v1 record of scripts/hostload.ps1, read after the last run")

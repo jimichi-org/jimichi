@@ -28,7 +28,10 @@ const (
 	ukmSize   = 8
 )
 
-var errUKMSize = errors.New("gost: ukm must be 8 bytes")
+var (
+	errUKMSize    = errors.New("gost: ukm must be 8 bytes")
+	errZeroScalar = errors.New("gost: private key is a multiple of the group order")
+)
 
 // tc26 paramSetA: the 256-bit twisted Edwards curve TC26 recommends for new
 // protocols; its cofactor of 4 is cleared inside VKO
@@ -294,11 +297,42 @@ func vko(c *gost3410.Curve, priv, peerPub, ukm []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	kek, err := prv.KEK2012256(pub, u)
+	scalar, err := randomScalar(c, prv.Key)
+	if err != nil {
+		return nil, err
+	}
+	defer wipe(scalar)
+	kek, err := (&gost3410.PrivateKey{C: c, Key: scalar}).KEK2012256(pub, u)
 	if err != nil {
 		return nil, fmt.Errorf("gost: vko: %w", err)
 	}
 	return kek, nil
+}
+
+// k + r*q, another number for the same key at every call: q times a point is in
+// the subgroup of order 4, which the cofactor of VKO clears. q is 2^254 plus a
+// number of 124 bits, so a 64-bit r would leave the upper bits of k as they are;
+// with r as wide as the field and q odd the low 256 bits of the sum are uniform.
+// The fixed bit above r keeps the length of the sum the same
+func randomScalar(c *gost3410.Curve, k *big.Int) (*big.Int, error) {
+	// the sum would be a non-zero number for a key that is zero modulo q
+	if k.Sign() == 0 {
+		return nil, errZeroScalar
+	}
+	size := c.PointSize()
+	raw, err := secmem.New(size + 1)
+	if err != nil {
+		return nil, err
+	}
+	defer raw.Release()
+	if _, err := io.ReadFull(rand.Reader, raw.Bytes()[:size]); err != nil {
+		return nil, fmt.Errorf("gost: read random: %w", err)
+	}
+	raw.Bytes()[size] = 1
+	r := littleEndian(raw.Bytes())
+	defer wipe(r)
+	sum := new(big.Int).Mul(r, c.Q)
+	return sum.Add(sum, k), nil
 }
 
 // a 64-bit factor: RFC 7836 allows up to half the public key size, and a wider

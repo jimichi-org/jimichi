@@ -2627,8 +2627,11 @@ Changed after this series ([#139](https://github.com/jimichi-org/jimichi/issues/
   at a node do not include this.
 - Hash of both suites erases the copies of its input after every call. A setup at a node hashes its
   transcript, so the rows of setup at a node do not include this either.
-- New benchmarks: BenchmarkDeliver (mailbox), BenchmarkRecordSeal, BenchmarkPrepare and
-  BenchmarkRecordOpen (e2e),
+- VKO of the GOST suite multiplies by `k + r·q` with a new r at every call ([#60](https://github.com/jimichi-org/jimichi/issues/60),
+  CRYPTO, "Libraries"), a number about twice as long as the key. The GOST rows of setup at a node, the
+  model s̄ and the GOST/c25519 ratio of a setup describe the multiplication by the key itself.
+- New benchmarks: BenchmarkVKO (crypto/gost), BenchmarkDeliver (mailbox), BenchmarkRecordSeal,
+  BenchmarkPrepare and BenchmarkRecordOpen (e2e),
   BenchmarkTick (conversation, a fake circuit), BenchmarkSecretDo (secmem), BenchmarkVaultOpen
   (vault). The cost of Secret on the tick of a client comes from a pair of builds without and with
   the experiment under `-keymem all`.
@@ -2647,14 +2650,15 @@ keys and the chaining of two agreements, the key from a password and the pair fr
 both suites (crypto/suite), the three ML-KEM-1024 operations on c25519 only (crypto/suite,
 BenchmarkKEM: each apart, encapsulation with the parsing of ek, decapsulation with the expansion of
 the seed; there is no recorded series), the setup at a node with one and with two onion keys (relay)
-and the layer operations of a cell by position (wire) on both suites, the KK handshake and one
+and the layer operations of a cell by position (wire) on both suites, VKO by key in its plain and its
+randomised form on GOST only (crypto/gost, BenchmarkVKO), the KK handshake and one
 record of the hash ratchet on both suites (e2e), one side of an NN, an NK and a KK link handshake (link,
 BenchmarkHandshake) and the price of garbage under a valid header (BenchmarkHandshakeGarbage). The set `cmd/lab -set perf` measures, by the explicit setup part, the setup
 of a circuit, the latency of
 chains of one node and more, the throughput of a chain at saturation, a node on pinned CPUs and,
 by the explicit middle part, the middle of a three-node chain,
 both suites in one invocation, with memory locking and without; `cmd/lab -set bench` summarises
-go test -bench calls of the relay and wire packages, and of link, crypto/suite and e2e when
+go test -bench calls of the relay and wire packages, and of link, crypto/suite, crypto/gost and e2e when
 `-bench-packages` names them. Numbers are published only from a recorded series.
 
 The benchmark of the link handshake is `BenchmarkHandshake/<suite>/<nn|nk|kk>/kem=<none|mlkem1024>/side=<initiator|responder>/keymem=<level>`,
@@ -2671,6 +2675,7 @@ more than three layers into a setup cell, so the block has no level above three 
 | Measured | How |
 |---|---|
 | Key agreement | go test -bench, nanoseconds per operation, GOST against X25519 |
+| Spread of the VKO time | go test -bench (BenchmarkVKO), GOST only: by key and from call to call, the plain form against the randomised one; planned, subsection "Spread of the VKO time" |
 | Setup at a node | BenchmarkSetupAtNode (relay), `<suite>/keys=1/keymem=<level>`, `keys=2/layer=current` and `keys=2/layer=previous`: nanoseconds, bytes and allocations of one setup s_k with k live onion keys, that is the ring opening the layer under every live key, the hop key and the release of the cell key, with no link, extension or network; with an identity key; the cell of a one-node setup, the longest layer. With two keys the ring tries both to the end, and a wrong key fails only at the AEAD. Bytes and allocations count the Go heap only: secmem buffers off the heap are not in them |
 | Setup during the grace period | a model, not a measurement: s̄ = (1 - d) s_1 + d s_2, d = (TTL + Skew)/R, s_2 the mean of the setup medians under the current and under the previous key, that is the setups of the grace period split evenly between the keys; on the testbed TTL is 20 minutes, Skew 2 minutes, R 1 hour, d = 22/60. It holds when setups arrive evenly, and `-set bench` writes it with the label model_uniform_arrivals. The testbed clients build their circuits at start, so s̄ describes a node with even setups, not the testbed |
 | Layer operations | nanoseconds, bytes and allocations per cell, by position: the client BenchmarkSeal `hops=1, 2, 3` with the full payload MaxPayload(h) and BenchmarkOpenExit `hops=3`; the entry and the middle BenchmarkPeel `pos=entry, middle`; the exit BenchmarkOpenLast and BenchmarkSealReply with a reply of 128 bytes; the middle and the entry on the way back BenchmarkWrap `pos=middle, entry`. Link encryption, system calls and node mutexes are not in it; the random refill inside Peel and Wrap is; in this series (revision 7435107) OpenLast went through Peel with the refill, the current code has none in OpenLast |
@@ -2926,6 +2931,31 @@ run.
   and node. A failed condition leads to a recorded revision before the series, not to tuned
   thresholds.
 
+#### Spread of the VKO time
+
+Status: the benchmark is implemented, the measurement is planned ([#60](https://github.com/jimichi-org/jimichi/issues/60)); there are
+no numbers yet.
+
+| Property | Value |
+|---|---|
+| leaf | `BenchmarkVKO/gost/scalar=<plain\|randomised>/key=<sparse\|middle\|dense>` (crypto/gost): one agreement with the point checks, without the KDF of Agree |
+| forms | randomised is the VKO of the provider, with the draw of r and its secmem buffer; plain multiplies by the key itself and exists only in the test file |
+| keys | three fixed keys of 254 bits whose k - 1, the number gogost goes over bit by bit, has 1, 127 and 253 bits set: the same doublings, a different number of additions |
+| spread by key | in every form the ratios dense/sparse and middle/sparse of the mean time (ns/op) within one call of go test; independence of the key gives 1 |
+| spread from call to call | the standard deviation of the time of one agreement within a leaf, `sd-ns/op`; in the randomised form the number of additions varies from call to call, so it is not expected to fall |
+| price | the ratio randomised/plain at the same key |
+| calls | 30 calls of go test, set before the pilot, under the conditions of the benchmarks of this block |
+| conclusion | an estimate: the median over calls with the order-statistic interval at 0.95, no verdict. A ratio near 1 is not constant time: it says that the mean over many calls does not tell these three keys apart on this host |
+
+```
+go test -run '^$' -bench '^BenchmarkVKO$' -benchmem -cpu 1 -count 1 ./crypto/gost
+lab -set bench -bench-packages crypto/gost -bench-in <directory> -rev <sha>
+```
+
+The report keeps the samples of every leaf by call (samples_ns) and the deviation in other_medians; the
+ratios between keys and between forms are computed from samples_ns. The time is taken inside the process
+around the agreement, not from the responses of a node over a network.
+
 #### The price of the hybrid link
 
 The method and the size are written before the pilot ([#271](https://github.com/jimichi-org/jimichi/issues/271)),
@@ -3018,6 +3048,7 @@ Not measured in block 6:
 - latency under a network profile is measured by the latency part alone (`-net`, section "Network profiles"); chain and node only under lan;
 - the rate of setups under load, parallel setups and a setup under a network profile;
 - the price of the hybrid link: the method is written, there is no series yet;
+- the spread of the VKO time: the method is written, there is no series yet;
 - the exit into a mailbox;
 - the testbed under a cgroup quota;
 - the contributions of offheap, dontdump and zero one by one;
