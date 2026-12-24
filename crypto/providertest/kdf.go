@@ -27,7 +27,8 @@ var purposes = []struct {
 	{"noise/split/i2r", 32},
 	{"noise/split/r2i", 32},
 	{"e2e/step/key", 32},
-	{"e2e/step/next", 32},
+	{"e2e/tree/left", 32},
+	{"e2e/tree/right", 32},
 }
 
 func testAgreeMatches(t *testing.T, p jcrypto.CryptoProvider) {
@@ -443,7 +444,8 @@ var golden = map[jcrypto.Suite]goldenSuite{
 			{0, "noise/split/i2r", 32, "4006dc382df7bfd66af19b2425c30eb7ea8f89f1178ea0ec1c345caa518d8131"},
 			{0, "noise/split/r2i", 32, "43c0eda0ca427224acff4f2ecf247c4f3f41eff77aea8a14660385a2871e0b3e"},
 			{0, "e2e/step/key", 32, "d0c7990fea65435b8469344ec77b8d9797a31aafcfbcf83b26687870159b3e62"},
-			{0, "e2e/step/next", 32, "ae3cb7c681bb463b02bdb6c0174e462f7fc2690bcf06536d696f9d17ed1a561b"},
+			{0, "e2e/tree/left", 32, "16ea2193454d38a416b50ced15cbc5dbeb3f252972e32f359d7e378769e644e6"},
+			{0, "e2e/tree/right", 32, "df5a4ce630e059770483561509714ccd0e73c7cc61f8848ca0e0f0c783e76cf3"},
 			{0, "vault/volume", 32, "2c88ac778d6ca442cc431aabfffa1af4b79a1a16bee9466c6574307bf7dd45e5"},
 			{0, "vault/block", 32, "5bea69eb3a4bfebfbbdf02e3be453a607c0f69f560dc429b8daaec8d7b746b27"},
 			{0, "vault/fetch", 16, "a14982a057a14f8540f95d11c9480ef0"},
@@ -498,7 +500,8 @@ var golden = map[jcrypto.Suite]goldenSuite{
 			{0, "noise/split/i2r", 32, "82a42337deef54b305929d8252a152fb75010b0af92998913879b88befdd13d9"},
 			{0, "noise/split/r2i", 32, "2f3efa57b0ed0e92b139166e140f761e388d41ae06c3e334aaa7668d6aa72f41"},
 			{0, "e2e/step/key", 32, "5385109422b7f4640bff01aa5bc25be26b1d30314f25ad388667b71529e9c8be"},
-			{0, "e2e/step/next", 32, "a2e56a5acb5e267c22c73a78fcd4f33654c1b605cee9f8a9cc3249ef121de007"},
+			{0, "e2e/tree/left", 32, "652a8cdac6b35e28c523daa0e5b730fde4e960f43e2ea60b940e5633f6e80a09"},
+			{0, "e2e/tree/right", 32, "4ede23f2081cf3826ad2c42a568c3c582abf6b139a28da62c231677fc403e087"},
 			{0, "vault/volume", 32, "4a7013c01faea9ead9beff52a1dec029f7f64e14ac65cca411b4de5c8823793b"},
 			{0, "vault/block", 32, "398ed2635105b845c2677bb8d974ac93e54c5e7fe14b267a034b8fb0c68badcc"},
 			{0, "vault/fetch", 16, "fa0ce63f3fca53aff918932c3ce6a3a9"},

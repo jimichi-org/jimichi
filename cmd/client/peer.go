@@ -35,8 +35,8 @@ const (
 
 	// a client at its peak locks about 19 pages, 20 on GOST, whose MixKey
 	// holds its seed and its output at once: the circuit and its link about 9,
-	// the identity and F 2, a handshake up to 5, the ratchet up to 3;
-	// about 22 on c25519 while a hybrid entry link is rebuilt. With
+	// the identity and F 2, a session up to 8, its two key trees and a handshake
+	// over them; about 22 on c25519 while a hybrid entry link is rebuilt. With
 	// -vault a draft not yet written adds its key and buffer, and a write while
 	// the session runs the key and the buffer of its read back: 23 at most, 24
 	// on GOST, since the first write comes before the pairing. The hybrid link
@@ -360,7 +360,8 @@ func checkPeer(p jcrypto.CryptoProvider, f peerFlags) (addrs []string, exit int,
 	if err := checkNodes(p, addrs, f.hops, f.infoPort); err != nil {
 		return nil, 0, err
 	}
-	switch minRate := conversation.MinRate(conversation.DefaultReplyTimeout); {
+	minRate, maxRate := conversation.MinRate(conversation.DefaultReplyTimeout), conversation.MaxRate(conversation.DefaultStaleAfter)
+	switch {
 	case f.hops < 2:
 		return nil, 0, fmt.Errorf("-hops %d: -peer needs at least 2, or the mailbox would be the entry", f.hops)
 	case f.mode != "fixed":
@@ -369,6 +370,8 @@ func checkPeer(p jcrypto.CryptoProvider, f peerFlags) (addrs []string, exit int,
 		return nil, 0, errors.New("-cover: -peer sends one request per tick and no cover cells besides")
 	case f.rate < minRate:
 		return nil, 0, fmt.Errorf("-rate %v: want at least %v, the requests sent while one waits %v for its reply must fit the reply buffer", f.rate, minRate, conversation.DefaultReplyTimeout)
+	case f.rate > maxRate:
+		return nil, 0, fmt.Errorf("-rate %v: want at most %v, a silent circuit must be replaced before the contact goes stale", f.rate, maxRate)
 	case f.jitter < 0 || f.jitter >= f.rate:
 		return nil, 0, fmt.Errorf("-jitter %v: want at least 0 and below -rate %v", f.jitter, f.rate)
 	case len(f.message) > maxText:

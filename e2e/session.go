@@ -1,6 +1,6 @@
 // Package e2e is the end-to-end layer between two clients: contact cards, the
-// KK handshake over package noise, a hash ratchet per direction and the rules
-// that let a session recover without an operator.
+// KK handshake over package noise, a tree of record keys per direction and the
+// rules that let a session recover without an operator.
 package e2e
 
 import (
@@ -23,7 +23,6 @@ const (
 	InnerSize  = 371
 	MaxBody    = 368
 	QueueSize  = 16
-	MaxSkip    = 64
 )
 
 const (
@@ -48,12 +47,13 @@ const (
 	// the last number a sender seals is one below; no record takes it
 	lastNumber = math.MaxUint32
 
-	handshakeName   = "e2e/kk"
-	prologueVersion = 0x01
+	handshakeName = "e2e/kk"
+	// 0x01 derived the record keys from a hash chain: without a change here the
+	// two versions would shake hands and open no record of each other
+	prologueVersion = 0x02
 	exchangeCheck   = "e2e/check"
 	exchangeStep    = "e2e/step"
 	purposeStepKey  = "e2e/step/key"
-	purposeStepNext = "e2e/step/next"
 )
 
 var (
@@ -67,7 +67,7 @@ var (
 	// opened enters the ring of seen handshakes all the same
 	ErrCopy              = errors.New("e2e: copy of a record already taken")
 	ErrLate              = errors.New("e2e: record behind one taken later")
-	ErrWindow            = errors.New("e2e: record too far ahead")
+	ErrWindow            = errors.New("e2e: record past the last number")
 	ErrBad               = errors.New("e2e: record does not open")
 	ErrRefusedHandshake  = errors.New("e2e: fresh handshake while a confirmed session is live")
 	ErrReplayedHandshake = errors.New("e2e: handshake seen before")
@@ -167,7 +167,10 @@ type Stats struct {
 
 type chain struct {
 	dir byte
-	ck  *secmem.Buffer
+	// the held nodes of the key tree, see tree.go
+	slots *secmem.Buffer
+	// on the sending chain only: slot 32 holds the leaf of n
+	ready bool
 	// the next number to seal, or the next one expected
 	n uint64
 	// bit i: number n-1-i opened
@@ -177,8 +180,8 @@ type chain struct {
 }
 
 func (c *chain) release() {
-	if c.ck != nil {
-		c.ck.Release()
+	if c.slots != nil {
+		c.slots.Release()
 	}
 	*c = chain{}
 }
@@ -492,11 +495,10 @@ func (s *Session) SealDummy() ([]byte, error) {
 	return s.sealInner(s.dummyFill(), false)
 }
 
-// Discard does the work of SealDummy under a key off the chain and erases the
-// output, so a drain slot costs what the tick would have. It takes no number:
-// the receiver keeps no skipped keys, and numbers missing on top of records
-// lost at the mailbox would run it out of its window. Whatever a seal settles
-// stays open
+// Discard does the work of SealDummy under a key no record takes and erases
+// the output, so a drain slot costs what the tick would have. It takes no
+// number: one missing would count as a lost record at the receiver. Whatever a
+// seal settles stays open
 func (s *Session) Discard() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -519,7 +521,7 @@ func (s *Session) dummyFill() func(inner []byte) {
 var newInner = func() []byte { return make([]byte, InnerSize) }
 
 // the record leaves the call, so it is allocated before Secret with room for
-// the whole seal; the plaintext fill writes, the step and the cipher live
+// the whole seal; the plaintext fill writes, the leaf and the cipher live
 // inside it. The number is spent before the cipher runs, so no failure can
 // bring it back
 func (s *Session) sealInner(fill func(inner []byte), discard bool) ([]byte, error) {
@@ -554,16 +556,14 @@ func (s *Session) sealRecord(rec []byte, fill func(inner []byte), discard bool) 
 		dir, n = dir|dirDiscard, c.discarded
 		c.discarded++
 	}
-	mk, next, err := s.step(c.ck, dir, n, true)
+	mk, err := s.sealKey(dir, n)
 	if err != nil {
 		return nil, dummy, err
 	}
 	defer mk.Release()
-	if discard {
-		next.Release()
-	} else {
-		c.ck.Release()
-		c.ck, c.n = next, n+1
+	if !discard {
+		secmem.Zero(slot(c.slots, treeDepth, s.p.KeySize()))
+		c.n, c.ready = n+1, false
 	}
 	a, err := s.p.NewAEAD(mk)
 	if err != nil {
@@ -582,36 +582,13 @@ func dataAD(n uint64) []byte {
 	return ad
 }
 
-// ctx_n = (SID, direction, n); the next chain key replaces ck at once, the
-// record key serves one Seal or Open
-func (s *Session) step(ck *secmem.Buffer, dir byte, n uint64, withKey bool) (mk, next *secmem.Buffer, err error) {
-	var num [4]byte
-	binary.BigEndian.PutUint32(num[:], uint32(n))
-	ctx, err := jcrypto.NewContext(s.p, exchangeStep, s.sid, []byte{dir}, num[:])
-	if err != nil {
-		return nil, nil, err
-	}
-	if withKey {
-		if mk, err = s.p.DeriveKey(ck, purposeStepKey, ctx, s.p.KeySize()); err != nil {
-			return nil, nil, err
-		}
-	}
-	if next, err = s.p.DeriveKey(ck, purposeStepNext, ctx, s.p.KeySize()); err != nil {
-		if mk != nil {
-			mk.Release()
-		}
-		return nil, nil, err
-	}
-	return mk, next, nil
-}
-
 func (s *Session) Receive(rec []byte) (Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return Event{}, ErrBad
 	}
-	// the handshake, the step, the plaintext and its clone for the caller are
+	// the handshake, the descent, the plaintext and its clone for the caller are
 	// allocated under Secret: the clone is erased once the caller drops it
 	var ev Event
 	var err error
@@ -694,9 +671,11 @@ func (s *Session) receiveKK1(rec []byte) (Event, error) {
 	if err != nil {
 		return Event{}, err
 	}
-	s.drop()
+	hs.Close()
+	if err := s.establish(sid, r2i, i2r, rec); err != nil {
+		return Event{}, err
+	}
 	s.epoch++
-	s.establish(sid, r2i, i2r, rec)
 	s.hsRec = reply
 	return Event{Kind: EventSession}, nil
 }
@@ -720,25 +699,41 @@ func (s *Session) receiveKK2(rec []byte) (Event, error) {
 		return Event{}, err
 	}
 	s.hs.Close()
-	s.hs = nil
-	s.establish(sid, i2r, r2i, rec)
-	s.hsRec = nil
+	if err := s.establish(sid, i2r, r2i, rec); err != nil {
+		s.restart()
+		return Event{}, err
+	}
 	s.needsRecord = true
 	return Event{Kind: EventSession}, nil
 }
 
-func (s *Session) establish(sid []byte, send, recv *secmem.Buffer, from []byte) {
+// takes over the two roots. The previous session goes only once both trees
+// stand, so a full key memory leaves it as it was
+func (s *Session) establish(sid []byte, send, recv *secmem.Buffer, from []byte) error {
+	sendSlots, err := newSlots(send)
+	send.Release()
+	if err != nil {
+		recv.Release()
+		return err
+	}
+	recvSlots, err := newSlots(recv)
+	recv.Release()
+	if err != nil {
+		sendSlots.Release()
+		return err
+	}
+	s.drop()
 	sendDir, recvDir := dirI2R, dirR2I
 	if s.role == RoleResponder {
 		sendDir, recvDir = dirR2I, dirI2R
 	}
 	s.sid = sid
-	s.send = chain{dir: sendDir, ck: send}
-	s.recv = chain{dir: recvDir, ck: recv}
+	s.send = chain{dir: sendDir, slots: sendSlots}
+	s.recv = chain{dir: recvDir, slots: recvSlots}
 	s.accepted = bytes.Clone(from)
 	s.established = true
-	s.fetches = 0
 	s.stats.Handshakes++
+	return nil
 }
 
 // a copy and a late record are told apart by the bitmap only, before anything
@@ -756,25 +751,10 @@ func (s *Session) receiveData(rec []byte) (Event, error) {
 		}
 		return Event{}, ErrLate
 	}
-	if n-c.n > MaxSkip {
+	if n >= lastNumber {
 		return Event{}, ErrWindow
 	}
-
-	ck, owned := c.ck, false
-	for i := c.n; i < n; i++ {
-		_, next, err := s.step(ck, c.dir, i, false)
-		if owned {
-			ck.Release()
-		}
-		if err != nil {
-			return Event{}, err
-		}
-		ck, owned = next, true
-	}
-	mk, next, err := s.step(ck, c.dir, n, true)
-	if owned {
-		ck.Release()
-	}
+	mk, next, err := s.openKey(n)
 	if err != nil {
 		return Event{}, err
 	}
@@ -790,8 +770,8 @@ func (s *Session) receiveData(rec []byte) (Event, error) {
 		return Event{}, ErrBad
 	}
 
-	c.ck.Release()
-	c.ck = next
+	c.slots.Release()
+	c.slots = next
 	s.stats.Lost += n - c.n
 	if shift := n + 1 - c.n; shift >= bitmapSize {
 		c.opened = 0

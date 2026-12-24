@@ -77,6 +77,9 @@ func TestConversationFlagsAreRefused(t *testing.T) {
 		{[]string{"-set", "conversation", "-send", "700ms"}, "want at least 4 x -peer-rate"},
 		{[]string{"-set", "conversation", "-repeats", "3"}, "-claims must be given"},
 		{[]string{"-set", "conversation", "-peer-rate", "20ms"}, "-peer-rate 20ms: want at least"},
+		{[]string{"-set", "conversation", "-peer-rate", "3001ms"}, "-peer-rate 3.001s: want at most 3s"},
+		// the level that fetches every 2 periods is past the bound at 1.6 s
+		{[]string{"-set", "conversation", "-peer-rate", "1600ms", "-duration", "4m", "-bins", "100ms"}, "want at most 3s"},
 		{[]string{"-set", "conversation", "-duration", "5m"}, "at most 4m0s"},
 		{[]string{"-set", "conversation", "-corridor", "0.5"}, "-corridor 0.5 must lie"},
 	} {

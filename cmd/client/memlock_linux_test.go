@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"os"
 	"strconv"
@@ -83,6 +84,177 @@ func lockingIsBounded(t *testing.T) bool {
 		taken = append(taken, b)
 	}
 	return false
+}
+
+// the least number of pages beyond the ones already locked with which op runs:
+// each try gets a fresh scenario and one page more
+func pagesToRun(t *testing.T, scenario func() (op func() error)) int {
+	t.Helper()
+	var was unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_MEMLOCK, &was); err != nil {
+		t.Fatal(err)
+	}
+	page := os.Getpagesize()
+	for k := range 12 {
+		op := scenario()
+		lim := unix.Rlimit{Cur: uint64(lockedPages(t)+k) * uint64(page), Max: was.Max}
+		if err := unix.Setrlimit(unix.RLIMIT_MEMLOCK, &lim); err != nil {
+			t.Fatal(err)
+		}
+		err := op()
+		if back := unix.Setrlimit(unix.RLIMIT_MEMLOCK, &was); back != nil {
+			t.Fatal(back)
+		}
+		if err == nil {
+			return k
+		}
+		if !errors.Is(err, secmem.ErrNotLocked) {
+			t.Fatal(err)
+		}
+	}
+	t.Fatal("no peak within 12 pages")
+	return 0
+}
+
+func lockedPages(t *testing.T) int {
+	t.Helper()
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(status), "\n") {
+		if rest, ok := strings.CutPrefix(line, "VmLck:"); ok {
+			kb, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), "kB")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return kb << 10 / os.Getpagesize()
+		}
+	}
+	t.Fatal("no VmLck")
+	return 0
+}
+
+// the share of a session in minPeerMemlock is 8 pages, the identity apart: the
+// two trees it holds and 5 of the handshake that replaces it, 6 on GOST. A
+// descent adds 3 to the trees, so it is never the peak
+func TestSessionPeakOfLockedPages(t *testing.T) {
+	if !lockingIsBounded(t) {
+		t.Skip("locked memory is not bounded by RLIMIT_MEMLOCK here")
+	}
+	before := secmem.CurrentPolicy()
+	if err := secmem.SetPolicy(secmem.Protected); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = secmem.SetPolicy(before) })
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
+		t.Run(s.String(), func(t *testing.T) {
+			p := provider(t, s)
+			a, b := newPeerID(t, p, testMailbox), newPeerID(t, p, testMailbox)
+			if bytes.Compare(a.card.Static, b.card.Static) > 0 {
+				a, b = b, a
+			}
+			var open []*e2e.Session
+			session := func(self, peer peerID) (*e2e.Session, error) {
+				s, err := e2e.NewSession(p, self.id, peer.card, e2e.Options{StaleFetches: 1})
+				if err == nil {
+					open = append(open, s)
+				}
+				return s, err
+			}
+			fresh := func() (ini, resp *e2e.Session) {
+				for _, s := range open {
+					s.Close()
+				}
+				open = nil
+				ini, err := session(a, b)
+				must(err)
+				resp, err = session(b, a)
+				must(err)
+				return ini, resp
+			}
+			shake := func(ini, resp *e2e.Session) {
+				kk1, _ := ini.Handshake()
+				_, err := resp.Receive(kk1)
+				must(err)
+				kk2, _ := resp.Handshake()
+				_, err = ini.Receive(kk2)
+				must(err)
+			}
+			receive := func(s *e2e.Session, rec []byte) func() error {
+				return func() error { _, err := s.Receive(rec); return err }
+			}
+			seal := func(s *e2e.Session) []byte {
+				rec, err := s.SealDummy()
+				must(err)
+				return rec
+			}
+			// held is what the side holds of the session when the step begins
+			peak := 0
+			for _, step := range []struct {
+				name     string
+				held     int
+				scenario func() func() error
+			}{
+				{"kk1 written", 0, func() func() error {
+					fresh()
+					return func() error { _, err := session(a, b); return err }
+				}},
+				{"kk1 taken", 0, func() func() error {
+					ini, resp := fresh()
+					kk1, _ := ini.Handshake()
+					return receive(resp, kk1)
+				}},
+				{"kk1 taken over a stale session", 2, func() func() error {
+					ini, resp := fresh()
+					shake(ini, resp)
+					resp.Fetched()
+					again, err := session(a, b)
+					must(err)
+					kk1, _ := again.Handshake()
+					return receive(resp, kk1)
+				}},
+				// e_I and ck
+				{"kk2 taken", 2, func() func() error {
+					ini, resp := fresh()
+					kk1, _ := ini.Handshake()
+					_, err := resp.Receive(kk1)
+					must(err)
+					kk2, _ := resp.Handshake()
+					return receive(ini, kk2)
+				}},
+				{"the first seal, its leaf not prepared", 2, func() func() error {
+					ini, resp := fresh()
+					shake(ini, resp)
+					return func() error { _, err := ini.SealDummy(); return err }
+				}},
+				{"the first record taken, after a gap", 2, func() func() error {
+					ini, resp := fresh()
+					shake(ini, resp)
+					for range 5 {
+						seal(ini)
+					}
+					return receive(resp, seal(ini))
+				}},
+			} {
+				k := pagesToRun(t, step.scenario)
+				t.Logf("%s: %d pages held and %d more", step.name, step.held, k)
+				peak = max(peak, step.held+k)
+			}
+			for _, s := range open {
+				s.Close()
+			}
+			if want := map[jcrypto.Suite]int{jcrypto.SuiteC25519: 7, jcrypto.SuiteGOST: 8}[s]; peak != want {
+				t.Fatalf("a session peaks at %d pages, want %d", peak, want)
+			}
+		})
+	}
 }
 
 // two clients at the minimum of the binary, each in a process of its own with

@@ -99,7 +99,7 @@ func TestAnAskFromTheInitiatorIsBad(t *testing.T) {
 }
 
 // a discarded seal costs the provider calls of a dummy, under keys never seen
-// before, and leaves everything else as it was: the number and the chain, the
+// before, and leaves everything else as it was: the number and its leaf, the
 // confirming record still due and the ask that stands. The next record opens
 // with nothing lost
 func TestDiscardLeavesTheSessionAsItWas(t *testing.T) {
@@ -125,6 +125,7 @@ func TestDiscardLeavesTheSessionAsItWas(t *testing.T) {
 			}
 			return out
 		}
+		pr.ini.Prepare()
 		was, stats, keys := pr.ini.view(), pr.ini.Stats(), len(pr.trackI.keys)
 		var discard map[string]int
 		for i := range 3 {
@@ -139,8 +140,8 @@ func TestDiscardLeavesTheSessionAsItWas(t *testing.T) {
 			if !reflect.DeepEqual(got, discard) {
 				t.Fatalf("calls %v, the first time %v", got, discard)
 			}
-			// the record key and the next chain key
-			if keys += 2; len(pr.trackI.keys) != keys {
+			// the record key
+			if keys++; len(pr.trackI.keys) != keys {
 				t.Fatalf("%d keys, want %d", len(pr.trackI.keys), keys)
 			}
 			if now := pr.ini.view(); !reflect.DeepEqual(now, was) || pr.ini.Stats() != stats {
@@ -150,7 +151,7 @@ func TestDiscardLeavesTheSessionAsItWas(t *testing.T) {
 		if seal := calls(func() { rec, err = pr.ini.SealDummy() }); err != nil || !reflect.DeepEqual(seal, discard) {
 			t.Fatalf("%v: a dummy calls %v, a discarded one %v", err, seal, discard)
 		}
-		if keys += 2; len(pr.trackI.keys) != keys {
+		if keys++; len(pr.trackI.keys) != keys {
 			t.Fatalf("%d keys, want %d: a record shares a key with a discarded seal", len(pr.trackI.keys), keys)
 		}
 		mustReceive(t, pr.resp, rec, EventDummy)
@@ -160,7 +161,7 @@ func TestDiscardLeavesTheSessionAsItWas(t *testing.T) {
 		if pr.ini.NeedsRecord() || pr.ini.Asked() {
 			t.Fatal("a seal left the flags set")
 		}
-		wantHeld(t, "the initiator", pr.trackI, 3)
+		wantHeld(t, "the initiator", pr.trackI, 1)
 	})
 }
 

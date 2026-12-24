@@ -152,7 +152,9 @@ type put struct {
 }
 
 // the one record put as copies until the mailbox stores one: a handshake
-// record, or the probe in stall mode
+// record, the confirming record, an ask, an answer, or the probe in stall mode.
+// A handshake record outlives its circuit, any other is sealed anew on the next
+// one, see endCircuit
 type sticky struct {
 	rec       []byte
 	handshake bool
@@ -201,6 +203,8 @@ type Conversation struct {
 	inflight int
 	sticky   *sticky
 	stall    bool
+	// a sticky record went with its circuit: the next one sealed takes its place
+	again bool
 	// the responder's ask after a lost fetch and when the mailbox stored the
 	// last one, the initiator's last answer, and how many of each this epoch
 	ask            bool
@@ -303,6 +307,9 @@ func newConversation(cfg Config) (*Conversation, error) {
 	if cfg.Rate < MinRate(cfg.ReplyTimeout) {
 		return nil, fmt.Errorf("conversation: a reply timeout of %v holds more than %d requests in flight", cfg.ReplyTimeout, replyBuffer-1)
 	}
+	if most := MaxRate(cfg.StaleAfter); cfg.Rate > most {
+		return nil, fmt.Errorf("conversation: a request period of %v, want at most %v for a stale bound of %v", cfg.Rate, most, cfg.StaleAfter)
+	}
 
 	opts := cfg.Session
 	if opts.StaleFetches <= 0 {
@@ -330,6 +337,13 @@ func newConversation(cfg Config) (*Conversation, error) {
 func MinRate(replyTimeout time.Duration) time.Duration {
 	return replyTimeout/(replyBuffer-1) + 1
 }
+
+// MaxRate is the longest request period with which a silent circuit is
+// replaced before the contact goes stale. By the parameter rule of ARCHITECTURE
+// the keepalive, the reply timeout, the pause and 6 periods leave 31 s of the
+// default 90 s to build the next circuit. This holds for the default keepalive
+// and reply timeout only: a caller that sets its own checks the rule itself
+func MaxRate(staleAfter time.Duration) time.Duration { return staleAfter / 30 }
 
 func pick[T int | time.Duration](v, def T) T {
 	if v <= 0 {
@@ -600,6 +614,16 @@ func (c *Conversation) endCircuit(now time.Time, cause error) {
 	}
 	for _, r := range c.pending {
 		c.unknown(r.put)
+	}
+	// the mailbox may have stored the sticky record and handed it out while the
+	// 01 was lost with its reply. The peer would refuse further copies by their
+	// number, open nothing and go stale. Without cover puts a seal shows at the
+	// entry, so a node that closes circuits must not call for one
+	if c.sticky != nil && !c.sticky.handshake && (c.cfg.CoverPuts || cause == ErrReplyTimeout) {
+		if c.sticky.body != nil {
+			c.giveBack(c.sticky.body)
+		}
+		c.sticky, c.again = nil, true
 	}
 	c.n.unanswered.Add(uint64(len(c.pending)))
 	clear(c.pending)

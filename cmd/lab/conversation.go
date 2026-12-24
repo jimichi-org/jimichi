@@ -157,6 +157,10 @@ func planConversation(f conversationFlags, stderr io.Writer) (conversationPlan, 
 	if least := conversation.MinRate(conversation.DefaultReplyTimeout); r < least {
 		return fail("-peer-rate %v: want at least %v", r, least)
 	}
+	// lab.Validate holds the slower side of a level to the same bound
+	if most := conversation.MaxRate(conversation.DefaultStaleAfter); r > most {
+		return fail("-peer-rate %v: want at most %v", r, most)
+	}
 	if !f.explicit["flows"] {
 		f.flows = defaultConversations
 	}

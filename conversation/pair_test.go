@@ -3,6 +3,7 @@ package conversation
 import (
 	"bytes"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -64,6 +65,33 @@ func (p *keyTracker) held() int {
 	return n
 }
 
+// the key trees a session holds, which the provider never sees: e2e allocates
+// them itself and keeps them to itself. Under the lock of the session, since a
+// running loop replaces them
+func heldTrees(s *e2e.Session) []*secmem.Buffer {
+	v := reflect.ValueOf(s).Elem()
+	mu := (*sync.Mutex)(v.FieldByName("mu").Addr().UnsafePointer())
+	mu.Lock()
+	defer mu.Unlock()
+	var out []*secmem.Buffer
+	for _, dir := range []string{"send", "recv"} {
+		if b := (*secmem.Buffer)(v.FieldByName(dir).FieldByName("slots").UnsafePointer()); b != nil {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// the two trees of an established session
+func trees(t *testing.T, s *e2e.Session) []*secmem.Buffer {
+	t.Helper()
+	out := heldTrees(s)
+	if len(out) != 2 || out[0].Bytes() == nil || out[1].Bytes() == nil {
+		t.Fatalf("the session holds %d key trees, want 2", len(out))
+	}
+	return out
+}
+
 func TestPairWithTheSameCardAgainIsNil(t *testing.T) {
 	p := c25519(t)
 	n := newNet(t, p, nil)
@@ -92,9 +120,7 @@ func TestAnotherCardEndsTheConversation(t *testing.T) {
 		track.mu.Unlock()
 		n.start(t, a, b)
 		n.run(5)
-		if track.held() == 0 {
-			t.Fatal("the session holds no keys")
-		}
+		held := append(trees(t, a.c.session), trees(t, b.c.session)...)
 
 		first := a.circ()
 		if err := a.c.onPair(stranger.id.Card()); err != ErrContactChanged {
@@ -120,8 +146,13 @@ func TestAnotherCardEndsTheConversation(t *testing.T) {
 		}
 		// b still holds its own session; a holds nothing
 		b.c.teardown()
-		if held := track.held(); held != 0 {
-			t.Fatalf("%d keys still held", held)
+		if left := track.held(); left != 0 {
+			t.Fatalf("%d keys still held", left)
+		}
+		for i, b := range held {
+			if b.Bytes() != nil {
+				t.Fatalf("tree %d still held", i)
+			}
 		}
 	})
 }
@@ -241,7 +272,7 @@ func TestCloseZeroesTheOutbox(t *testing.T) {
 	conv, err := Start(Config{
 		Provider: p, Self: pi.id, Fetch: pi.f, First: n.circuit(1, 1),
 		Dial: func() (Circuit, error) { return nil, errors.New("no") },
-		Rate: time.Hour,
+		Rate: MaxRate(DefaultStaleAfter),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -411,6 +442,8 @@ func TestStartRefusesABadConfig(t *testing.T) {
 		{"a short capability", func(c *Config) { c.Fetch = short }},
 		{"an identity of another suite", func(c *Config) { c.Self = gostSelf.id }},
 		{"a keepalive as long as the stale bound", func(c *Config) { c.Keepalive, c.StaleAfter = time.Minute, time.Minute }},
+		{"a period that lets the contact go stale", func(c *Config) { c.Rate = 3*time.Second + 1 }},
+		{"a period past a shorter stale bound", func(c *Config) { c.Keepalive, c.StaleAfter = time.Second, 30*testRate-1 }},
 		{"a reply timeout past the reply buffer", func(c *Config) { c.ReplyTimeout = 255 * testRate }},
 		{"a drain slot every request", func(c *Config) { c.CoverPuts, c.DrainEvery = true, 1 }},
 		{"a drain slot every 2 requests", func(c *Config) { c.CoverPuts, c.DrainEvery = true, 2 }},
@@ -447,6 +480,16 @@ func TestStartRefusesABadConfig(t *testing.T) {
 		}
 		conv.Close()
 	}
+
+	if got := MaxRate(DefaultStaleAfter); got != 3*time.Second {
+		t.Fatalf("MaxRate(%v) = %v", DefaultStaleAfter, got)
+	}
+	cfg = good()
+	cfg.Rate = 3 * time.Second
+	if conv, err = Start(cfg); err != nil {
+		t.Fatalf("a period of 3 s: %v", err)
+	}
+	conv.Close()
 
 	// 10 s over 255 is 39 215 686.3 ns, so the shortest period is one more
 	// than its whole part

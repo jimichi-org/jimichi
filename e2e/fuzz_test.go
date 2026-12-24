@@ -62,6 +62,9 @@ const (
 	stageFromInitiator
 	stageFromResponder
 	stages
+
+	// more than the bitmap of opened numbers holds
+	fuzzRecords = bitmapSize + 2
 )
 
 // a session of each stage and the records the other side has for it. The keys
@@ -105,8 +108,7 @@ func newFuzzStage(p jcrypto.CryptoProvider, stage int) *fuzzStage {
 		if stage == stageFromResponder {
 			from = resp
 		}
-		// the last one lies past the window
-		for range MaxSkip + 2 {
+		for range fuzzRecords {
 			st.records = append(st.records, must(from.SealDummy()))
 		}
 	})
@@ -124,9 +126,10 @@ func FuzzReceive(f *testing.F) {
 	for suite := range uint8(2) {
 		for stage := range uint8(stages) {
 			f.Add(suite, stage, uint8(0), uint16(0), []byte{})
-			f.Add(suite, stage, uint8(MaxSkip), uint16(0), []byte{})
-			f.Add(suite, stage, uint8(MaxSkip+1), uint16(0), []byte{})
+			f.Add(suite, stage, uint8(fuzzRecords-1), uint16(0), []byte{})
 			f.Add(suite, stage, uint8(0), uint16(1), []byte{kindData, 0, 0, 0, 1})
+			f.Add(suite, stage, uint8(0), uint16(0), []byte{kindData, 0xff, 0xff, 0xff, 0xfe})
+			f.Add(suite, stage, uint8(0), uint16(0), []byte{kindData, 0xff, 0xff, 0xff, 0xff})
 		}
 	}
 	providers := [2]jcrypto.CryptoProvider{c25519.New(), gost.New()}
@@ -145,7 +148,7 @@ func FuzzReceive(f *testing.F) {
 
 		genuine := -1
 		for i, r := range st.records {
-			if i <= MaxSkip && bytes.Equal(rec, r) {
+			if bytes.Equal(rec, r) {
 				genuine = i
 			}
 		}

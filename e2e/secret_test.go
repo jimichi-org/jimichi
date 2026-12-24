@@ -47,10 +47,10 @@ func allEqual(got []bool, want bool) bool {
 	return true
 }
 
-// a record costs the sender the step of two DeriveKey, mk and the next chain
-// key, and one NewAEAD, and the receiver the same; all of them and the
-// plaintext of the sender run under Secret where the build can erase. Run
-// under Protected, as every test of the package
+// record 1 costs the sender one DeriveKey after Prepare and one NewAEAD, and
+// the receiver the same, the leaf being held; Prepare for number 2 costs two.
+// All of them and the plaintext of the sender run under Secret where the build
+// can erase. Run under Protected, as every test of the package
 func TestRecordUnderSecret(t *testing.T) {
 	orig := newInner
 	t.Cleanup(func() { newInner = orig })
@@ -63,13 +63,14 @@ func TestRecordUnderSecret(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		w := &secretWatch{CryptoProvider: p}
 		pr := livePair(t, w)
+		pr.ini.Prepare()
 		w.take()
 		inner = nil
 
 		rec := mustSeal(t, pr.ini, "under secret")
 		derive, aead := w.take()
-		if len(derive) != 2 || len(aead) != 1 || !allEqual(derive, want) || !allEqual(aead, want) {
-			t.Fatalf("sender: DeriveKey %v, NewAEAD %v, want 2 and 1 under Secret %v", derive, aead, want)
+		if len(derive) != 1 || len(aead) != 1 || !allEqual(derive, want) || !allEqual(aead, want) {
+			t.Fatalf("sender: DeriveKey %v, NewAEAD %v, want 1 and 1 under Secret %v", derive, aead, want)
 		}
 		if len(inner) != 1 || inner[0] != want {
 			t.Fatalf("sender: the plaintext allocated under Secret %v, want one under %v", inner, want)
@@ -80,8 +81,14 @@ func TestRecordUnderSecret(t *testing.T) {
 			t.Fatalf("body %q", ev.Body)
 		}
 		derive, aead = w.take()
-		if len(derive) != 2 || len(aead) != 1 || !allEqual(derive, want) || !allEqual(aead, want) {
-			t.Fatalf("receiver: DeriveKey %v, NewAEAD %v, want 2 and 1 under Secret %v", derive, aead, want)
+		if len(derive) != 1 || len(aead) != 1 || !allEqual(derive, want) || !allEqual(aead, want) {
+			t.Fatalf("receiver: DeriveKey %v, NewAEAD %v, want 1 and 1 under Secret %v", derive, aead, want)
+		}
+
+		pr.ini.Prepare()
+		derive, aead = w.take()
+		if len(derive) != 2 || len(aead) != 0 || !allEqual(derive, want) {
+			t.Fatalf("Prepare: DeriveKey %v, NewAEAD %v, want 2 and none under Secret %v", derive, aead, want)
 		}
 
 		inner = nil

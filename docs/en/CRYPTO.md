@@ -240,7 +240,8 @@ A label holds no 0x00 byte and is at most 50 bytes long.
 | `noise/key` | 27 / 25 | noise, the key of a handshake message | 32 |
 | `noise/split/i2r`, `noise/split/r2i` | 33 / 31 | noise, the direction keys after the handshake | 32 |
 | `e2e/step/key` | 30 / 28 | e2e, the record key | 32 |
-| `e2e/step/next` | 31 / 29 | e2e, the next key of the ratchet chain | 32 |
+| `e2e/tree/left` | 31 / 29 | e2e, the left node of a direction's key tree | 32 |
+| `e2e/tree/right` | 32 / 30 | e2e, the right node of a direction's key tree | 32 |
 | `vault/volume` | 30 / 28 | vault, the volume key | 32 |
 | `vault/block` | 29 / 27 | vault, the region key for one sealing | 32 |
 | `vault/fetch` | 29 / 27 | vault, the fetch capability F of a volume | 16 |
@@ -397,6 +398,10 @@ rotation the published key stays in place and the attempt is counted as a failed
 check that fails for another reason, no room to lock a secret above all, reports that reason and
 not a bad pair.
 
+End-to-end layer: the handshake runs through noise with the `noise/...` exchanges; e2e derives the nodes
+of the key tree under the context `e2e/tree`, one context for both children of a node, and the record key
+under `e2e/step` (section "Hash ratchet"). The name `e2e/step/next` is withdrawn and not used again.
+
 Client container (section "Container"): only vault calls DerivePair and PasswordKey. The
 exchanges `vault/password` (the password stretch), `vault/volume` (the volume key), `vault/block`
 (the region key for one sealing) and `vault/identity` (the pair and F of a volume). vault/profile
@@ -437,7 +442,8 @@ or PasswordKey, and the source checks of noise, e2e and conversation hold this.
   deniability. A change to the setup transcript or keys, the tag cache, the rotation of the onion
   key, the tokens, prologue or Split of the KK handshake, the ratchet step or the confirmation of
   the responder updates the model first, and `make formal` must pass: every property with all
-  protections, and every protection taken out on its own breaks its properties.
+  protections, and every protection taken out on its own breaks its properties. One part is behind the
+  code: the models derive the record keys from a hash chain, the key tree is not modelled.
 - The derivation `pair/1` and the cost `password/1` are fixed: another pair derivation or another
   cost gets a new purpose (`pair/2`, `password/2`), not a new scheme version.
 - The DerivePair vectors (both suites: th, priv, pub; in the internal tests also the unclamped raw
@@ -618,11 +624,12 @@ handshake payload.
 
 | Exchange | Parts | T length, c25519 / GOST |
 |---|---|---|
-| `noise/e2e/kk` | 0x01, the initiator's card, the responder's card | 228 / 290 |
+| `noise/e2e/kk` | 0x02, the initiator's card, the responder's card | 228 / 290 |
 | `noise/hash` | h, data d | 77 + len(d) / 75 + len(d) |
 | `noise/dh` | h, the token byte | 76 / 74 |
 | `noise/key` | h | 74 / 72 |
 | `noise/split` | h | 76 / 74 |
+| `e2e/tree` | SID, direction, u8(level), u32be(the first number of the node) | 85 / 83 |
 | `e2e/step` | SID, direction, u32be(n) | 82 / 80 |
 | `e2e/card` | the card | 130 / 160 |
 | `e2e/check` | a one-time public key, the peer's key | 108 / 170 |
@@ -856,8 +863,10 @@ tests pin the same handshakes under the real prologue.
   the context `e2e/check` (the one-time public key, the peer's key). The output and the one-time
   key are released at once, and the identity key takes no part; a key the agreement refuses
   means the card is refused.
-- Name `e2e/kk` (exchange `noise/e2e/kk`), prologue `[0x01, the initiator's card, the responder's
+- Name `e2e/kk` (exchange `noise/e2e/kk`), prologue `[0x02, the initiator's card, the responder's
   card]`, pre-messages: the initiator's key S_I, then the responder's key S_R.
+- The first byte of the prologue is the version of the end-to-end session, 0x02 being the tree of record
+  keys. It enters h, so a client of another version refuses kk1 itself, not every data record.
 - Bound operations atomically MixHash([record kind]) with each handshake message: the kind enters h, the ad and every key
   after it.
 - kk1: `01 | E_I | c1`, kk2: `02 | E_R | c2`; c is EncryptAndHash of L zero bytes. On reading the
@@ -870,7 +879,7 @@ tests pin the same handshakes under the real prologue.
 |---|---|---|
 | output of a DH token, th = the hash of the `noise/dh` context | `HMAC(HMAC(th, X25519(a, B)), label(agree) \|\| 0x00 \|\| th \|\| 0x01)` | `KDF(VKO(a, B, UKM = th[0:8]), label(agree), th)` |
 | ck from the second token on | `HMAC(HMAC(ck, sec), label(mix) \|\| 0x00 \|\| th \|\| 0x01)` | `KDF(ck, label(mix), th \|\| sec)` |
-| message key, Split, ratchet step | `HMAC(key, label(purpose) \|\| 0x00 \|\| th \|\| 0x01)` | `KDF(key, label(purpose), th)` |
+| message key, Split, tree node, record key | `HMAC(key, label(purpose) \|\| 0x00 \|\| th \|\| 0x01)` | `KDF(key, label(purpose), th)` |
 | record cipher, nonce 0 | XChaCha20-Poly1305: subkey HChaCha20(k, 0^16), ChaCha20-Poly1305 with nonce 0^12 | Kuznyechik-MGM, nonce 0^16 |
 
 Session states: handshaking, established, confirmed (the responder after the initiator's first
@@ -901,7 +910,7 @@ them:
 - Unknown key share and identity misbinding: both cards are in the prologue, both static keys in
   the pre-messages.
 - Reflection: the directions have different Split keys and a direction byte in the context of
-  every ratchet step, and the record kind enters h.
+  every tree node and every record key, and the record kind enters h.
 - Identity hiding: KK sends no static keys.
 - A restart with the same identity (the -peer client with -vault): the ring of the last 64 kk1
   lives in the memory of the process, so after a restart every old kk1 is outside it, and under the
@@ -918,30 +927,53 @@ them:
 
 ### Hash ratchet
 
-Each direction has a chain ck_n (secmem) and a number n; ck_0 is i2r or r2i from Split.
+Each direction has a binary key tree of depth 32 and a number n. A leaf is a record number, the root is
+i2r or r2i from Split. The construction is GGM (Goldreich, Goldwasser, Micali, 1986); MLS uses it the
+same way: RFC 9420, sections 9 (Secret Tree) and 9.2 (Deletion Schedule).
 
 ```
-ctx_n   = NewContext(e2e/step, SID, [d], u32be(n))      d: 0x01 i2r, 0x02 r2i
-mk_n    = DeriveKey(ck_n, e2e/step/key,  ctx_n, 32)
-ck_n+1  = DeriveKey(ck_n, e2e/step/next, ctx_n, 32)     ck_n released at once
+node (l, first) covers the numbers first .. first + 2^l - 1, the root is (32, 0), leaf n is (0, n)
+ctx     = NewContext(e2e/tree, SID, [d], u8(l), u32be(first))     d: 0x01 i2r, 0x02 r2i
+left    = DeriveKey(node, e2e/tree/left,  ctx, 32)      node (l-1, first)
+right   = DeriveKey(node, e2e/tree/right, ctx, 32)      node (l-1, first + 2^(l-1))
+mk_n    = DeriveKey(leaf n, e2e/step/key, NewContext(e2e/step, SID, [d], u32be(n)), 32)
 record  = 03 | u32be(n) | AEAD(mk_n).Seal(nonce 0, inner, ad = 03 | u32be(n))
 inner   = flags (bit 0: dummy, bit 1: ask, the rest 0) | u16be(length) | body | zeroes, 371 bytes in all
 ```
 
+- The state of a direction is one secmem buffer of 33 slots, 32 bytes each. Slot l from 0 to 31 holds a
+  node of level l if bit l of 2^32 - n is 1; the held slots together cover the numbers from n on and
+  none below. Slot 32 holds the root before the first descent, and at the sender the prepared leaf n
+  after it.
+- A descent to a number m >= n goes from the held node that covers m down to leaf m. The right nodes left
+  beside the path go into a new buffer, the nodes of the path are released as soon as their children
+  are derived, and the skipped left ones are never derived. The old buffer is released on success.
+- After record n the buffers of the session hold nothing from which the key of number n or a lower one
+  derives. The copies the libraries make on the heap are under "Known gaps".
 - The sender assigns n when it seals and never uses it twice; a repeated record is a copy of the
-  same bytes. At number 2^32 - 1 the session ends and the initiator starts a new handshake.
+  same bytes. The last number is 2^32 - 2: past it the session ends and the initiator starts a new
+  handshake.
 - The receiver keeps the next expected number and a bitmap of the 64 numbers below it:
   - a number below the expected one with its bit set: a copy;
   - a number below the expected one without its bit, or below the bitmap: a late record;
-  - a number more than 64 past the expected one: outside the window;
-  - otherwise a temporary copy of the chain steps to n, the record is opened, and only on success
-    does the state change (the skipped numbers count as lost). A forged number costs at most 64
-    steps. Skipped keys are not stored.
-- After a gap of more than 64 records in one direction, such as a burst dropped at the mailbox
-  or a long outage, every later record of that direction is outside the window and is lost as
-  well. Only a new session brings the direction back: the receiving side opens nothing and goes
-  stale, a stale side seals nothing, so the other side goes stale too, and the initiator starts a
-  new handshake. With a fetch every 200 ms this takes at most 2 x 90 s plus the 60 s wait for kk2.
+  - number 2^32 - 1: past the last number, refused;
+  - otherwise a descent to leaf n into a new buffer, the record is opened, and only on success does
+    the state change (the skipped numbers count as lost). Skipped keys are not stored.
+- A gap in the numbers of any length does not break the session. A forged number costs at most 65
+  DeriveKey and one Open and leaves the state as it was.
+- The cost depends on the number, L being the count of trailing zero bits of n:
+
+| Case | DeriveKey | Hash |
+|---|---|---|
+| seal, the leaf prepared | 1 | 1 |
+| preparing leaf n >= 1 (`Prepare`) | 2L, 2 on average | L, 1 on average |
+| preparing leaf 0 | 64 | 32 |
+| receiving in order, n >= 1 | 2L + 1, 3 on average | L + 1 |
+| receiving, the worst number: the first record / later ones | 65 / 63 | 33 / 32 |
+
+- So the sender derives the leaf of the next number ahead, after the request went out (`Prepare`), and
+  before a send every seal costs the same: 1 DeriveKey, 1 Hash, 1 Seal. Without the preparation the seal
+  does the descent itself.
 - A dummy record is empty. Non-zero padding, extra flag bits, a length above 368 and a dummy
   with a body are refused. A real record and a dummy one cost the same provider calls.
 - Bit 1 (ask) is set only together with bit 0 and only in the r2i direction: every dummy of the
@@ -950,14 +982,17 @@ inner   = flags (bit 0: dummy, bit 1: ask, the rest 0) | u16be(length) | body | 
   "Conversation"). Flags 02 and an ask in a record of the initiator are refused as a record that
   does not open, without a change of state. The bytes of records without bit 1 are as before.
 - A discarded seal (a drain slot of the conversation): the sender seals a dummy with the work of an
-  ordinary record under a key off the chain, from the same ck_n with the direction d | 0x80 and,
-  for n, a counter of such seals, and erases the result. ck_n and n stay, so the numbers run on and
+  ordinary record, from the same leaf n but with the direction d | 0x80 and, for n, a counter of such
+  seals in `e2e/step`, and erases the result. The leaf and n stay, so the numbers run on and
   the receiver sees nothing of it. The direction gives this key to no record, the counter gives it
   to one seal. A confirming record still due and an open ask stay as they were.
 - Mixed versions are not supported: a side that knows only bit 0 refuses an ask as a record that
   does not open.
-- Forward secrecy per record. There is no post-compromise recovery (no DH ratchet); a new
-  handshake after going stale gives it as a side effect, not on a schedule.
+- Forward secrecy per record: the nodes of the path are erased, and the ones left are no ancestors of a
+  used leaf. It rests on what a key chain rests on: DeriveKey as a PRF.
+- There is no post-compromise recovery (no DH ratchet). A stolen state opens every later record of the
+  direction. A new handshake gives the recovery as a side effect, not on a schedule: after going stale,
+  a restart or the last number. A gap in the numbers leads to no new handshake.
 
 ### Client keys
 
@@ -972,12 +1007,13 @@ inner   = flags (bit 0: dummy, bit 1: ask, the rest 0) | u16be(length) | body | 
 | e_I | GenerateEphemeral | secmem | until kk2 or a new handshake: the wait for kk1 to be stored plus 60 s |
 | e_R | GenerateEphemeral | secmem | the writing of kk2 only |
 | Agree outputs, ck, handshake message keys | Agree, MixKey, DeriveKey | secmem | one step |
-| ratchet chains | Split, DeriveKey | secmem | until the next record in that direction |
+| nodes of the key tree, 33 slots per direction | Split, DeriveKey | secmem, one buffer of 1056 bytes | a node of level l until a record whose number it covers, so 2^l records at most; the root until the first descent |
+| leaf of the sender's next record | DeriveKey | secmem, slot 32 of the same buffer | from `Prepare` until the number is sealed |
 | mk_n | DeriveKey | secmem; on c25519 a copy in the AEAD struct | one Seal or Open, then Destroy |
 
-An established session holds the identity key and two ratchet chains; the initiator also holds
-e_I and ck until kk2; a record that skips numbers adds a temporary chain and a record key while
-it is taken.
+An established session holds the identity key and two buffers of nodes; the initiator also holds
+e_I and ck until kk2; a descent adds a new buffer of nodes, a node of the path and its child while it
+runs.
 
 ### Deniability
 
@@ -1382,13 +1418,13 @@ them live long:
 |---|---|---|
 | x/crypto chacha20poly1305 | the AEAD working key, copied into the cipher struct; in noise the handshake message key, in the end-to-end layer the key mk_n of every record; the HChaCha20 subkey XChaCha20 derives on every Seal and Open into a cipher struct on the stack of the goroutine, one per nonce, which opens one layer of one cell | the working key for a circuit or link its whole life; the per-call subkey until that part of the stack is overwritten, Destroy does not reach it; Destroy clears the working key copy unless zeroing is off at the time of Destroy (section "Libraries"); in noise, for an end-to-end record and for a container region the struct serves one Seal or Open and is cleared in Destroy; building the AEAD state per call from the secmem key is planned ([#39](https://github.com/jimichi-org/jimichi/issues/39)) |
 | crypto/ecdh | the X25519 scalar, the node's link and onion keys, the client identity key and the DerivePair private key while its public key is computed included, and the shared secret, the static-static one (ss) included, which is the same for every handshake of a pair of static keys before the KDF | until the freed heap memory is reused, which can be after the key itself was released |
-| x/crypto hkdf, crypto/hmac | the HMAC pads (key XOR a constant) holding the PRK, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the ratchet chain keys; the SHA-256 state holding the X25519 shared secret and the second secret of MixKey; the last derived block, mk_n included, and in DerivePair the unclamped private key, equivalent to it | until the heap memory is reused; the provider zeroes its own copy of the PRK unless zeroing is off (-keymem none or a list without zero); in the end-to-end layer (records and the handshake, both sides) and the container the calls run under secmem.Secret, and the heap is erased when freed: in the container by a forced collection before Open, Prepare and Write return, in the end-to-end layer at the next natural collection |
+| x/crypto hkdf, crypto/hmac | the HMAC pads (key XOR a constant) holding the PRK, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the nodes of the key tree (a copy of a node of level l opens up to 2^l records); the SHA-256 state holding the X25519 shared secret and the second secret of MixKey; the last derived block, mk_n included, and in DerivePair the unclamped private key, equivalent to it | until the heap memory is reused; the provider zeroes its own copy of the PRK unless zeroing is off (-keymem none or a list without zero); in the end-to-end layer (records and the handshake, both sides) and the container the calls run under secmem.Secret, and the heap is erased when freed: in the container by a forced collection before Open, Prepare and Write return, in the end-to-end layer at the next natural collection |
 | Ed25519 generation and signing | the SHA-512 state with the seed or the nonce prefix, a copy of the scalar in edwards25519 | until the heap memory is reused; generation and signing always wipe their own scalars and digests, -keymem none included |
 | crypto/mlkem, expansion of the seed (GenerateKEM and again Decapsulate; `kemKeyGen1024`) | σ, the second half of the SHA3-512 output over d: it gives back s and e, so it is equivalent to the decapsulation key; the PRF output for s and e; e in NTT form; products with s; the SHA-3 and SHAKE states with d and σ | until the heap or stack memory is reused; the provider wipes the expanded key itself (d, z, s) unless zeroing is off, never these copies |
 | crypto/mlkem, decapsulation (`kemDecaps1024`, `pkeDecrypt1024`, the re-encryption in `pkeEncrypt1024`) | the product with s, w, m', K' and r, the polynomials made from r, the SHA-3 and SHAKE states with m' and z; for a valid ct K' is K itself | the same; the provider wipes the slice returned with K |
 | crypto/mlkem, encapsulation (`kemEncaps1024`, `pkeEncrypt1024`) | m, the polynomials y, e1 and e2, the SHA-3 states with m; m and the public ek give back K | the same; the provider wipes the slice with K and r |
 | Kuznyechik (crypto/gost/internal/kuznyechik) | the round keys in the cipher struct on the Go heap, the first two being the key itself | the whole life of the circuit or link; Destroy wipes them unless zeroing is off (-keymem none or a list without zero) |
-| gogost, KDF | the HMAC-Streebog pads holding the VKO secret, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the ratchet chain keys, and the DerivePair secret, one state per call; the Streebog message buffer holding the second secret of MixKey; the last block Streebog computed, kept in the working buffer of the hash and in a temporary block after Sum, half of which is the output: a copy of the KEK, of every Agree, MixKey and DeriveKey output and of every DerivePair candidate, the last of which is the private key taken | until the heap memory is reused; the provider assembles the MixKey seed in a secmem buffer and, unless zeroing is off (-keymem none or a list without zero), zeroes the slices the library returns, not the buffers inside it; in the end-to-end layer and the container under secmem.Secret, as in the hkdf row |
+| gogost, KDF | the HMAC-Streebog pads holding the VKO secret, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the nodes of the key tree (a copy of a node of level l opens up to 2^l records), and the DerivePair secret, one state per call; the Streebog message buffer holding the second secret of MixKey; the last block Streebog computed, kept in the working buffer of the hash and in a temporary block after Sum, half of which is the output: a copy of the KEK, of every Agree, MixKey and DeriveKey output and of every DerivePair candidate, the last of which is the private key taken | until the heap memory is reused; the provider assembles the MixKey seed in a secmem buffer and, unless zeroing is off (-keymem none or a list without zero), zeroes the slices the library returns, not the buffers inside it; in the end-to-end layer and the container under secmem.Secret, as in the hkdf row |
 | gogost, MGM (hop, link, record) | the MGM working buffers (bufP, bufC, padded, sum) with the plaintext and the ciphertext of a layer or frame | for a hop and a link until the heap memory is reused; for an end-to-end record and a container region under secmem.Secret |
 | gogost, GOST R 34.10 and VKO | the scalar as math/big and intermediate points, the node's link and onion keys, the client identity key and the DerivePair private key while its public key is computed included | until the heap memory is reused, which can be after the key itself was released; the provider wipes the number unless zeroing is off (-keymem none or a list without zero), never the copies made inside the computation |
 | x/crypto argon2 (PasswordKey c25519) | the BLAKE2b state with the password and the 64 MiB matrix, derived from the password; a block of the matrix checks a password guess for less than the full cost | the stretch runs under secmem.Secret: stack, registers and the lane stacks are erased on return, the heap when freed; under all the forced collection of ReturnFreed erases it before PasswordKey returns, under secret without zero it stays until the next natural collection. Without secret (off, or a build without GOEXPERIMENT=runtimesecret, Windows) the FreeOSMemory heuristic remains under zeroing, and without zeroing the heap stays until reused. During the stretch pages can reach swap without lockall, and the hibernation file under any policy |
@@ -1466,7 +1502,7 @@ runtime/secret is experimental and outside the Go 1 compatibility promise; the t
 pinned at 1.27.5. The heap is erased only when the collector frees it: while an object is
 reachable or not yet swept, it stays as it is. A panic value from inside Secret and globals are
 not erased. The cost of Secret on the tick of a client (the end-to-end record and QueueID) is
-measured by BenchmarkRecordSeal, BenchmarkRecordOpen and BenchmarkTick; numbers follow the block 6
+measured by BenchmarkRecordSeal, BenchmarkPrepare, BenchmarkRecordOpen and BenchmarkTick; numbers follow the block 6
 series.
 
 Timing of DerivePair in the GOST suite:

@@ -47,31 +47,55 @@ func TestRatchetSkipAndWindow(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := livePair(t, p)
 		var recs [][]byte
-		for i := 0; i < 130; i++ {
+		for i := 0; i < 131; i++ {
 			recs = append(recs, mustSeal(t, pr.ini, "r"))
 		}
 		// recs[i] carries number i+1; the next expected is 1
-		wantRefusedAsIs(t, "65 numbers ahead", pr.resp, recs[65], ErrWindow)
-		mustReceive(t, pr.resp, recs[64], EventMessage)
-		if st := pr.resp.Stats(); st.Lost != 64 || st.Window != 1 {
-			t.Fatalf("after a skip of 64: %+v", st)
+		mustReceive(t, pr.resp, recs[65], EventMessage)
+		if st := pr.resp.Stats(); st.Lost != 65 || st.Window != 0 {
+			t.Fatalf("after a skip of 65: %+v", st)
 		}
 
-		wantRefusedAsIs(t, "the same record again", pr.resp, recs[64], ErrCopy)
+		wantRefusedAsIs(t, "the same record again", pr.resp, recs[65], ErrCopy)
 		wantRefusedAsIs(t, "a skipped record arriving later", pr.resp, recs[3], ErrLate)
-		mustReceive(t, pr.resp, recs[65], EventMessage)
-		wantRefusedAsIs(t, "a copy one behind", pr.resp, recs[64], ErrCopy)
-		if st := pr.resp.Stats(); st.Copies != 2 || st.Late != 1 || st.Lost != 64 {
+		mustReceive(t, pr.resp, recs[66], EventMessage)
+		wantRefusedAsIs(t, "a copy one behind", pr.resp, recs[65], ErrCopy)
+		if st := pr.resp.Stats(); st.Copies != 2 || st.Late != 1 || st.Lost != 65 {
 			t.Fatalf("stats %+v", st)
 		}
 		// beyond the bitmap a copy cannot be told from a late record
-		mustReceive(t, pr.resp, recs[129], EventMessage)
-		wantRefusedAsIs(t, "a record past the bitmap", pr.resp, recs[64], ErrLate)
+		mustReceive(t, pr.resp, recs[130], EventMessage)
+		wantRefusedAsIs(t, "a record past the bitmap", pr.resp, recs[65], ErrLate)
+
+		// 131 records sealed after the first, so the next number is 132
+		lost := pr.resp.Stats().Lost
+		pr.ini.skipTo(t, 132+100000)
+		mustReceive(t, pr.resp, mustSeal(t, pr.ini, "far"), EventMessage)
+		if st := pr.resp.Stats(); st.Lost != lost+100000 {
+			t.Fatalf("lost %d after a skip of 100000, were %d", st.Lost, lost)
+		}
+		past := mustSeal(t, pr.ini, "past")
+		binary.BigEndian.PutUint32(past[1:], lastNumber)
+		wantRefusedAsIs(t, "a record past the last number", pr.resp, past, ErrWindow)
 	})
 }
 
-// a forged number costs at most 64 steps and changes nothing, the count of
-// fetches and the staleness included
+// moves the sending chain on as if the numbers below n had been sealed and lost
+func (s *Session) skipTo(t testing.TB, n uint64) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	leaf, next, err := s.descend(s.send.slots, s.send.dir, s.send.n, n-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf.Release()
+	s.send.slots.Release()
+	s.send.slots, s.send.n, s.send.ready = next, n, false
+}
+
+// a forged number costs at most 65 DeriveKey and one Open and changes nothing,
+// the count of fetches and the staleness included
 func TestGarbageNumberChangesNothing(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := newPair(t, p, Options{StaleFetches: 3})
@@ -88,8 +112,12 @@ func TestGarbageNumberChangesNothing(t *testing.T) {
 		}
 		pr.resp.Fetched()
 		pr.resp.Fetched()
-		for _, n := range []uint32{1, 2, 64, 65} {
-			wantRefusedAsIs(t, "a forged record", pr.resp, forge(n), ErrBad)
+		for _, n := range []uint32{1, 2, 64, 66, 1 << 31, lastNumber - 1} {
+			opens := pr.trackR.snapshot()["open"]
+			derive, _ := pr.trackR.work(func() { wantRefusedAsIs(t, "a forged record", pr.resp, forge(n), ErrBad) })
+			if derive > 65 || pr.trackR.snapshot()["open"] != opens+1 {
+				t.Fatalf("number %d took %d DeriveKey", n, derive)
+			}
 		}
 		pr.resp.Fetched()
 		if pr.resp.State() != StateStale {
@@ -99,7 +127,7 @@ func TestGarbageNumberChangesNothing(t *testing.T) {
 			wantRefusedAsIs(t, "a forged record to a stale session", pr.resp, forge(n), ErrBad)
 		}
 		mustReceive(t, pr.resp, rec, EventMessage)
-		if st := pr.resp.Stats(); st.Lost != 0 || st.Bad != 6 || pr.resp.State() != StateConfirmed {
+		if st := pr.resp.Stats(); st.Lost != 0 || st.Bad != 8 || pr.resp.State() != StateConfirmed {
 			t.Fatalf("stats %+v, state %v", st, pr.resp.State())
 		}
 	})
@@ -206,18 +234,24 @@ func TestDummyAndMessageCostTheSame(t *testing.T) {
 			}
 			return after
 		}
+		// the odd numbers 1 and 3 cost the receiver the same descent
 		var real, dummy []byte
+		pr.ini.Prepare()
 		sealReal := cost(pr.trackI, func() { real = mustSeal(t, pr.ini, "same work") })
+		between := sealDummy(t, pr.ini)
+		pr.ini.Prepare()
 		sealFake := cost(pr.trackI, func() { dummy = sealDummy(t, pr.ini) })
 		if !sameCalls(sealReal, sealFake) {
 			t.Fatalf("Seal %v, SealDummy %v", sealReal, sealFake)
 		}
 		openReal := cost(pr.trackR, func() { mustReceive(t, pr.resp, real, EventMessage) })
+		mustReceive(t, pr.resp, between, EventDummy)
 		openFake := cost(pr.trackR, func() { mustReceive(t, pr.resp, dummy, EventDummy) })
 		if !sameCalls(openReal, openFake) {
 			t.Fatalf("Receive of a message %v, of a dummy %v", openReal, openFake)
 		}
-		if sealReal["seal"] != 1 || openReal["open"] != 1 || sealReal[purposeStepKey] != 1 {
+		if sealReal["seal"] != 1 || openReal["open"] != 1 || sealReal[purposeStepKey] != 1 ||
+			sealReal[purposeLeft]+sealReal[purposeRight] != 0 || sealReal["hash"] != 1 {
 			t.Fatalf("one record took %v", sealReal)
 		}
 	})
@@ -240,13 +274,12 @@ func sameCalls(a, b map[string]int) bool {
 func TestNumbersRunOut(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := livePair(t, p)
-		pr.ini.mu.Lock()
-		pr.ini.send.n = lastNumber - 1
-		pr.ini.mu.Unlock()
+		pr.ini.skipTo(t, lastNumber-1)
 		rec := mustSeal(t, pr.ini, "last")
 		if number(rec) != lastNumber-1 {
 			t.Fatalf("number %d", number(rec))
 		}
+		mustReceive(t, pr.resp, rec, EventMessage)
 		_, err := pr.ini.Seal([]byte("one more"))
 		wantErr(t, "Seal past the last number", err, ErrExhausted)
 		_, err = pr.ini.SealDummy()

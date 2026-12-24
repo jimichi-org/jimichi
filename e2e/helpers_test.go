@@ -175,6 +175,57 @@ func (p *trackingProvider) heldCount() int {
 	return n
 }
 
+// the buffers the layer allocates itself, the trees of both sessions of a pair,
+// which no provider sees
+type bufferWatch struct {
+	mu   sync.Mutex
+	bufs []*secmem.Buffer
+	// the allocation to refuse, counted from the next one; 0 refuses none
+	refused int
+}
+
+func watchBuffers(t testing.TB) *bufferWatch {
+	w, orig := &bufferWatch{}, newBuffer
+	newBuffer = func(size int) (*secmem.Buffer, error) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.refused > 0 {
+			if w.refused--; w.refused == 0 {
+				return nil, errInjected
+			}
+		}
+		b, err := orig(size)
+		if err == nil {
+			w.bufs = append(w.bufs, b)
+		}
+		return b, err
+	}
+	t.Cleanup(func() { newBuffer = orig })
+	return w
+}
+
+func (w *bufferWatch) refuse(nth int) {
+	w.mu.Lock()
+	w.refused = nth
+	w.mu.Unlock()
+}
+
+func (w *bufferWatch) live() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.bufs = slices.DeleteFunc(w.bufs, func(b *secmem.Buffer) bool { return b.Bytes() == nil })
+	return len(w.bufs)
+}
+
+// two trees for each session that has a handshake behind it
+func (pr *pair) wantTrees(t testing.TB, what string, sessions int) {
+	t.Helper()
+	if n := pr.buffers.live(); n != 2*sessions {
+		t.Fatalf("%s: %d tree buffers, want two for each of %d sessions", what, n, sessions)
+	}
+}
+
+// the keys that came from the provider; the trees are counted by wantTrees
 func wantHeld(t testing.TB, what string, p *trackingProvider, want int) {
 	t.Helper()
 	if held := p.held(); p.heldCount() != want {
@@ -279,6 +330,7 @@ type pair struct {
 	idI, idR       *Identity
 	clock          *clock
 	trackI, trackR *trackingProvider
+	buffers        *bufferWatch
 }
 
 func newPair(t testing.TB, p jcrypto.CryptoProvider, opt Options) *pair {
@@ -289,7 +341,7 @@ func newPair(t testing.TB, p jcrypto.CryptoProvider, opt Options) *pair {
 	}
 	ti, tr := track(p), track(p)
 	idI, idR := identities(t, ti, tr)
-	pr := &pair{idI: idI, idR: idR, clock: c, trackI: ti, trackR: tr}
+	pr := &pair{idI: idI, idR: idR, clock: c, trackI: ti, trackR: tr, buffers: watchBuffers(t)}
 	pr.ini = newSession(t, ti, idI, idR.Card(), opt)
 	pr.resp = newSession(t, tr, idR, idI.Card(), opt)
 	return pr
@@ -380,7 +432,8 @@ type view struct {
 	StoredAt                       time.Time
 	Fetches                        int
 	Offer, Accepted, SID           []byte
-	SendCK, RecvCK                 []byte
+	SendSlots, RecvSlots           []byte
+	SendReady                      bool
 	SendN, RecvN, RecvOpened       uint64
 	Seen                           []string
 	SeenNext                       int
@@ -396,12 +449,13 @@ func (s *Session) view() view {
 	v.Asked = s.asked
 	v.StoredAt, v.Fetches = s.storedAt, s.fetches
 	v.Accepted, v.SID = bytes.Clone(s.accepted), bytes.Clone(s.sid)
-	if s.send.ck != nil {
-		v.SendCK = bytes.Clone(s.send.ck.Bytes())
+	if s.send.slots != nil {
+		v.SendSlots = bytes.Clone(s.send.slots.Bytes())
 	}
-	if s.recv.ck != nil {
-		v.RecvCK = bytes.Clone(s.recv.ck.Bytes())
+	if s.recv.slots != nil {
+		v.RecvSlots = bytes.Clone(s.recv.slots.Bytes())
 	}
+	v.SendReady = s.send.ready
 	v.SendN, v.RecvN, v.RecvOpened = s.send.n, s.recv.n, s.recv.opened
 	v.Seen, v.SeenNext = slices.Clone(s.seen.keys), s.seen.next
 	return v

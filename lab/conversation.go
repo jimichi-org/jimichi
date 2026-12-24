@@ -117,7 +117,7 @@ func (c Config) checkConversation() error {
 	if c.Suite == jcrypto.SuiteGOST {
 		maxHops = 3
 	}
-	minRate := conversation.MinRate(conversation.DefaultReplyTimeout)
+	minRate, maxRate := conversation.MinRate(conversation.DefaultReplyTimeout), conversation.MaxRate(conversation.DefaultStaleAfter)
 	switch {
 	case c.Mark != nil || c.LabelCells || c.Window > 0 || c.FullPayload || c.Exit != nil:
 		return errors.New("lab: the conversation topology does not combine with marks, labels, a window, full payload or an external exit")
@@ -140,6 +140,8 @@ func (c Config) checkConversation() error {
 		return fmt.Errorf("lab: ready within %v below 0", cv.ReadyWithin)
 	case fast < minRate:
 		return fmt.Errorf("lab: request periods %v and %v, want at least %v", cv.ARate, cv.BRate, minRate)
+	case slow > maxRate:
+		return fmt.Errorf("lab: request periods %v and %v, want at most %v", cv.ARate, cv.BRate, maxRate)
 	case cv.CoverPuts && cv.ARate != cv.BRate:
 		return errors.New("lab: with cover puts each side puts on its own tick and fetches one record a tick, so the periods must be equal")
 	case !cv.CoverPuts && c.SendEvery < 2*slow:
