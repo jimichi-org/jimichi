@@ -65,7 +65,7 @@ func init() {
 const (
 	probes = 5
 	// two clients, each request about a round trip of work: a rate of four
-	// round trips keeps the bed at half a core
+	// round trips keeps the bed at half a core, up to the slowest one a client takes
 	rateOverRoundTrip = 4
 	// above conversation.MinRate of the client's reply timeout
 	minPeerRate = 50 * time.Millisecond
@@ -277,7 +277,7 @@ func (bed *peerBed) measure(t *testing.T) {
 		}
 		bed.roundTrip = max(bed.roundTrip, time.Since(start))
 	}
-	bed.rate = max(minPeerRate, rateOverRoundTrip*bed.roundTrip)
+	bed.rate = min(conversation.MaxRate(conversation.DefaultStaleAfter), max(minPeerRate, rateOverRoundTrip*bed.roundTrip))
 }
 
 // the counter lines of a client every two ticks
