@@ -1513,15 +1513,13 @@ The measure secret (secmem.Secret over runtime/secret):
 
 ## Libraries
 
-- GOST: gogost 5.14.1 by Sergey Matveev (GPLv3), module github.com/pedroalbanese/gogost. The
-  author's domain go.cypherpunks.su did not answer and the Go proxy has no copy, so a mirror with
-  the same version number in its code is used, pinned in go.mod and go.sum (pseudo-version of
-  commit 44a1f1ec2524). Whether its code equals the author's release has not been checked against
-  an independent source, the check is planned
-  ([#50](https://github.com/jimichi-org/jimichi/issues/50)). The library packages of the mirror
-  were checked: no network or file I/O, and unsafe only in the fast XOR. Known-answer tests in
-  crypto/gost check the standards: VKO against RFC 7836, the KDF against R 50.1.113-2016,
-  Kuznyechik-MGM against RFC 9058, Streebog-256 against RFC 6986.
+- GOST: gogost 5.14.1 by Sergey Matveev (GPL-3.0-only), eight packages copied into
+  crypto/gost/gogost. The copy keeps the import path of the mirror it was taken from,
+  github.com/pedroalbanese/gogost, and a replace in go.mod points at it. The packages were checked:
+  no network or file I/O, and unsafe only in the fast XOR. Known-answer tests in crypto/gost check
+  the standards: VKO against RFC 7836, the KDF against R 50.1.113-2016, Kuznyechik-MGM against
+  RFC 9058, Streebog-256 against RFC 6986.
+- The copy equals the author's signed release 5.14.1; see "The source of gogost" below.
 - The Kuznyechik block cipher (GOST R 34.12-2015) is our own, crypto/gost/internal/kuznyechik;
   MGM, Streebog and GOST R 34.10 come from gogost. The S and L layers of a round are merged into
   tables of 16 x 256 entries of 16 bytes (64 KiB; Decrypt, which MGM never calls, has a second
@@ -1611,6 +1609,55 @@ The measure secret (secmem.Secret over runtime/secret):
   Internal tests check that the stretch runs under Secret exactly when the policy asks for it and
   the build has it, and source checks that the call of the stretch lies inside secmem.Secret with
   the output buffer made before it.
+
+### The source of gogost
+
+The eight gogost packages in crypto/gost/gogost equal the author's signed release file by file. The
+only difference is the import path: go.cypherpunks.ru/gogost/v5 in the release,
+github.com/pedroalbanese/gogost in the copy. The packages' own tests are left out.
+
+| What | Value |
+|---|---|
+| Release | gogost-5.14.1.tar.zst from http://www.gogost.stargrave.org, SHA-256 `88899d71c4eb0e7911e436dcb25ff835ab211b03e63ca70656f25ed32748086f` |
+| OpenPGP signature, valid | the file gogost-5.14.1.tar.zst.asc of 2024-04-22, RSA key `CEBD12822C469C02A81A046782343436696FC85A` of 2016 |
+| SSH signature, valid | inside gogost-5.14.1.tar.zst.meta4, element signature of type application/ssh-signature, namespace `file`, Ed25519 key `SHA256:u8X9rPDOhxpyzGs/IugbxXbDeOu/0AttKY+LGAvHBH0` |
+| Signature not checked | the file gogost-5.14.1.tar.zst.sig: made with the author's present key of another type (ML-DSA-44 with Ed25519), which the ssh-keygen used here (OpenSSH 9.9) does not read |
+| The keys from a second place | the OpenPGP key from copies of the repository kept by others, one of them without updates since 2017, and from keyserver.ubuntu.com; the SSH key from such a copy, signed by the OpenPGP key |
+| Second source | the author's git repository, git://git.stargrave.org/gogost.git, tag v5.14.1 (commit `1219c1a98e5ccfed888e1e116c056a4d5d306d929f457ed4e0e02b8627d1d6e0`), valid signature of the same Ed25519 key; its library packages equal the archive |
+| Mirror the copy was taken from | github.com/pedroalbanese/gogost v0.0.0-20250117160715-44a1f1ec2524, `h1:L3ryWlHFZS6yPpv7f//uG15iU+f4IDOc2dzandl72Po=` |
+| Hash of the eight packages | `71b9eddf945f8b1ece5c8b8cd8b7a17b5ad58a8bcf4d2f545d71eeecc0b0b6c1` |
+
+The last hash is taken in the unpacked release; sed evens out the file mark that sha256sum prints on
+Windows:
+
+```
+export LC_ALL=C
+find gost28147 gost3410 gost34112012256 gost34112012512 gost341194 gost3412128 \
+  internal/gost34112012 mgm -type f ! -name '*_test.go' | sort | xargs sha256sum |
+  sed 's, \*,  ,' | sha256sum
+```
+
+- TestLibraryIsTheSignedRelease (crypto/gost) takes the same hash over every file of the copy,
+  whatever its build constraints, with the import path of the release put back. It fails on a
+  changed, added or removed file, on another replace in go.mod, and when `go list` shows that the
+  build takes gogost from elsewhere, such as a vendor directory or a go.work. A gogost package
+  outside the copy does not build under any tag or system.
+- Three files of the copy are not in the hash: COPYING, the licence text of the release; NOTICE,
+  ours; and go.mod, which is ours and has no requirements: only the packages' own tests need
+  golang.org/x/crypto.
+- Dependabot leaves gogost out: a new version is compared with its signed release first, by hand.
+  The other modules are held by `go mod verify` in CI, and osv-scanner checks go.mod against the
+  published advisories. The copy is a local path without a version, so advisories for gogost are
+  followed by hand.
+- Licence: gogost stays under GPL version 3, its headers have no "or any later version". It is
+  combined with the AGPL-3.0-or-later code under section 13 of both licences. The "or later" choice
+  does not extend to the copy or to a binary that contains it. The copy is a modified version of the
+  release: NOTICE beside COPYING says so and gives the changes and their dates.
+- Not established: who holds the OpenPGP key. It is known only as the key that signed this
+  release and has lain in the repository since 2016; no certification of it was checked. The archive
+  came over HTTP, the author's HTTPS certificate is issued by a certificate authority of his own,
+  so its integrity rests on the signatures alone.
+- Equality with the release says where the code comes from, not that it is free of errors.
 
 ## Known gaps
 

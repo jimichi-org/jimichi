@@ -177,4 +177,5 @@ Relay clocks are a setting, so that their price can be measured. The full list i
 
 ## License
 
-AGPL-3.0-or-later, see [LICENSE](LICENSE).
+AGPL-3.0-or-later, see [LICENSE](LICENSE). The copy of gogost in crypto/gost/gogost is GPL-3.0-only,
+see [COPYING](crypto/gost/gogost/COPYING); a binary that contains it stays under version 3.

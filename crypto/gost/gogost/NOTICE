@@ -1,0 +1,13 @@
+This directory is a modified version of GoGOST 5.14.1,
+Copyright (C) 2015-2024 Sergey Matveev, not the original work.
+
+Changes:
+
+- 2025-01-17, the version of the mirror github.com/pedroalbanese/gogost that
+  the files were taken from: the import path go.cypherpunks.ru/gogost/v5 became
+  github.com/pedroalbanese/gogost.
+- 2026-12-24, the copy in jimichi: only eight packages are kept, without their
+  tests, and go.mod is replaced.
+
+The modified version stays under the GNU General Public License, version 3,
+see COPYING.

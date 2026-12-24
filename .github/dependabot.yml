@@ -7,6 +7,9 @@ updates:
     groups:
       go:
         patterns: ["*"]
+    # a copy in crypto/gost/gogost held to the signed release, moved by hand
+    ignore:
+      - dependency-name: github.com/pedroalbanese/gogost
   - package-ecosystem: github-actions
     directory: /
     schedule:
