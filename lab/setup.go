@@ -162,51 +162,89 @@ func setUpOnce(p jcrypto.CryptoProvider, kem link.KEM, chain []client.Node, payl
 // anonymous link from anyone but a client that names their key. The nodes
 // started so far come back with an error as well
 func startRoster(p jcrypto.CryptoProvider, kem link.KEM, hops int) ([]*node, []client.Node, error) {
+	nodes, chain, _, err := startRosterWith(p, hops, rosterOptions{kem: kem})
+	return nodes, chain, err
+}
+
+// the zero value is a chain of echo relays that forward at once
+type rosterOptions struct {
+	kem      link.KEM
+	period   time.Duration
+	lifetime time.Duration
+	// of the last relay; nil echoes
+	deliver relay.Deliver
+	// addresses every node listens on and is known by, at least one; the first
+	// is the one it names itself by
+	addrs int
+	// how the node before hop dials it, given the addresses of hop; nil dials
+	// plainly
+	dial func(hop int, addrs []string) linkDialer
+}
+
+func startRosterWith(p jcrypto.CryptoProvider, hops int, o rosterOptions) ([]*node, []client.Node, [][]string, error) {
 	roster := map[string]relay.Peer{}
 	nodes := make([]*node, 0, hops)
 	chain := make([]client.Node, 0, hops)
+	addrs := make([][]string, 0, hops)
 	type seat struct {
-		ln   net.Listener
+		lns  []net.Listener
 		priv *secmem.Buffer
 		cfg  relay.Config
 	}
 	seats := make([]seat, 0, hops)
-	// a seat gives its listener and key away to its node
+	// a seat gives its listeners and key away to its node
 	defer func() {
 		for _, s := range seats[len(nodes):] {
-			_ = s.ln.Close()
+			for _, ln := range s.lns {
+				_ = ln.Close()
+			}
 			s.priv.Release()
 		}
 	}()
 	for range hops {
 		signer, identity, err := p.GenerateSigning()
 		if err != nil {
-			return nodes, nil, err
+			return nodes, nil, nil, err
 		}
 		signer.Release()
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			return nodes, nil, err
-		}
 		priv, pub, err := p.GenerateEphemeral()
 		if err != nil {
-			_ = ln.Close()
-			return nodes, nil, err
+			return nodes, nil, nil, err
 		}
-		addr := ln.Addr().String()
-		cfg := relay.Config{Provider: p, Addr: addr, StaticPriv: priv, StaticPub: pub, Identity: identity, Deliver: echo, LinkKEM: linkKEM(kem),
+		seats = append(seats, seat{priv: priv})
+		s := &seats[len(seats)-1]
+		var at []string
+		for range max(o.addrs, 1) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				return nodes, nil, nil, err
+			}
+			s.lns = append(s.lns, ln)
+			at = append(at, ln.Addr().String())
+			roster[ln.Addr().String()] = relay.Peer{LinkPub: pub, Identity: identity}
+		}
+		s.cfg = relay.Config{Provider: p, Addr: at[0], StaticPriv: priv, StaticPub: pub, Identity: identity, Deliver: echo, LinkKEM: linkKEM(o.kem),
+			Period: o.period, CircuitLifetime: o.lifetime,
 			Peers: func(addr string) (relay.Peer, bool) { peer, ok := roster[addr]; return peer, ok }}
-		withoutSourceLimits(&cfg)
-		seats = append(seats, seat{ln, priv, cfg})
-		roster[addr] = relay.Peer{LinkPub: pub, Identity: identity}
-		chain = append(chain, client.Node{Addr: addr, StaticPub: pub, Identity: identity})
+		withoutSourceLimits(&s.cfg)
+		addrs = append(addrs, at)
+		chain = append(chain, client.Node{Addr: at[0], StaticPub: pub, Identity: identity})
 	}
-	for _, s := range seats {
-		n, err := serveRelay(s.cfg, s.ln)
+	for i, s := range seats {
+		if i == hops-1 && o.deliver != nil {
+			s.cfg.Deliver = o.deliver
+		}
+		if i < hops-1 && o.dial != nil {
+			s.cfg.Dial = o.dial(i+1, addrs[i+1])
+		}
+		n, err := serveRelay(s.cfg, s.lns[0])
 		if err != nil {
-			return nodes, nil, err
+			return nodes, nil, nil, err
+		}
+		for _, ln := range s.lns[1:] {
+			n.serveOn(ln)
 		}
 		nodes = append(nodes, n)
 	}
-	return nodes, chain, nil
+	return nodes, chain, addrs, nil
 }

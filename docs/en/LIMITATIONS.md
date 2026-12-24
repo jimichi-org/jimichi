@@ -943,9 +943,13 @@ English | [Русский](../ru/LIMITATIONS.md)
   ([#68](https://github.com/jimichi-org/jimichi/issues/68)). For a -peer client a request is
   always 427 bytes, and the body of a message is at most the 368 bytes of a record.
 - Each circuit opens its own TCP connections between nodes and closes them in a cascade when it
-  breaks. Connection open and close times match along the chain and are visible to a global
-  observer. The correlation attack in this work uses cells only, this signal is not measured;
-  adding it to the lab attack is planned ([#43](https://github.com/jimichi-org/jimichi/issues/43)).
+  breaks. The open and close times match along the whole chain. Anyone who watches both ends sees
+  them, and an active adversary causes them by cutting one connection; nodes sending on their own
+  clocks do not hide this. The AUC over cells and the timing mark results leave this signal out.
+  Recording the events and the attack on them are implemented (EXPERIMENT, block 2), the series is
+  planned and there are no numbers yet
+  ([#43](https://github.com/jimichi-org/jimichi/issues/43)); a measure is planned
+  ([#65](https://github.com/jimichi-org/jimichi/issues/65), [#66](https://github.com/jimichi-org/jimichi/issues/66)).
 - The correlation attack runs in laboratory conditions where the true flow labels are known.
   Transferring the estimates to a real network requires care.
 - The baseline passive attack counts frames per window

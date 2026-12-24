@@ -6,7 +6,8 @@ import (
 )
 
 // Effect is Cliff's delta for MannWhitney and the matched-pairs rank-biserial
-// correlation for Wilcoxon, both from -1 to 1
+// correlation for Wilcoxon, both from -1 to 1; for McNemar the difference of
+// the two shares
 type Test struct {
 	Statistic float64
 	P         float64
@@ -303,6 +304,41 @@ func signedRankTail(ranks []int, total2, dev int) float64 {
 		}
 	}
 	return hits / all
+}
+
+// McNemar compares two yes-or-no answers given to the same items by the exact
+// two-sided binomial test of the discordant pairs, twice the smaller tail and
+// at most 1. Statistic counts the pairs only x answered yes. Pairs that all
+// agree give p 1 and stay in the family, whose size is fixed beforehand
+func McNemar(x, y []bool) Test {
+	if len(x) == 0 || len(x) != len(y) {
+		return undefinedTest()
+	}
+	onlyX, onlyY := 0, 0
+	for i := range x {
+		switch {
+		case x[i] && !y[i]:
+			onlyX++
+		case y[i] && !x[i]:
+			onlyY++
+		}
+	}
+	// the binomials C(1030, k) pass the range of float64
+	n := onlyX + onlyY
+	if n > 1000 {
+		return undefinedTest()
+	}
+	ways, tail := 1.0, 0.0
+	for k := 0; k <= min(onlyX, onlyY); k++ {
+		tail += ways
+		ways = ways * float64(n-k) / float64(k+1)
+	}
+	return Test{
+		Statistic: float64(onlyX),
+		P:         math.Min(1, math.Ldexp(tail, 1-n)),
+		Effect:    float64(onlyX-onlyY) / float64(len(x)),
+		Method:    "exact",
+	}
 }
 
 // thresholds of Romano et al. (2006) for Cliff's delta, used for the paired

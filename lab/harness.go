@@ -3,6 +3,7 @@ package lab
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net"
@@ -68,7 +69,15 @@ type Config struct {
 	// flows that stay open the whole window and send by their mode, cover or
 	// slots, while the harness hands them no message; drawn from StreamSilent
 	Silent int
+	// with a positive span every client arrives at a uniform moment of it,
+	// drawn from StreamArrivals, instead of after the setup of the one before,
+	// and Run.Links holds the opening and closing of every link
+	Arrivals time.Duration
 }
+
+// far below the idle limit of a relay, which a flow without cover meets while
+// the others arrive
+const MaxArrivals = time.Minute
 
 var keyMemRun sync.Mutex
 
@@ -128,6 +137,14 @@ func (c Config) check() error {
 		return fmt.Errorf("lab: %d silent flows of %d", c.Silent, c.Flows)
 	case c.Silent > 0 && (c.Window > 0 || c.Mark != nil || c.Conversation != nil || c.Exit != nil || c.Middle != nil):
 		return fmt.Errorf("lab: silent flows do not combine with a window, marks, an external node or the conversation topology")
+	}
+	switch {
+	case c.Arrivals < 0 || c.Arrivals > MaxArrivals:
+		return fmt.Errorf("lab: arrivals over %v outside 0..%v", c.Arrivals, MaxArrivals)
+	case c.Arrivals > 0 && (c.Mark != nil || c.Conversation != nil || c.Exit != nil || c.Middle != nil):
+		return fmt.Errorf("lab: random arrivals do not combine with marks, an external node or the conversation topology")
+	case c.Arrivals > 0 && c.Hops < 2:
+		return fmt.Errorf("lab: random arrivals need at least 2 hops, or there is no second link to match")
 	}
 	// a node elsewhere has no period or delay of the run, and the moment on
 	// the exit's side of the last link is when the exit reads, not when the
@@ -291,6 +308,11 @@ type Run struct {
 	EchoFlow  []int
 	// with Config.Silent, per flow whether it was silent; nil without
 	Silent []bool
+	// with Config.Arrivals, per flow its links from the client on, the last one
+	// into the exit; read after Execute returns, when every link is closed. A
+	// close after ReadAt is the harness ending the run
+	Links  [][]*LinkEvents
+	ReadAt time.Duration
 	// bytes handed to the client per message
 	Payload int
 	// relays this process ran, and whether the static key of every one of them
@@ -307,6 +329,12 @@ type node struct {
 	priv  *secmem.Buffer
 	kem   link.KEM
 	done  chan struct{}
+	also  []served
+}
+
+type served struct {
+	ln   net.Listener
+	done chan struct{}
 }
 
 // Execute runs one configuration end to end and returns what the adversary saw
@@ -348,6 +376,12 @@ func Execute(cfg Config) (*Run, error) {
 		exitMu.Unlock()
 		return t, back
 	}
+	tapExit := func(conn net.Conn, t, back *Trace) net.Conn {
+		if exitFirstWriteDelay > 0 {
+			conn = &slowFirstWrite{Conn: conn, delay: exitFirstWriteDelay}
+		}
+		return tap(conn, t, back)
+	}
 	// the last link carries the cells of one circuit only, so a new connection
 	// on it marks a new flow for the observer
 	lastHopDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -356,11 +390,15 @@ func Execute(cfg Config) (*Run, error) {
 		if err != nil {
 			return nil, err
 		}
-		if exitFirstWriteDelay > 0 {
-			conn = &slowFirstWrite{Conn: conn, delay: exitFirstWriteDelay}
-		}
 		t, back := newExitTraces()
-		return tap(conn, t, back), nil
+		return tapExit(conn, t, back), nil
+	}
+	var arriving *arrivalLinks
+	if cfg.Arrivals > 0 {
+		arriving = newArrivalLinks(start, cfg.Flows, cfg.Hops)
+		for range cfg.Flows {
+			newExitTraces()
+		}
 	}
 	// a middle elsewhere dials a new link to the exit for every circuit, so
 	// the exit's side of it tells the flows apart as the middle's side would
@@ -390,16 +428,28 @@ func Execute(cfg Config) (*Run, error) {
 		if i == cfg.Hops-1 && cfg.Exit != nil || i == 1 && cfg.Middle != nil {
 			continue
 		}
-		observed := i == cfg.Hops-2 && cfg.Middle == nil
+		observed, dial := i == cfg.Hops-2 && cfg.Middle == nil, linkDialer(lastHopDial)
+		if arriving != nil && i < cfg.Hops-1 {
+			var tapFlow func(int, net.Conn) net.Conn
+			if observed {
+				tapFlow = func(flow int, conn net.Conn) net.Conn { return tapExit(conn, exitTraces[flow], exitBack[flow]) }
+			}
+			observed, dial = true, arriving.dial(i+1, tapFlow)
+		}
 		var wrap func(net.Listener) net.Listener
 		if i == cfg.Hops-1 {
 			wrap = exitListener
 		}
-		n, err := startRelayWith(cfg.Net.ListenHost(), provider, nodeTiming{period: cfg.RelayPeriod, delay: cfg.RelayDelay, kem: cfg.KEM()}, echo, observed, lastHopDial, wrap)
+		n, err := startRelayWith(cfg.Net.ListenHost(), provider, nodeTiming{period: cfg.RelayPeriod, delay: cfg.RelayDelay, kem: cfg.KEM()}, echo, observed, dial, wrap)
 		if err != nil {
 			return nil, err
 		}
 		nodes[i] = n
+		if arriving != nil && i > 0 {
+			if err := arriving.serve(i, n, cfg.Net.ListenHost()); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	chain := make([]client.Node, cfg.Hops)
@@ -462,19 +512,22 @@ func Execute(cfg Config) (*Run, error) {
 	// hand the attack ties that no real network produces
 	phases := rand.New(rand.NewSource(Derive(cfg.Seed, streamPhases)))
 	schedule := max(cfg.Rate, cfg.CoverEvery)
-	for i := 0; i < cfg.Flows; i++ {
-		if schedule > 0 {
-			time.Sleep(time.Duration(phases.Int63n(int64(schedule))))
-		}
-		entry[i], entryBack[i] = NewTrace(start), NewTrace(start)
+	dialFlow := func(i int) error {
 		var p jcrypto.CryptoProvider = provider
 		if labels != nil {
 			labels[i] = &Labels{}
 			p = &oracle{CryptoProvider: provider, labels: labels[i]}
 		}
+		path := chain
+		if arriving != nil {
+			path = append([]client.Node(nil), chain...)
+			for h := 1; h < cfg.Hops; h++ {
+				path[h].Addr = arriving.addrs[h][i]
+			}
+		}
 		c, err := client.Dial(client.Config{
 			Provider:  p,
-			Chain:     chain,
+			Chain:     path,
 			Mode:      cfg.Mode,
 			Rate:      cfg.Rate,
 			CoverRate: cfg.CoverEvery,
@@ -486,6 +539,9 @@ func Execute(cfg Config) (*Run, error) {
 				if err != nil {
 					return nil, err
 				}
+				if arriving != nil {
+					conn = arriving.watch(i, 0, conn)
+				}
 				if entryFirstWriteDelay > 0 {
 					conn = &slowFirstWrite{Conn: conn, delay: entryFirstWriteDelay}
 				}
@@ -493,9 +549,29 @@ func Execute(cfg Config) (*Run, error) {
 			},
 		})
 		if err != nil {
-			return nil, fmt.Errorf("flow %d: %w: %w", i, ErrFlowSetup, err)
+			return fmt.Errorf("flow %d: %w: %w", i, ErrFlowSetup, err)
 		}
 		clients[i] = c
+		return nil
+	}
+	for i := range entry {
+		entry[i], entryBack[i] = NewTrace(start), NewTrace(start)
+	}
+	if arriving != nil {
+		if err := arrive(cfg, dialFlow); err != nil {
+			return nil, err
+		}
+		if err := waitFor(func() bool { return arriving.allOpen(cfg.Hops - 1) }, 5*time.Second+cfg.Net.setupExtra(cfg.Hops)); err != nil {
+			return nil, fmt.Errorf("%w: exit link: %w", ErrFlowSetup, err)
+		}
+	}
+	for i := 0; i < cfg.Flows && arriving == nil; i++ {
+		if schedule > 0 {
+			time.Sleep(time.Duration(phases.Int63n(int64(schedule))))
+		}
+		if err := dialFlow(i); err != nil {
+			return nil, err
+		}
 		// exit traces are labelled by the order their links open; letting the
 		// next flow dial before this one's link exists would let two setups race
 		// and score the attack against a wrong pairing
@@ -564,6 +640,10 @@ func Execute(cfg Config) (*Run, error) {
 	time.Sleep(time.Until(start.Add(origin + cfg.Duration + cfg.Net.tail(cfg.Hops) + NodeOffset(cfg))))
 
 	run := &Run{Config: cfg, Entry: entry, EntryBack: entryBack, Sent: sent, Origin: origin, Labels: labels, Silent: silent, Payload: max(cfg.Payload, flowField+seqField)}
+	run.ReadAt = time.Since(start)
+	if arriving != nil {
+		run.Links = arriving.flows
+	}
 	if windowed != nil {
 		run.Latency, run.Completed, run.EchoFlow = windowed.samples()
 		run.Unanswered, run.Closures = windowed.pending(), windowed.closures()
@@ -594,6 +674,25 @@ func Execute(cfg Config) (*Run, error) {
 		run.Cells += t.Len()
 	}
 	return run, nil
+}
+
+// every client at its own moment of the span, whatever the others are doing;
+// returns when the last has dialled
+func arrive(cfg Config, dial func(flow int) error) error {
+	draws := rand.New(rand.NewSource(Derive(cfg.Seed, StreamArrivals)))
+	errs := make([]error, cfg.Flows)
+	var wg sync.WaitGroup
+	for i := range errs {
+		at := time.Duration(draws.Int63n(int64(cfg.Arrivals)))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			time.Sleep(at)
+			errs[i] = dial(i)
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 func (r *Run) addRelay(c relay.Counters) {
@@ -1035,4 +1134,27 @@ func serveRelay(cfg relay.Config, ln net.Listener) (*node, error) {
 	return &node{addr: ln.Addr().String(), pub: cfg.StaticPub, relay: r, ln: ln, priv: cfg.StaticPriv, kem: cfg.LinkKEM, done: done}, nil
 }
 
-func stopNode(n *node) { n.relay.Close(); _ = n.ln.Close(); <-n.done; n.priv.Release() }
+// one more address of the same node
+func (n *node) serveAlso(host string) (string, error) {
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		return "", err
+	}
+	n.serveOn(ln)
+	return ln.Addr().String(), nil
+}
+
+func (n *node) serveOn(ln net.Listener) {
+	s := served{ln: ln, done: make(chan struct{})}
+	n.also = append(n.also, s)
+	go func() { defer close(s.done); _ = n.relay.Serve(ln) }()
+}
+
+func stopNode(n *node) {
+	n.relay.Close()
+	for _, s := range append(n.also, served{n.ln, n.done}) {
+		_ = s.ln.Close()
+		<-s.done
+	}
+	n.priv.Release()
+}
