@@ -40,6 +40,7 @@ type denyReport struct {
 }
 
 type denyRow struct {
+	E2EKEM            string `json:"e2e_kem"`
 	RecipientRole     string `json:"recipient_role"`
 	SenderCardHash    string `json:"sender_card_hash"`
 	RecipientCardHash string `json:"recipient_card_hash"`
@@ -49,9 +50,10 @@ type denyRow struct {
 	ControlRejected   bool   `json:"control_rejected"`
 	// the record the recipient's key refuses in the control, -1 for none
 	ControlRefusedAt int `json:"control_refused_at_record"`
-	// whether the sender's private key reached an agreement while forging and
-	// while checking both transcripts. The spy that tells shows it sees keys:
-	// the sender's in the genuine conversation, the recipient's in the forgery
+	// whether the sender's private key reached any agreement while forging and
+	// while checking both transcripts. The spy that tells shows it sees keys: the
+	// sender's in the genuine conversation, the recipient's in the forgery, each in
+	// every operation the handshake runs an identity key through
 	SenderPrivateKeyUsed      bool         `json:"sender_private_key_used"`
 	SenderKeySeenInGenuine    bool         `json:"sender_private_key_seen_in_genuine"`
 	RecipientKeySeenInForgery bool         `json:"recipient_private_key_seen_in_forgery"`
@@ -92,7 +94,7 @@ func (r denyRow) holds() error {
 
 // the steps of the set; a test swaps one to show that the verdict follows it
 type denySteps struct {
-	identities func(jcrypto.CryptoProvider, e2e.Role) (sender, recipient *e2e.Identity, err error)
+	identities func(jcrypto.CryptoProvider, e2e.KEM, e2e.Role) (sender, recipient *e2e.Identity, err error)
 	genuine    func(jcrypto.CryptoProvider, *e2e.Identity, *e2e.Identity, []scenario.Line) (*scenario.Transcript, *scenario.Evidence, error)
 	forge      func(jcrypto.CryptoProvider, *e2e.Identity, e2e.Card, []scenario.Line) (*scenario.Transcript, *scenario.Evidence, error)
 	control    func(jcrypto.CryptoProvider, *e2e.Identity, e2e.Card, []scenario.Line) (*scenario.ControlRun, error)
@@ -133,7 +135,7 @@ func deny(steps denySteps, suiteName, rev, out string, stdout, stderr io.Writer)
 	status := 0
 	for _, r := range rep.Roles {
 		if err := r.holds(); err != nil {
-			fmt.Fprintf(stderr, "deny: recipient %s: %v\n", r.RecipientRole, err)
+			fmt.Fprintf(stderr, "deny: e2e_kem %s, recipient %s: %v\n", r.E2EKEM, r.RecipientRole, err)
 			status = 1
 		}
 	}
@@ -142,19 +144,29 @@ func deny(steps denySteps, suiteName, rev, out string, stdout, stderr io.Writer)
 
 func runDeny(steps denySteps, p jcrypto.CryptoProvider, rev string) (denyReport, error) {
 	rep := denyReport{Set: "deny", Suite: p.Suite().String(), Rev: rev, Claim: denyClaim, Assumption: denyAssumption}
-	for _, role := range []e2e.Role{e2e.RoleInitiator, e2e.RoleResponder} {
-		row, err := denyRole(steps, p, role)
-		if err != nil {
-			return rep, fmt.Errorf("recipient %v: %w", role, err)
+	for _, kem := range denyKEMs(p.Suite()) {
+		for _, role := range []e2e.Role{e2e.RoleInitiator, e2e.RoleResponder} {
+			row, err := denyRole(steps, p, kem, role)
+			if err != nil {
+				return rep, fmt.Errorf("e2e_kem %v, recipient %v: %w", kem, role, err)
+			}
+			rep.Roles = append(rep.Roles, row)
 		}
-		rep.Roles = append(rep.Roles, row)
 	}
 	return rep, nil
 }
 
-func denyRole(steps denySteps, p jcrypto.CryptoProvider, role e2e.Role) (denyRow, error) {
+// both handshakes of a suite, as the claim is made for each
+func denyKEMs(s jcrypto.Suite) []e2e.KEM {
+	if s == jcrypto.SuiteC25519 {
+		return []e2e.KEM{e2e.KEMNone, e2e.KEMMLKEM1024}
+	}
+	return []e2e.KEM{e2e.KEMNone}
+}
+
+func denyRole(steps denySteps, p jcrypto.CryptoProvider, kem e2e.KEM, role e2e.Role) (denyRow, error) {
 	spy := scenario.NewSpy(p)
-	sender, recipient, err := steps.identities(spy, role)
+	sender, recipient, err := steps.identities(spy, kem, role)
 	if err != nil {
 		return denyRow{}, err
 	}
@@ -168,7 +180,7 @@ func denyRole(steps denySteps, p jcrypto.CryptoProvider, role e2e.Role) (denyRow
 		return denyRow{}, err
 	}
 	defer genuineEv.Release()
-	row := denyRow{SenderKeySeenInGenuine: spy.Used(senderKey)}
+	row := denyRow{E2EKEM: kem.String(), SenderKeySeenInGenuine: spy.Seen(senderKey, kem)}
 
 	// from here on only the recipient's keys and the sender's card
 	spy.Forget()
@@ -177,7 +189,7 @@ func denyRole(steps denySteps, p jcrypto.CryptoProvider, role e2e.Role) (denyRow
 		return denyRow{}, err
 	}
 	defer forgedEv.Release()
-	row.RecipientKeySeenInForgery = spy.Used(recipientKey)
+	row.RecipientKeySeenInForgery = spy.Seen(recipientKey, kem)
 	said, err := scenario.Verify(spy, recipient, genuineEv, genuine)
 	row.GenuineVerified, row.SenderMessagesInGenuine = err == nil, len(said)
 	if err != nil && !errors.Is(err, scenario.ErrMismatch) {
@@ -234,7 +246,7 @@ func denyRecords(t *scenario.Transcript) []denyRecord {
 
 func printDeny(w io.Writer, rep denyReport) {
 	fmt.Fprintf(w, "deny: suite %s, rev %s\n", rep.Suite, rep.Rev)
-	fmt.Fprintf(w, "%-10s %7s %9s %9s %10s %9s %15s\n", "recipient", "records", "genuine", "forged", "same shape", "control", "sender key used")
+	fmt.Fprintf(w, "%-10s %-10s %7s %9s %9s %10s %9s %15s\n", "e2e_kem", "recipient", "records", "genuine", "forged", "same shape", "control", "sender key used")
 	verdict := func(ok bool, yes, no string) string {
 		if ok {
 			return yes
@@ -242,7 +254,7 @@ func printDeny(w io.Writer, rep denyReport) {
 		return no
 	}
 	for _, r := range rep.Roles {
-		fmt.Fprintf(w, "%-10s %7d %9s %9s %10s %9s %15s\n", r.RecipientRole, len(r.GenuineRecords),
+		fmt.Fprintf(w, "%-10s %-10s %7d %9s %9s %10s %9s %15s\n", r.E2EKEM, r.RecipientRole, len(r.GenuineRecords),
 			verdict(r.GenuineVerified, "verified", "refused"), verdict(r.ForgedVerified, "verified", "refused"),
 			verdict(r.StructureEqual, "yes", "no"), verdict(r.ControlRejected, "rejected", "verified"),
 			verdict(r.SenderPrivateKeyUsed, "yes", "no"))

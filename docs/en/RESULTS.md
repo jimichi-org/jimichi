@@ -262,6 +262,11 @@ histories. [Protocol and provenance](EXPERIMENT.md#recorded-controlled-node-resu
 
 Topology: registered node views, echo and `-peer` through a mailbox; c25519 `ee804c8`, GOST `8a7b140`.
 
+The `-peer` runs used the classical end-to-end handshake and the record layer of their revisions. On
+c25519 a client now defaults to the hybrid handshake, and its cost has not been measured. New `-peer`
+rows are not compared with these without a new series
+([EXPERIMENT](EXPERIMENT.md#the-end-to-end-layer-of-the-testbed)).
+
 | Suite | Primary runs, compromise / collude / mailbox | Planned units |
 |---|---|---|
 | c25519 | 321 / 270 / 120 | 10272 / 3150 / 1920 |

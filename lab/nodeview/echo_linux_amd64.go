@@ -235,7 +235,7 @@ func clientChild(c *childIO) (err error) {
 		if e != nil {
 			return fail(ReasonChild)
 		}
-		identity, e = e2e.NewIdentity(op, addrs[cfg.mailbox], queue)
+		identity, e = e2e.NewIdentity(op, e2eKEM, addrs[cfg.mailbox], queue)
 		clear(queue[:])
 		if e != nil {
 			return fail(ReasonChild)

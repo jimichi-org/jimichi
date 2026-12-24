@@ -63,8 +63,9 @@ var (
 	ErrStale     = errors.New("e2e: session stale")
 	ErrExhausted = errors.New("e2e: record numbers exhausted")
 
-	// Receive leaves the session as it was on any of these; a refused kk1 that
-	// opened enters the ring of seen handshakes all the same
+	// Receive leaves the session as it was on any of these but one: a whole hybrid
+	// kk2 that does not open is ErrBad, starts a new handshake and changes the
+	// epoch. A refused kk1 that opened enters the ring of seen handshakes all the same
 	ErrCopy              = errors.New("e2e: copy of a record already taken")
 	ErrLate              = errors.New("e2e: record behind one taken later")
 	ErrWindow            = errors.New("e2e: record past the last number")
@@ -122,6 +123,8 @@ const (
 	EventMessage
 	EventDummy
 	EventSession
+	// a part of a handshake message: nothing of the session changed
+	EventPart
 )
 
 type Event struct {
@@ -132,7 +135,8 @@ type Event struct {
 const DefaultHandshakeTimeout = 60 * time.Second
 
 type Options struct {
-	// how long the initiator waits for kk2 once the mailbox has stored kk1
+	// how long the initiator waits for kk2 once the mailbox has stored kk1, and
+	// how far apart the parts of a hybrid message may be stored
 	HandshakeTimeout time.Duration
 	// how long it keeps the private half of a kk1 at most, stored or not. Zero is
 	// 7.5 timeouts: the 7.5 min a conversation adds up from the bounds of a mailbox
@@ -206,20 +210,25 @@ type Session struct {
 	pubSize  int
 	nonce    []byte
 	prologue [][]byte
+	// nil without a KEM
+	dh             noise.DHStatic
+	hybridPrologue []byte
 
 	closed bool
 	epoch  uint64
 
 	// the initiator's handshake while it waits for kk2
 	hs *noise.HandshakeState
-	// the handshake record of this epoch, offered until the mailbox stores it
-	hsRec    []byte
-	hsStored bool
-	storedAt time.Time
+	// the handshake records of this epoch
+	offer offer
 	// when the initiator wrote its kk1
 	writtenAt time.Time
 	// the handshake record the session came from, to tell its copies
 	accepted []byte
+	// in a hybrid handshake the E_I of the kk1 waiting for its kk2, the parts of
+	// the peer's message so far, and the message the session came from
+	eI           []byte
+	parts, taken assembly
 
 	established bool
 	confirmed   bool
@@ -243,6 +252,13 @@ func NewSession(p jcrypto.CryptoProvider, self *Identity, peer Card, opt Options
 	own := self.Card()
 	if own.Suite != p.Suite() || peer.Suite != p.Suite() || !peer.valid() {
 		return nil, ErrCard
+	}
+	if own.KEM != peer.KEM {
+		return nil, ErrCardKEM
+	}
+	kem, err := own.KEM.Resolve(p)
+	if err != nil {
+		return nil, fmt.Errorf("e2e: %w", err)
 	}
 	pubSize, err := wire.PublicKeySize(p)
 	if err != nil {
@@ -280,6 +296,15 @@ func NewSession(p jcrypto.CryptoProvider, self *Identity, peer Card, opt Options
 	}
 	s.prologue = [][]byte{{prologueVersion}, cardI.Bytes(), cardR.Bytes()}
 	s.peer.Static = bytes.Clone(peer.Static)
+	if kem == KEMMLKEM1024 {
+		var ok bool
+		if s.dh, ok = self.Static().(noise.DHStatic); !ok {
+			return nil, errors.New("e2e: the identity key answers no raw agreement")
+		}
+		if s.hybridPrologue, err = jcrypto.TranscriptBytes(p.Suite(), exchangeHybrid, s.prologue...); err != nil {
+			return nil, err
+		}
+	}
 	if s.role == RoleInitiator {
 		if err := s.startHandshake(); err != nil {
 			s.Close()
@@ -335,19 +360,20 @@ func (s *Session) handshakePayload() int {
 	return RecordSize - 1 - s.pubSize - (RecordSize - dataHeader - InnerSize)
 }
 
+func zeroPayload(size int) func([]byte) bool {
+	return func(pt []byte) bool { return len(pt) == size && allZero(pt) }
+}
+
 func (s *Session) newHandshake() (*noise.HandshakeState, error) {
-	size := s.handshakePayload()
 	return noise.New(noise.Config{
-		Provider:     s.p,
-		Pattern:      noise.KK,
-		Name:         handshakeName,
-		Initiator:    s.role == RoleInitiator,
-		Prologue:     s.prologue,
-		Local:        s.self.Static(),
-		RemoteStatic: s.peer.Static,
-		AcceptPayload: func(pt []byte) bool {
-			return len(pt) == size && allZero(pt)
-		},
+		Provider:      s.p,
+		Pattern:       noise.KK,
+		Name:          handshakeName,
+		Initiator:     s.role == RoleInitiator,
+		Prologue:      s.prologue,
+		Local:         s.self.Static(),
+		RemoteStatic:  s.peer.Static,
+		AcceptPayload: zeroPayload(s.handshakePayload()),
 	})
 }
 
@@ -359,6 +385,9 @@ func (s *Session) startHandshake() (err error) {
 }
 
 func (s *Session) writeKK1() error {
+	if s.dh != nil {
+		return s.writeHybridKK1()
+	}
 	hs, err := s.newHandshake()
 	if err != nil {
 		return err
@@ -368,7 +397,7 @@ func (s *Session) writeKK1() error {
 		hs.Close()
 		return err
 	}
-	s.hs, s.hsRec, s.hsStored, s.writtenAt = hs, rec, false, s.opt.Now()
+	s.hs, s.offer, s.writtenAt = hs, newOffer(rec), s.opt.Now()
 	return nil
 }
 
@@ -393,7 +422,8 @@ func (s *Session) drop() {
 	}
 	s.send.release()
 	s.recv.release()
-	s.hsRec, s.hsStored, s.accepted, s.sid = nil, false, nil, nil
+	s.offer, s.accepted, s.sid = offer{}, nil, nil
+	s.eI, s.parts, s.taken = nil, assembly{}, assembly{}
 	s.established, s.confirmed, s.stale, s.needsRecord, s.asked = false, false, false, false, false
 	s.fetches = 0
 }
@@ -428,31 +458,29 @@ func (s *Session) Epoch() uint64 {
 	return s.epoch
 }
 
+// Handshake is the record to put now: each call moves the turn to the next one
+// the mailbox has not stored
 func (s *Session) Handshake() ([]byte, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.hsRec == nil || s.hsStored {
-		return nil, false
-	}
-	return bytes.Clone(s.hsRec), true
+	return s.offer.take()
 }
 
 // Offers tells if rec is still offered, and a nil rec asks about any
 func (s *Session) Offers(rec []byte) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.closed && s.hsRec != nil && !s.hsStored && (rec == nil || bytes.Equal(rec, s.hsRec))
+	return s.offer.find(rec) >= 0
 }
 
-// the kk2 wait starts here: until the mailbox holds kk1 the responder cannot
-// have answered
+// the kk2 wait starts with the last record stored: until the mailbox holds the
+// whole kk1 the responder cannot have answered
 func (s *Session) Stored(rec []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.hsRec == nil || s.hsStored || !bytes.Equal(rec, s.hsRec) {
-		return
+	if rec != nil {
+		s.offer.store(rec, s.opt.Now(), s.opt.HandshakeTimeout)
 	}
-	s.hsStored, s.storedAt = true, s.opt.Now()
 }
 
 func (s *Session) NeedsRecord() bool {
@@ -620,6 +648,8 @@ func (s *Session) receive(rec []byte) (Event, error) {
 		return Event{}, ErrBad
 	}
 	switch {
+	case s.dh != nil && (rec[0] == kindKK1 || rec[0] == kindKK2):
+		return s.receivePart(rec)
 	case rec[0] == kindKK1 && s.role == RoleResponder:
 		return s.receiveKK1(rec)
 	case rec[0] == kindKK2 && s.role == RoleInitiator:
@@ -676,26 +706,39 @@ func (s *Session) receiveKK1(rec []byte) (Event, error) {
 	if _, err := hs.ReadMessageBound([]byte{kindKK1}, rec[1:]); err != nil {
 		return Event{}, notOpened(err)
 	}
-	s.seen.add(tag)
-	if s.established && s.confirmed && !s.stale {
-		return Event{}, ErrRefusedHandshake
-	}
-
-	reply, err := s.writeHandshake(hs, kindKK2)
+	err = s.answer(hs, tag, func() ([][]byte, error) {
+		reply, err := s.writeHandshake(hs, kindKK2)
+		return [][]byte{reply}, err
+	})
 	if err != nil {
 		return Event{}, err
+	}
+	s.accepted = bytes.Clone(rec)
+	return Event{Kind: EventSession}, nil
+}
+
+// after a kk1 opened: the previous session stands until kk2 and both trees are
+// ready
+func (s *Session) answer(hs *noise.HandshakeState, tag []byte, write func() ([][]byte, error)) error {
+	s.seen.add(tag)
+	if s.established && s.confirmed && !s.stale {
+		return ErrRefusedHandshake
+	}
+	reply, err := write()
+	if err != nil {
+		return err
 	}
 	i2r, r2i, sid, err := hs.Split()
 	if err != nil {
-		return Event{}, err
+		return err
 	}
 	hs.Close()
-	if err := s.establish(sid, r2i, i2r, rec); err != nil {
-		return Event{}, err
+	if err := s.establish(sid, r2i, i2r); err != nil {
+		return err
 	}
 	s.epoch++
-	s.hsRec = reply
-	return Event{Kind: EventSession}, nil
+	s.offer = newOffer(reply...)
+	return nil
 }
 
 func (s *Session) receiveKK2(rec []byte) (Event, error) {
@@ -711,23 +754,31 @@ func (s *Session) receiveKK2(rec []byte) (Event, error) {
 	if _, err := s.hs.ReadMessageBound([]byte{kindKK2}, rec[1:]); err != nil {
 		return Event{}, notOpened(err)
 	}
+	if err := s.complete(); err != nil {
+		return Event{}, err
+	}
+	s.accepted = bytes.Clone(rec)
+	return Event{Kind: EventSession}, nil
+}
+
+// after kk2 opened
+func (s *Session) complete() error {
 	i2r, r2i, sid, err := s.hs.Split()
+	if err == nil {
+		s.hs.Close()
+		err = s.establish(sid, i2r, r2i)
+	}
 	if err != nil {
 		s.restart()
-		return Event{}, err
-	}
-	s.hs.Close()
-	if err := s.establish(sid, i2r, r2i, rec); err != nil {
-		s.restart()
-		return Event{}, err
+		return err
 	}
 	s.needsRecord = true
-	return Event{Kind: EventSession}, nil
+	return nil
 }
 
 // takes over the two roots. The previous session goes only once both trees
 // stand, so a full key memory leaves it as it was
-func (s *Session) establish(sid []byte, send, recv *secmem.Buffer, from []byte) error {
+func (s *Session) establish(sid []byte, send, recv *secmem.Buffer) error {
 	sendSlots, err := newSlots(send)
 	send.Release()
 	if err != nil {
@@ -748,7 +799,6 @@ func (s *Session) establish(sid []byte, send, recv *secmem.Buffer, from []byte) 
 	s.sid = sid
 	s.send = chain{dir: sendDir, slots: sendSlots}
 	s.recv = chain{dir: recvDir, slots: recvSlots}
-	s.accepted = bytes.Clone(from)
 	s.established = true
 	s.stats.Handshakes++
 	return nil
@@ -802,7 +852,7 @@ func (s *Session) receiveData(rec []byte) (Event, error) {
 	if s.role == RoleResponder {
 		s.confirmed = true
 		// the initiator holds kk2 if it sealed under the session
-		s.hsStored = true
+		s.offer = offer{}
 	}
 	// a record without the ask shows that the responder is confirmed
 	s.asked = ask
@@ -871,7 +921,7 @@ func (s *Session) Tick() bool {
 	switch {
 	case !s.established && s.hs == nil:
 		_ = s.startHandshake()
-	case !s.established && (s.hsStored && now.Sub(s.storedAt) >= s.opt.HandshakeTimeout || s.kk1Expired(now)):
+	case !s.established && (s.offer.done && now.Sub(s.offer.storedAt) >= s.opt.HandshakeTimeout || s.kk1Expired(now)):
 		s.restart()
 		return true
 	case s.established && (s.stale || s.send.n >= lastNumber):

@@ -292,7 +292,9 @@ func (c *Conversation) take(rec []byte, now time.Time) bool {
 		return false
 	}
 	ev, err := c.session.Receive(rec)
-	if err != nil {
+	// a part of a handshake does not show the peer alive: the reply counts as a
+	// fetch without a record
+	if err != nil || ev.Kind == e2e.EventPart {
 		return false
 	}
 	c.mu.Lock()

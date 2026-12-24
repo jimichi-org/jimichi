@@ -333,6 +333,40 @@ func TestBenchKEMIntervalKnownAnswer(t *testing.T) {
 	}
 }
 
+// BenchmarkKK as e2e names it: the suites pair at none, 800/200 = 4, and the
+// KEMs on c25519, 500/200 = 2.5 with 300 ns more; a part has no pair
+func TestBenchPairsTheEndToEndHandshakes(t *testing.T) {
+	packages, err := benchPackages("e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pkg = "github.com/jimichi-org/jimichi/e2e"
+	text := "goos: linux\npkg: " + pkg + "\n" +
+		"BenchmarkKK/c25519/kem=none \t 1 \t 200 ns/op\n" +
+		"BenchmarkKK/c25519/kem=mlkem1024 \t 1 \t 500 ns/op\n" +
+		"BenchmarkKK/gost/kem=none \t 1 \t 800 ns/op\n" +
+		"BenchmarkPart/c25519/last \t 1 \t 90 ns/op\n" +
+		"ok  \t" + pkg + "\t0.1s\n"
+	rep, err := summariseBench(parsedCalls(t, text), packages, 22*time.Minute, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.SuiteRatio) != 1 || len(rep.KEMRatio) != 1 {
+		t.Fatalf("%d suite and %d KEM ratios, want one of each", len(rep.SuiteRatio), len(rep.KEMRatio))
+	}
+	if r := rep.SuiteRatio[0]; r.Num != "BenchmarkKK/gost/kem=none" || r.Den != "BenchmarkKK/c25519/kem=none" || *r.Ratio.Median != 4 {
+		t.Errorf("%s", encode(t, r))
+	}
+	if r := rep.KEMRatio[0]; r.Den != "BenchmarkKK/c25519/kem=none" || *r.Ratio.Median != 2.5 || *r.DifferenceNs.Median != 300 {
+		t.Errorf("%s", encode(t, r))
+	}
+	for _, row := range rep.Rows {
+		if row.Suite != "c25519" && row.Suite != "gost" {
+			t.Errorf("%s has suite %q", row.Name, row.Suite)
+		}
+	}
+}
+
 func TestBenchPackagesFlag(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "call-1.txt"), []byte(handshakeCall(100, 300, true)), 0o644); err != nil {

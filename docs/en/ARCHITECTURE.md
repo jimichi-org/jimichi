@@ -668,7 +668,8 @@ Tick:
 - Every rate exactly one request while there is a circuit; no cells while it is being rebuilt.
 - Starting the handshake over and writing the new kk1 come after the request of the tick is sent, so
   they do not delay it: the kk1 of a new epoch is offered from the next tick on. While there is no
-  circuit there is nothing to delay, and the handshake limits are checked on every tick all the same.
+  circuit there is nothing to delay, and the handshake limits are checked on every tick all the same. The
+  exception is the restart on a failed kk2 (Epochs below).
 - Every request fetches from the own queue, before the contact is pinned and after. The tag of a
   request is its number on the circuit modulo 2^16; on a new circuit the count starts from zero
   again.
@@ -678,7 +679,7 @@ Tick:
 |---|---|
 | a drain slot (below) | none; if this tick would have sealed a new record, the slot does the same work and erases the result |
 | W requests with a put are already in flight | none |
-| the session offers a handshake record (kk1 at the initiator, kk2 at the responder) | that record, the same bytes |
+| the session offers a handshake record (kk1 at the initiator, kk2 at the responder) | that record, the same bytes; in the hybrid handshake the next one not yet stored, in turn |
 | without CoverPuts: there is a sticky data record, 30 s have passed since the last sealed record, and the session can seal | a new record in place of the data records put as copies (Unknown outcome), which becomes sticky |
 | without CoverPuts: there is a sticky data record, and W - 1 requests with a put are in flight | none: the last place in the window is kept for the seal due at the keepalive |
 | there is a sticky record of the current epoch | a copy of it, the same bytes |
@@ -736,6 +737,19 @@ Window and sticky record:
   initiator has arrived.
 - The outcome of a put of a handshake record the session no longer offers changes nothing: 10 or 11 for
   such a copy does not turn stall mode on.
+- The hybrid handshake (the default on c25519, CRYPTO, "Hybrid KK handshake") is five records of the same size
+  per side:
+  - every tick with a put carries the next record not yet stored, in turn; an 01 takes only its own record
+    out of the turn, while 10, 11 and an unknown outcome leave it in;
+  - the set is stored once all five got their 01 within one wait for kk2 (-handshake-timeout). A record stored
+    earlier than that goes back into the turn with the same bytes at the next 01: its TTL could otherwise run
+    out before the rest are queued, and the initiator would wait for the kk2 of a set that is gone. The wait
+    for kk2 starts when the set is stored;
+  - a part of the peer's set is taken, but it does not change the session and does not count as a record of
+    the peer: such a reply is an answered fetch for the staleness rule;
+  - what is left of kk2 is dropped once the initiator's first data record opened;
+  - the handshake takes 8 ticks with a put more than the classical one, four records more on each side. The
+    number, the size and the schedule of the requests do not change.
 - The initiator's first record after kk2 (the confirming record, real or a dummy) is also put as
   copies until 01: only it lets the responder seal real messages, and without CoverPuts nothing
   else would follow it until the keepalive. In stall mode it is the probe. After 01 it is not put
@@ -824,8 +838,12 @@ Unknown outcome (a bad reply, or the end of the circuit before the reply):
 Epochs:
 
 - The epoch of the session grows with every new handshake: a restart of the initiator (no kk2
-  60 s after kk1 was stored, a kk1 written 7.5 min ago, staleness, record numbers exhausted) and the
-  responder replacing its session on a fresh kk1.
+  60 s after kk1 was stored, a kk1 written 7.5 min ago, staleness, record numbers exhausted, a failed
+  kk2) and the responder replacing its session on a fresh kk1.
+- A failed kk2 is one that opened, but the initiator could not set up the session for a failure of its
+  own. In the hybrid it is also a kk2 whose five parts all carried valid tags, but which did not open or
+  met such a failure while it was read. The new kk1 is then written at once, when the reply is handled, and
+  not after the send of a tick; it is offered from the next tick on as well.
 - The limit of 7.5 min (HandshakeLife) holds whether the mailbox stored kk1 or not: without it a mailbox
   that does not store kk1 would keep the private half of e_I in memory for as long as it likes. It is the
   record TTL of 5 min, the sweep of 30 s and two waits for kk2 of 60 s: if the records ahead of kk1 were
@@ -836,7 +854,8 @@ Epochs:
   needs a longer -handshake-timeout, which lets e_I live longer too.
 - The limit is counted on the wall clock and on the running time of the host, and acts as soon as either
   says so: the running time stands still while the host sleeps, and the wall clock can be set back. A wall
-  clock set forwards costs one extra handshake. The wait of 60 s for kk2 goes by the running time alone:
+  clock set forwards costs one extra handshake. In the hybrid the ML-KEM seed and all five records are under
+  the same limit, stored or not. The wait of 60 s for kk2 goes by the running time alone:
   after a short sleep a kk2 that is already in the queue is still taken.
 - On a change of epoch the sticky record of the previous epoch and those waiting behind it are
   dropped, their real bodies and those of the pending requests of the previous epoch go back to the
@@ -844,6 +863,15 @@ Epochs:
   the new epoch goes first, after a restart from the next tick on.
 - A body sealed anew after an unknown outcome may arrive twice; the order of messages is not guaranteed
   across refusals.
+
+- The hybrid needs time for five records of each side, so a wait for kk2 below 40 request periods is refused:
+  in 40 periods a set passes both a full queue and a round trip as long as the window. At a rate of 200 ms
+  that is 8 s, and with a wait of 60 s the longest rate is 1.5 s. The classical handshake has no such bound.
+- This check knows the client's own -rate alone, while the wait for kk2 is mostly the fetches and the puts of
+  the peer. With a slower peer the initiator needs 40 periods of the peer: with less, every handshake can
+  start over before its kk2 comes, with no session and no error. The default 60 s cover any peer whose -rate
+  is 1.5 s or less. The roles follow from the keys, so with a slower -rate the same longer
+  -handshake-timeout goes to both clients.
 
 Staleness and a new handshake:
 
@@ -860,7 +888,8 @@ Staleness and a new handshake:
 - If the circuits of the responder go silent while it still offers kk2, the initiator gets only copies of
   kk2, opens nothing, goes stale after 90 s and starts a new handshake.
 - A gap in the record numbers of any length leads to no new handshake (CRYPTO, "Hash ratchet").
-  Staleness, no kk2 within 60 s, a kk1 older than 7.5 min and the last record number do.
+  Staleness, no kk2 within 60 s, a kk1 older than 7.5 min, the last record number and a failed kk2
+  (Epochs above) do.
 - If the requests do not reach the mailbox either, the peer goes stale after 90 s: an initiator
   starts a new handshake, and a live responder refuses its kk1 until it goes stale itself. Some
   messages are lost.
@@ -889,7 +918,8 @@ Rebuild:
   removes a record when it hands it out, and once a copy got 01 the sender does not put it again.
   Unless another stored copy reaches the receiver (with a round trip shorter than the rate the
   mailbox stores one), a real message is lost, a lost kk1 or kk2 costs the 60 s wait for kk2 and a
-  new handshake, and without the confirming record the responder seals real messages only after
+  new handshake (in the hybrid one lost part of five is enough, if the mailbox held a single copy of it;
+  nothing is sent again), and without the confirming record the responder seals real messages only after
   the initiator's next record opens: with CoverPuts on the next tick, without them after an ask.
 - An ask (without CoverPuts only): an unconfirmed responder puts a new dummy record after a lost
   fetch (the end of a circuit with unanswered requests, or a reply that does not parse); every
@@ -969,12 +999,14 @@ G + 2 rate <= staleness                                         2 rate: rounding
 | asks and answers per epoch | 2 and 2, at most once in 10 s |
 | staleness | 90 s |
 | reply timeout | 10 s |
-| wait for kk2, limit of the life of kk1 (HandshakeLife) | 60 s; TTL + 30 s + 2 waits for kk2 = 7.5 min |
+| wait for kk2, limit of the life of kk1 (HandshakeLife) | 60 s, in the hybrid at least 40 rate; TTL + 30 s + 2 waits for kk2 = 7.5 min |
 | rebuild | 1 s pause, doubling up to 60 s, at most 10 min |
 | replies refused by the client | 3 within 10 min |
 | outbox (messages without an 01), records before pinning, received messages | 256, 16, 256 |
 
-What the mailbox sees: put timing/outcomes, public record kinds/numbers and identical copies. CoverPuts
+What the mailbox sees: put timing/outcomes, public record kinds/numbers and identical copies. Of the hybrid
+handshake it also sees the number of a part and the common E, and so that the measure is on; the number of
+parts is constant. CoverPuts
 aims to keep a put on every tick of an established fresh session while fewer than W requests with a put
 are in flight. With the drain every D-th request of a circuit carries no put, a function of the public
 tag, and the record numbers in the headers run on across a slot; a client with D > 0 is told apart by
@@ -1005,32 +1037,34 @@ circuits. One contact, one circuit and one queue per process.
 | -cover-puts | on | a put in every request, a dummy record when no message waits |
 | -drain-every | 0 | with -cover-puts every N-th request of a circuit carries no put, so a backlog in the contact's queue drains; 0 turns it off, else 4, 8 or 16; refused without -cover-puts |
 | -respond | off | answer every message of the contact with its number and text |
-| -handshake-timeout | 60 s | how long the initiator waits for kk2 once the mailbox has stored kk1; the limit of the life of kk1 has two such waits in it (subsection "Conversation") |
+| -handshake-timeout | 60 s | how long the initiator waits for kk2 once the mailbox has stored kk1; the limit of the life of kk1 has two such waits in it (subsection "Conversation"); with a KEM at least 40 x -rate, and 40 x the -rate of a slower peer, which is not checked |
+| -e2e-kem | suite | the KEM of the end-to-end handshake: suite, mlkem1024 or none; suite is mlkem1024 on c25519 and none on GOST. The same at both clients of a pair |
 | -rate | 200 ms | the request period, from 39.22 ms to 3 s |
 | -interval, -count | 1 s, 1 | the period and the number of own messages; -interval 0 sends none, -count 0 without end |
 | -message | | the text of own messages, at most 363 bytes |
 | -vault | empty | the container file the identity comes from (subsection "The -peer client with a container") |
 
-Refused with code 2 before any network request and before the identity is made: no -mailbox or a
-mailbox not among -nodes; -hops below 2; -mode other than fixed; -cover above 0; -rate below
-39.22 ms (at most 255 requests, one fewer than the reply buffer of 256, may be in flight during the
-10 s wait for a reply) or above 3 s (a silent circuit must be replaced before the contact goes stale);
--jitter not below -rate; -admin not a loopback IP literal; -message longer
-than 363 bytes; -drain-every other than 0, 4, 8 or 16, or not 0 with -cover-puts=false; with
--fixed-chain a node at place -hops that is not the mailbox; any other error of the flags, the node
-list and the anchor.
+Refused with code 2 before any network request and before the identity is made: no -mailbox or a mailbox not
+among -nodes; -hops below 2; -mode other than fixed; -cover above 0; -rate below 39.22 ms (at most 255
+requests, one fewer than the reply buffer of 256, may be in flight during the 10 s wait for a reply) or
+above 3 s (a silent circuit must be replaced before the contact goes stale); -jitter not below -rate; -admin
+not a loopback IP literal; -message longer than 363 bytes; -drain-every other than 0, 4, 8 or 16, or not 0
+with -cover-puts=false; -e2e-kem mlkem1024 on GOST; -handshake-timeout below 40 x -rate with a KEM; with
+-fixed-chain a node at place -hops that is not the mailbox; any other error of the flags, the node list and
+the anchor.
 
 Start order:
 
 1. The key memory policy and the dump prevention. With locked memory (-keymem all, the default)
-   RLIMIT_MEMLOCK must be at least 196 KiB, or the client refuses with code 1 before any key: the
-   outbox takes 23 pages for the whole conversation, and at its peak a client without a container
-   holds about 19 more (the circuit and its link about 9, the identity and F 2, a session up to 8:
-   the two buffers of its key trees and a handshake over them), about 22 on c25519 while a hybrid
-   entry link is rebuilt, and the bound is set by the client with a container. With `-keymem
+   RLIMIT_MEMLOCK must be at least 212 KiB, or the client refuses with code 1 before any key: the outbox
+   takes 23 pages for the whole conversation, and at its peak a client without a container holds about 20
+   more on GOST and 22 on c25519 (the circuit and its link about 10, the identity and F 2, a session 8, with
+   a hybrid handshake 10: the two buffers of its key trees and a handshake over them), about 25 on c25519
+   while a hybrid entry link is rebuilt, and the bound is set by the client with a container. With `-keymem
    all,lockall`, as in the manifests, the client locks all memory of the process even before this
    check and does not start unless RLIMIT_MEMLOCK is unlimited (section "Deployment").
-2. The suite, the KEM of the link with a trial round, the check of the flags, the anchor.
+2. The suite, the KEM of the link and the end-to-end KEM with a trial round, the check of the flags, the
+   anchor. c25519 with -e2e-kem none prints a WARNING.
 3. The fetch capability F, 16 random bytes drawn straight into secmem, not all zero, and the
    identity: a static agreement key from GenerateEphemeral in secmem and a card with the mailbox
    address and the queue QueueID(F).
@@ -1039,22 +1073,26 @@ Start order:
    can put into the owner's queue and push out the contact's puts.
 5. The first circuit to the mailbox. A refusal: the line `refusing to build the circuit: <class>`
    and code 1. Success: the line `circuit of N hops among M listed nodes to the mailbox, request
-   period R, link_kem=K`.
+   period R, link_kem=K, e2e_kem=K`.
 6. The conversation, then the admin listener and the line `admin listening on <address>`.
 
-The contact card, binary form version 1:
+The contact card, binary form version 1 (no KEM) and version 2 (with a KEM, c25519 only):
 
 ```
 u8 version = 1 | u8 suite | u8 address length | mailbox address | queue, 16 | static key, 32 or 64
+u8 version = 2 | u8 suite = 2 | u8 KEM = 1 | u8 address length | mailbox address | queue, 16 | static key, 32
 ```
+
+- -e2e-kem sets the version of the own card. A contact card of another KEM is refused when it is pinned: 400
+  `the card is of another KEM`. Nothing is negotiated.
 
 - Only the canonical spelling is taken: parsing and building give the same bytes, with no tail.
   The suite equals the provider's, the address passes pki.ValidAddr, the queue is not zero.
-- With the testbed address `relay-5.jimichi.svc.cluster.local:9000` a card is 89 bytes on c25519
-  and 121 on GOST. The text is `<suite>:<base64 with padding>`.
+- With the testbed address `relay-5.jimichi.svc.cluster.local:9000` a card is 89 bytes on c25519,
+  90 with a KEM, and 121 on GOST. The text is `<suite>:<base64 with padding>`.
 - card_hash is the transcript hash of the exchange e2e/card over the card, 32 bytes, 64 hex in the
   log. There is no short fingerprint.
-- `jimichi keygen-card -suite S -mailbox ADDR` prints the card of a key that is thrown away at
+- `jimichi keygen-card -suite S -e2e-kem K -mailbox ADDR` prints the card of a key that is thrown away at
   once, and `jimichi card-hash` reads the text of a card from stdin and prints its card_hash.
 
 The admin port (a body of at most 1 KiB, headers within 5 s):
@@ -1070,10 +1108,10 @@ The order of the checks of PUT /contact:
    pinning.
 2. A contact is pinned already: the same card 204; any other card that parses, including one of
    another suite or with another address, 409 and the stopped state.
-3. No contact yet: the suite is the own one, the mailbox address equals the own -mailbox, the key
-   and the queue are not the own ones, and the contact's key passes a trial agreement with a
-   one-time pair (exchange e2e/check); otherwise 400. Then the pin in memory for the process, the
-   line `contact pinned card_hash=<hash of the contact's card> role=initiator|responder` and 204.
+3. No contact yet: the suite and the KEM are the own ones, the mailbox address equals the own -mailbox, the
+   key and the queue are not the own ones, and the contact's key passes a trial agreement with a one-time
+   pair (exchange e2e/check); otherwise 400. Then the pin in memory for the process, the line `contact
+   pinned card_hash=<hash of the contact's card> role=initiator|responder` and 204.
 
 The stopped state:
 
@@ -1100,7 +1138,7 @@ The log:
 | Line | When |
 |---|---|
 | `card_hash=<hash>` | once at start |
-| `circuit of N hops among M listed nodes to the mailbox, request period R, link_kem=K` | the first circuit |
+| `circuit of N hops among M listed nodes to the mailbox, request period R, link_kem=K, e2e_kem=K` | the first circuit |
 | `admin listening on <address>` | the admin port is open |
 | `contact pinned card_hash=<hash> role=<role>` | the contact is pinned |
 | `e2e round trip in <time>` | the reply to an own message |
@@ -1137,8 +1175,8 @@ cannot be removed (`the leftover of a vault creation could not be removed`).
 
 Start order with -vault:
 
-1. The key memory policy, the dump prevention, RLIMIT_MEMLOCK of at least 196 KiB, unlimited under
-   lockall; the suite, the KEM of the link, the flags, the anchor, as above.
+1. The key memory policy, the dump prevention, RLIMIT_MEMLOCK of at least 212 KiB, unlimited under
+   lockall; the suite, the KEM of the link and the end-to-end KEM, the flags, the anchor, as above.
 2. vault.Clean removes a `<path>.tmp` that a creation killed before its link left behind, or a
    write that did not end after its link.
 3. The admin listener: `admin listening on <address>`, then `vault locked`. No card_hash line and
@@ -1191,9 +1229,9 @@ block = password LF card LF          every line, the last one too, ends in LF or
 - A password is 1 to 256 bytes without NUL and CR, copied into secmem at once.
 - The card line may be empty only in the first block: the contact of that volume comes with PUT
   /contact. The second block's card is required.
-- Before any stretch: the card is canonical, of the provider's suite and names -mailbox, two cards
-  share neither the key nor the queue, the passwords differ. Each of these is 400 with the block
-  number in the answer and no line in the log.
+- Before any stretch: the card is canonical, of the provider's suite and the client's KEM and names
+  -mailbox, two cards share neither the key nor the queue, the passwords differ. Each of these is 400 with
+  the block number in the answer and no line in the log.
 - After the stretch, on the identity of each volume: the key of the card passes a trial agreement
   and is not the own key or queue; otherwise 400 `the key of the card does not pass`, without a
   block number.
@@ -1215,6 +1253,7 @@ released, and the body is also the line of the log (except for 400):
 |---|---|---|
 | 403 | `vault: no volume opens with this password` | unlock: ErrNoVolume, which a volume of another suite gives as well |
 | 409 | `vault: the volume does not fit this client: mailbox` | unlock: the mailbox of the volume's contact is not -mailbox |
+| 409 | `vault: the volume does not fit this client: kem` | unlock: the KEM of the contact card is not that of -e2e-kem; a card of version 1 opens with none only |
 | 409 | `vault: the volume does not fit this client: contact` | unlock: the contact's key does not pass the check of conv.Pair, run before the first circuit |
 | 409 | `vault: the volume is corrupt` | unlock: ErrCorrupt (also a scalar or an F of zeroes) and a content the profile refuses |
 | 500 | `vault: not opened: memory` | init and unlock: a secmem error (mmap, mlock) |
@@ -1275,7 +1314,7 @@ The fixed contact:
 
 The write of the container (the first PUT /contact of a draft):
 
-- The checks of PUT /contact (the suite, the mailbox, the own card), then Draft.Write with
+- The checks of PUT /contact (the suite, the KEM, the mailbox, the own card), then Draft.Write with
   WithContact, then the pin. The write comes before the pairing, so the trial session of WithContact
   and the session of the conversation never hold locked pages at once. The log gives `vault
   written` and then `contact pinned`.
@@ -1364,20 +1403,23 @@ bound is checked by a test under a real RLIMIT_MEMLOCK on both suites):
 
 | Peak, pages at most | X25519 | GOST |
 |---|---|---|
-| unlock, the check of the contact | 7 | 8 |
-| init of two volumes | 16 | 17 |
-| running, written | 42 | 43 |
-| running, draft, the first PUT /contact | 42 | 43 |
-| running, draft, a repeated write during the handshake | 46 | 47 |
-| the same, with the circuit being rebuilt | 49 | 47 |
+| unlock, the check of the contact | 11 | 8 |
+| init of two volumes | 20 | 17 |
+| running, written | 45 | 43 |
+| running, draft, the first PUT /contact | 45 | 43 |
+| running, draft, a repeated write during the handshake | 49 | 47 |
+| the same, with the circuit being rebuilt | 52 | 47 |
 
 A running client includes the 23 pages of the outbox, the same whether it is empty or full; a test under
 the bound fills it and rebuilds the circuits of both sides.
 
-GOST is one page higher at each point of a KK handshake: its MixKey holds its input and its output at
-once. The last row is a sum of peaks: the hybrid NK handshake of the entry link holds three pages more
-at the initiator than the classical one (the seed, K and its chaining), and GOST has no KEM. The bound
-of 196 KiB (49 pages) is one for both suites.
+GOST is one page higher at each point of a classical KK handshake: its MixKey holds its input and its output
+at once. The hybrid KK of c25519 holds 9 pages at the initiator where the classical one holds 5 (the seed, K,
+its chaining and a message key beside ck), and 8 at the responder over the two key trees of its previous
+session, which the initiator no longer has by then; so a session takes 10 where it took 7. The last row is a
+sum of peaks: the hybrid NK handshake of the entry link holds three pages more at the initiator than the
+classical one (the seed, K and its chaining), and GOST has no KEM. The bound of 212 KiB (53 pages) is one for
+both suites, one page above that sum.
 
 ## Circuit setup
 
@@ -2318,7 +2360,7 @@ A valid certificate alone does not add a roster position: the operator chooses n
 | network | in the lab harness only, inside its process and without a packet capture, in both directions. In the echo topology: the moment every frame crosses the client-entry link and the last link between nodes, the one into the exit. In the conversation topology: the frame moments on the entry links of all 2K clients, over all their circuits; links between nodes are not observed there (EXPERIMENT, block 1). Under a network profile (EXPERIMENT, "Network profiles") also a round-trip probe of the profile's address before and after every run, and the OutSegs and RetransSegs counters of /proc/net/snmp in the netns of the lab process and the MTU of lo from /sys/class/net/lo/mtu, without a packet capture or netlink either |
 | memory | `lab -set keymem`: cooperative exact-byte matching of three client circuit cell keys only in Object payloads of a voluntary Go 1.27.5 export ([#24](https://github.com/jimichi-org/jimichi/issues/24), EXPERIMENT, block 4); only aggregate reports are retained; the registered Go 1.27.3 series is complete ([RESULTS](RESULTS.md#cooperative-key-memory-results)). The target `-target stretch` searches for the exact bytes of the container password, the H0 block, the HMAC states and the output W in the resident private pages of its own process as well, the series is recorded at cae1ad0 ([#158](https://github.com/jimichi-org/jimichi/issues/158)). The target `-target e2e` searches both views of a `-peer` client for the plaintext of a record and the fetch capability F, its series is planned ([#254](https://github.com/jimichi-org/jimichi/issues/254)). External relay-memory acquisition remains unmeasured and deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
 | processor | `lab -set perf` (EXPERIMENT, block 6): processor time of the testbed process and of the child node by getrusage, the /proc/stat columns of the run's CPUs (user, nice, system, idle, iowait, irq, softirq, steal), task time per CPU from /proc/schedstat, the time of the ksoftirqd threads when they are visible, the kernel's time accounting from /proc/config.gz or /boot, /proc/cmdline, /proc/timer_list and clocksource, the thread masks of the child node, whether a hypervisor is present; the aggregated counters of the child node over its stdin and stdout, with no flow identifiers. The child node is hardened as a relay on both memory levels (no dumps and no core dump, dumpable in the row), starts with an environment of PATH and GOTRACEBACK=none and writes nothing to disk, and its stderr stays in the parent's memory and goes out only on a failure: to the console and into failure.error of the summary, up to 64 KiB and up to its first stack (on a fatal error the Go runtime prints stacks with their arguments whatever GOTRACEBACK says, and they are cut). A heartbeat process of the same binary on the reserved CPU, outside the load's CPUs unless no CPU is left outside it (then stall_shared = true), and unpinned off linux, measures only the lateness of its own timer: no keys, nothing written to disk, and its stderr likewise goes out only on a failure, to the console and into failure.error, up to its first stack |
-| benchmarks | the go test -bench text of the packages `-bench-packages` names: relay and wire by default, link and crypto/suite can be named too, one file per call; `lab -set bench` only reads it |
+| benchmarks | the go test -bench text of the packages `-bench-packages` names: relay and wire by default, link, crypto/suite and e2e can be named too, one file per call; `lab -set bench` only reads it |
 | host load | `scripts/hostload.ps1` on a Windows host (EXPERIMENT, "Host load"): every 2 s the cumulative processor time of the host (GetSystemTimes), of the VM processes and of itself (NtQuerySystemInformation) and the monotonic clock; the record holds only counters and the names and pids of the VM processes, no other process name, no command lines and no process contents. The sets with the load mark read the record after their last run and measure the guest from /proc/stat in quiet windows around each run |
 
 Only cmd/lab writes to artifacts/, as JSON reports: rows that carry the run configuration, the seeds
@@ -2390,7 +2432,7 @@ statistical conditions and model-release limits.
 | internal/verify | node bundle checks over pki: the client reads every bundle of its entry's mirror on its own (one that fails counts as not served), applies the mirror rule and draws the other hops among those that pass; a node takes a peer's link key and identity only from a verified bundle; the record of a node's statements, mirrors carrying proofs, refused nodes counted apart from -missing. One implementation for cmd/client and cmd/relay, against which a lab test checks the chain sampler | client, crypto, pki, relay |
 | relay | relay node, sending on its own clock | crypto, crypto/secmem, link, pki, wire |
 | client | choice of the chain, send, receive, cover traffic; the mirror rule with refused nodes (JudgeMirrorAmong) | crypto, crypto/secmem, link, wire |
-| noise | shared tokens and transactions of NN/NK/KK and their hfs variants over CryptoProvider, the choice and the check of a KEM, a Noise profile for links, a legacy profile for end-to-end KK, shared CipherState | crypto, crypto/secmem |
+| noise | shared tokens and transactions of NN/NK/KK and their hfs variants over CryptoProvider, the choice and the check of a KEM, a Noise profile for links and the hybrid end-to-end KK, a legacy profile for the classical end-to-end KK, shared CipherState | crypto, crypto/secmem |
 | e2e | the end-to-end layer: contact card, identity, KK session, hash ratchet, session recovery | crypto, crypto/secmem, noise, wire, pki |
 | mailbox | queue store at the exit, request and reply format | crypto |
 | conversation | a client's conversation with its contact: a request per tick, the window of puts, the sticky record, matching replies, epochs, rebuilding the circuit | crypto, crypto/secmem, e2e, mailbox |
@@ -2600,10 +2642,10 @@ A volume holds `u8 version = 1 | canonical contact card`, at most 339 bytes.
 
 | Function | What it does |
 |---|---|
-| `New(p, mailbox, contact)` | a Fill for Prepare: builds the own card from the volume's identity (suite, mailbox, QueueID(F), public key) and checks it by a parsing round trip. A contact, if given, is checked as PUT /contact checks it (subsection "The -peer client"): the same suite and mailbox, not the own key and not the own queue, and the key takes a trial agreement (the exchange e2e/check). Writes the version and the contact card; without a contact it writes nothing, which only the first volume may do before Write |
+| `New(p, kem, mailbox, contact)` | a Fill for Prepare: builds the own card from the volume's identity (suite, the client's KEM, mailbox, QueueID(F), public key) and checks it by a parsing round trip. A contact, if given, is checked as PUT /contact checks it (subsection "The -peer client"): the same suite, KEM and mailbox, not the own key and not the own queue, and the key takes a trial agreement (the exchange e2e/check). Writes the version and the contact card; without a contact it writes nothing, which only the first volume may do before Write |
 | `WithContact(p, own, contact)` | a Fill for Draft.Write once the identity was taken: checks the contact against the own card by public values, checks its key by a trial agreement with a one-time pair (the exchange e2e/check) and writes the version and the card |
-| `Parse(p, volume)` | version 1 and L above 1; the card canonical and of the provider's suite; not the own key and not the own queue. Then the keys move into the profile (Take), and the own card is built with the contact's address. Every refusal of the content is ErrCard |
-| `Profile.Fit(mailbox)` | the address of the contact card equals -mailbox |
+| `Parse(p, volume)` | version 1 and L above 1; the card canonical and of the provider's suite; not the own key and not the own queue. Then the keys move into the profile (Take), and the own card is built with the contact's address and KEM. Every refusal of the content is ErrCard |
+| `Profile.Fit(mailbox, kem)` | the address of the contact card equals -mailbox (ErrMailbox otherwise) and its KEM is the client's (ErrKEM otherwise) |
 | `Profile.Identity(p)` | the end-to-end identity (e2e.Identity) over the profile's pair; the profile owns the key |
 | `Profile.Close()` | releases the identity key and F |
 
@@ -2616,7 +2658,7 @@ A volume holds `u8 version = 1 | canonical contact card`, at most 339 bytes.
 
 | Command | stdin | Action |
 |---|---|---|
-| `jimichi vault init -suite S -mailbox ADDR -contact CARD [-contact CARD] FILE` | none | one volume per -contact, at most two; the formal checks of every card (canonical, the suite of -suite, the address of -mailbox, two cards with neither the key nor the queue in common) and the refusal of an existing file come before any password is stretched, while the key of the contact and the match with the own card are checked after the identity is derived, before the write; the command generates the passwords itself (16 bytes from crypto/rand, base32 without padding, 128 bits) and, once Create succeeds, prints them on stdout one per line in the order of -contact, once; then `created` on stderr. `-contact -` reads the card from a line of stdin, so that it stays out of the process arguments: the cards come first, in the order of -contact, then the passwords of -stdin. The measures of -keymem and -harden are on before stdin is read, and the line of a card is held as a password is. A creation that fails after its link, or whose passwords did not all reach stdout (a full disk, a closed pipe), removes the file: an error leaves no file, and a password already printed opens nothing |
+| `jimichi vault init -suite S -e2e-kem K -mailbox ADDR -contact CARD [-contact CARD] FILE` | none | one volume per -contact, at most two; the formal checks of every card (canonical, the suite of -suite, the KEM of -e2e-kem, the address of -mailbox, two cards with neither the key nor the queue in common) and the refusal of an existing file come before any password is stretched, while the key of the contact and the match with the own card are checked after the identity is derived, before the write; the command generates the passwords itself (16 bytes from crypto/rand, base32 without padding, 128 bits) and, once Create succeeds, prints them on stdout one per line in the order of -contact, once; then `created` on stderr. `-contact -` reads the card from a line of stdin, so that it stays out of the process arguments: the cards come first, in the order of -contact, then the passwords of -stdin. The measures of -keymem and -harden are on before stdin is read, and the line of a card is held as a password is. A creation that fails after its link, or whose passwords did not all reach stdout (a full disk, a closed pipe), removes the file: an error leaves no file, and a password already printed opens nothing |
 | `jimichi vault init ... -stdin FILE` | passwords, one per line | the user's own passwords; a warning on stderr that the claim about the second volume is not made for them |
 | `jimichi vault show -suite S FILE` | the password | the own card derived from the password, its card_hash, the mailbox address and the contact's card_hash, as the lines `card=<suite>:<base64>`, `card_hash=`, `mailbox=`, `contact_card_hash=`; neither the region number nor the number of volumes |
 
@@ -2718,6 +2760,8 @@ is indistinguishable from it.
   one. The change goes through the same barrier and concerns the whole network at once; the WARNING
   of nodes and clients about `-link-kem none` is expected then. `make enroll` and `make vault-demo`
   run with the same SUITE and LINK_KEM: they hold them to the ConfigMap.
+- LINK_KEM concerns the links alone. The manifests do not set -e2e-kem, so the two clients take the
+  end-to-end KEM of the suite.
 - Network profiles (EXPERIMENT, "Network profiles") in kind: `NET_PROFILE=wan30 make netem` or
   `NET_PROFILE=wan100 bash scripts/e2e.sh`. scripts/netem.sh kind finds the host side veth of every
   running relay and client pod (the route to the pod's address in the node's netns, the address

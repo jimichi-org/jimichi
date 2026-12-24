@@ -1,25 +1,22 @@
 package e2e
 
 import (
+	"slices"
 	"testing"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
-	"github.com/jimichi-org/jimichi/crypto/suite"
 )
 
 func eachSuiteB(b *testing.B, run func(b *testing.B, p jcrypto.CryptoProvider)) {
 	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
-		p, err := suite.New(s)
-		if err != nil {
-			b.Fatal(err)
-		}
-		b.Run(s.String(), func(b *testing.B) { run(b, p) })
+		b.Run(s.String(), func(b *testing.B) { run(b, mustSuite(b, s)) })
 	}
 }
 
-// one handshake of both sides: two sessions with their key checks, kk1 and kk2
+// one handshake of both sides: two sessions with their key checks, kk1 and kk2,
+// in the hybrid five records each
 func BenchmarkKK(b *testing.B) {
-	eachSuiteB(b, func(b *testing.B, p jcrypto.CryptoProvider) {
+	run := func(b *testing.B, p jcrypto.CryptoProvider) {
 		idI, idR := identities(b, p, p)
 		for b.Loop() {
 			ini, err := NewSession(p, idI, idR.Card(), Options{})
@@ -30,18 +27,70 @@ func BenchmarkKK(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			kk1, _ := ini.Handshake()
-			if _, err := resp.Receive(kk1); err != nil {
-				b.Fatal(err)
-			}
-			kk2, _ := resp.Handshake()
-			if _, err := ini.Receive(kk2); err != nil {
-				b.Fatal(err)
+			for _, side := range [][2]*Session{{ini, resp}, {resp, ini}} {
+				for range side[0].handshakeRecords() {
+					rec, _ := side[0].Handshake()
+					if _, err := side[1].Receive(rec); err != nil {
+						b.Fatal(err)
+					}
+				}
 			}
 			ini.Close()
 			resp.Close()
 		}
+	}
+	c25519 := mustSuite(b, jcrypto.SuiteC25519)
+	b.Run("c25519/kem=none", func(b *testing.B) { run(b, withoutKEM{c25519}) })
+	b.Run("c25519/kem=mlkem1024", func(b *testing.B) { run(b, c25519) })
+	b.Run("gost/kem=none", func(b *testing.B) { run(b, mustSuite(b, jcrypto.SuiteGOST)) })
+}
+
+// one received part of the hybrid handshake at the responder: a stranger's, one
+// of the first four of its own pair, and the fifth, which opens kk1 and writes kk2
+func BenchmarkPart(b *testing.B) {
+	p := mustSuite(b, jcrypto.SuiteC25519)
+	idI, idR := identities(b, p, p)
+	recs := message(b, newSession(b, p, idI, idR.Card(), Options{}))
+	responder := func(b *testing.B, taken int) *Session {
+		s, err := NewSession(p, idR, idI.Card(), Options{})
+		if err != nil {
+			b.Fatal(err)
+		}
+		for _, rec := range recs[:taken] {
+			mustReceive(b, s, rec, EventPart)
+		}
+		return s
+	}
+	b.Run("c25519/stranger", func(b *testing.B) {
+		s := responder(b, 0)
+		defer s.Close()
+		rec := slices.Clone(recs[0])
+		rec[RecordSize-1] ^= 1
+		for b.Loop() {
+			if _, err := s.Receive(rec); err == nil {
+				b.Fatal("a stranger's part was taken")
+			}
+		}
 	})
+	for _, part := range []struct {
+		name string
+		at   int
+	}{{"own", 0}, {"last", partCount - 1}} {
+		b.Run("c25519/"+part.name, func(b *testing.B) {
+			for b.Loop() {
+				b.StopTimer()
+				s := responder(b, part.at)
+				b.StartTimer()
+				_, err := s.Receive(recs[part.at])
+				b.StopTimer()
+				if err != nil {
+					b.Fatal(err)
+				}
+				s.Close()
+				b.StartTimer()
+			}
+		})
+	}
 }
 
 // one record: the descents of both ends, a Seal and an Open. The cost of a

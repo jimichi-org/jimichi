@@ -447,7 +447,7 @@ func newVolumes(p jcrypto.CryptoProvider, seed int64, group, i uint64, two bool)
 			v.release()
 			return nil, err
 		}
-		v.contents = append(v.contents, vault.Contents{Password: pw, Fill: profile.New(p, Mailbox, &card)})
+		v.contents = append(v.contents, vault.Contents{Password: pw, Fill: profile.New(p, e2e.KEMNone, Mailbox, &card)})
 	}
 	return v, nil
 }
@@ -488,7 +488,7 @@ func contactCard(p jcrypto.CryptoProvider, seed int64, parts ...uint64) (e2e.Car
 	if err != nil {
 		return e2e.Card{}, err
 	}
-	id, err := e2e.NewIdentity(p, Mailbox, queue)
+	id, err := e2e.NewIdentity(p, e2e.KEMNone, Mailbox, queue)
 	if err != nil {
 		return e2e.Card{}, err
 	}

@@ -354,7 +354,7 @@ func executeConversation(cfg Config) (*Run, error) {
 		if err != nil {
 			return nil, err
 		}
-		if s.id, err = e2e.NewIdentity(provider, mailboxAddr, queue); err != nil {
+		if s.id, err = e2e.NewIdentity(provider, E2EKEM, mailboxAddr, queue); err != nil {
 			return nil, err
 		}
 		if failAfter != nil {

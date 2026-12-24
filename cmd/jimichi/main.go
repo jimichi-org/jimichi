@@ -20,12 +20,14 @@ const usage = `usage:
       nothing and exit 1; an anchor stdout did not take goes to stderr
   jimichi keygen-ca -suite c25519
       print the anchor of a CA key that is thrown away at once
-  jimichi keygen-card -suite c25519 -mailbox host:port
-      print the contact card of a client key that is thrown away at once
+  jimichi keygen-card -suite c25519 [-e2e-kem suite|mlkem1024|none] -mailbox host:port
+      print the contact card of a client key that is thrown away at once;
+      -e2e-kem must be that of the clients, here and in vault init
   jimichi card-hash
       read a contact card <suite>:<base64> from stdin and print its hash, as a
       client prints it in card_hash=
-  jimichi vault init -suite c25519 -mailbox host:port -contact <suite>:<base64>|- [-contact ...] [-stdin] FILE
+  jimichi vault init -suite c25519 [-e2e-kem suite|mlkem1024|none] -mailbox host:port
+                     -contact <suite>:<base64>|- [-contact ...] [-stdin] FILE
       create a client container with one volume per -contact, each under a
       password of its own: generated and printed one a line in the order of
       -contact, or with -stdin read one a line from stdin; -contact - reads

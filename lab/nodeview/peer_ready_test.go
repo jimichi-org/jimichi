@@ -22,8 +22,8 @@ func TestPeerReadinessRoleAllocationFreeOnEveryReturn(t *testing.T) {
 			if s == jcrypto.SuiteGOST {
 				size, other = 64, jcrypto.SuiteC25519
 			}
-			a := e2e.Card{Suite: s, Static: bytes.Repeat([]byte{1}, size)}
-			b := e2e.Card{Suite: s, Static: bytes.Repeat([]byte{2}, size)}
+			a := e2e.Card{Suite: s, KEM: e2e.KEMNone, Static: bytes.Repeat([]byte{1}, size)}
+			b := e2e.Card{Suite: s, KEM: e2e.KEMNone, Static: bytes.Repeat([]byte{2}, size)}
 			for _, row := range []struct {
 				name      string
 				own, peer e2e.Card
@@ -35,12 +35,12 @@ func TestPeerReadinessRoleAllocationFreeOnEveryReturn(t *testing.T) {
 				{"unknown-own-suite", e2e.Card{Suite: jcrypto.Suite(255), Static: a.Static}, b, 0, ReasonContract},
 				{"different-peer-suite", a, e2e.Card{Suite: other, Static: b.Static}, 0, ReasonContract},
 				{"unknown-peer-suite", a, e2e.Card{Suite: jcrypto.Suite(255), Static: b.Static}, 0, ReasonContract},
-				{"empty-own-key", e2e.Card{Suite: s}, b, 0, ReasonContract},
-				{"short-own-key", e2e.Card{Suite: s, Static: a.Static[:size-1]}, b, 0, ReasonContract},
-				{"long-own-key", e2e.Card{Suite: s, Static: bytes.Repeat([]byte{1}, size+1)}, b, 0, ReasonContract},
-				{"empty-peer-key", a, e2e.Card{Suite: s}, 0, ReasonContract},
-				{"short-peer-key", a, e2e.Card{Suite: s, Static: b.Static[:size-1]}, 0, ReasonContract},
-				{"long-peer-key", a, e2e.Card{Suite: s, Static: bytes.Repeat([]byte{2}, size+1)}, 0, ReasonContract},
+				{"empty-own-key", e2e.Card{Suite: s, KEM: e2e.KEMNone}, b, 0, ReasonContract},
+				{"short-own-key", e2e.Card{Suite: s, KEM: e2e.KEMNone, Static: a.Static[:size-1]}, b, 0, ReasonContract},
+				{"long-own-key", e2e.Card{Suite: s, KEM: e2e.KEMNone, Static: bytes.Repeat([]byte{1}, size+1)}, b, 0, ReasonContract},
+				{"empty-peer-key", a, e2e.Card{Suite: s, KEM: e2e.KEMNone}, 0, ReasonContract},
+				{"short-peer-key", a, e2e.Card{Suite: s, KEM: e2e.KEMNone, Static: b.Static[:size-1]}, 0, ReasonContract},
+				{"long-peer-key", a, e2e.Card{Suite: s, KEM: e2e.KEMNone, Static: bytes.Repeat([]byte{2}, size+1)}, 0, ReasonContract},
 				{"equal-keys", a, a, 0, ReasonContract},
 			} {
 				t.Run(row.name, func(t *testing.T) {
@@ -77,8 +77,8 @@ func TestPeerSessionReadinessUsesAuthenticatedRole(t *testing.T) {
 		if s == jcrypto.SuiteGOST {
 			size = 64
 		}
-		a := e2e.Card{Suite: s, Static: bytes.Repeat([]byte{1}, size)}
-		b := e2e.Card{Suite: s, Static: bytes.Repeat([]byte{2}, size)}
+		a := e2e.Card{Suite: s, KEM: e2e.KEMNone, Static: bytes.Repeat([]byte{1}, size)}
+		b := e2e.Card{Suite: s, KEM: e2e.KEMNone, Static: bytes.Repeat([]byte{2}, size)}
 		beforeA, beforeB := bytes.Clone(a.Static), bytes.Clone(b.Static)
 		for _, order := range []struct {
 			own, peer e2e.Card
@@ -132,12 +132,12 @@ func authenticatedReadyPrefix(t *testing.T, s jcrypto.Suite) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	a, e := e2e.NewIdentity(p, "127.0.0.1:9000", [e2e.QueueSize]byte{1})
+	a, e := e2e.NewIdentity(p, e2e.KEMNone, "127.0.0.1:9000", [e2e.QueueSize]byte{1})
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer a.Close()
-	b, e := e2e.NewIdentity(p, "127.0.0.1:9000", [e2e.QueueSize]byte{2})
+	b, e := e2e.NewIdentity(p, e2e.KEMNone, "127.0.0.1:9000", [e2e.QueueSize]byte{2})
 	if e != nil {
 		t.Fatal(e)
 	}

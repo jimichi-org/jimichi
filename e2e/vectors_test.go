@@ -228,6 +228,11 @@ func queueOf(t *testing.T, p jcrypto.CryptoProvider, f []byte) [QueueSize]byte {
 
 func vectorSession(t *testing.T, p jcrypto.CryptoProvider, v e2eVector, initiator bool) vectorSide {
 	t.Helper()
+	return vectorSessionWith(t, p, v, noise.KEMNone, initiator)
+}
+
+func vectorSessionWith(t *testing.T, p jcrypto.CryptoProvider, v e2eVector, kem noise.KEM, initiator bool) vectorSide {
+	t.Helper()
 	priv, pub, eph, ephPub, peerPub, f, peerF := v.sI, v.SI, v.eI, v.EI, v.SR, seqBytes(0xc0, 16), seqBytes(0xd0, 16)
 	if !initiator {
 		priv, pub, eph, ephPub, peerPub, f, peerF = v.sR, v.SR, v.eR, v.ER, v.SI, peerF, f
@@ -239,8 +244,8 @@ func vectorSession(t *testing.T, p jcrypto.CryptoProvider, v e2eVector, initiato
 	}
 	kp := noise.NewKeyPair(tp, b, unhexT(t, pub))
 	t.Cleanup(kp.Close)
-	own := Card{Suite: v.suite, Mailbox: testMailbox, Queue: queueOf(t, p, f), Static: unhexT(t, pub)}
-	peer := Card{Suite: v.suite, Mailbox: testMailbox, Queue: queueOf(t, p, peerF), Static: unhexT(t, peerPub)}
+	own := Card{Suite: v.suite, KEM: kem, Mailbox: testMailbox, Queue: queueOf(t, p, f), Static: unhexT(t, pub)}
+	peer := Card{Suite: v.suite, KEM: kem, Mailbox: testMailbox, Queue: queueOf(t, p, peerF), Static: unhexT(t, peerPub)}
 	id, err := NewIdentityFrom(tp, kp, own)
 	if err != nil {
 		t.Fatal(err)

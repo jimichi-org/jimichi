@@ -14,7 +14,7 @@ import (
 func coverPuts(on bool) func(*Config) { return func(c *Config) { c.CoverPuts = on } }
 
 func TestHandshakeAndMessagesBothWays(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshake(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		for _, cover := range []bool{true, false} {
 			t.Run(fmt.Sprintf("cover puts %v", cover), func(t *testing.T) {
 				n := newNet(t, p, nil)

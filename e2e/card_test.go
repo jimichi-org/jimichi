@@ -31,6 +31,9 @@ func TestCardRoundTrip(t *testing.T) {
 		c := newIdentity(t, p).Card()
 		raw := c.Bytes()
 		want := 3 + len(testMailbox) + QueueSize + staticSize[p.Suite()]
+		if c.KEM == noise.KEMMLKEM1024 {
+			want++
+		}
 		if len(raw) != want || len(testMailbox) != 38 {
 			t.Fatalf("card of %d bytes, want %d", len(raw), want)
 		}
@@ -49,7 +52,7 @@ func TestCardRoundTrip(t *testing.T) {
 }
 
 func TestCardIsCanonical(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachClassical(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		c := newIdentity(t, p).Card()
 		raw := c.Bytes()
 		edit := func(f func(b []byte) []byte) []byte { return f(bytes.Clone(raw)) }
@@ -71,10 +74,10 @@ func TestCardIsCanonical(t *testing.T) {
 			{"address length off by one", edit(func(b []byte) []byte { b[2]++; return b })},
 			{"address in upper case", edit(func(b []byte) []byte { b[3] = 'R'; return b })},
 			{"address without a port", edit(func(b []byte) []byte {
-				return Card{Suite: c.Suite, Mailbox: "relay-5", Queue: c.Queue, Static: c.Static}.Bytes()
+				return Card{Suite: c.Suite, KEM: c.KEM, Mailbox: "relay-5", Queue: c.Queue, Static: c.Static}.Bytes()
 			})},
-			{"zero queue", Card{Suite: c.Suite, Mailbox: c.Mailbox, Static: c.Static}.Bytes()},
-			{"short key", Card{Suite: c.Suite, Mailbox: c.Mailbox, Queue: c.Queue, Static: c.Static[1:]}.Bytes()},
+			{"zero queue", Card{Suite: c.Suite, KEM: c.KEM, Mailbox: c.Mailbox, Static: c.Static}.Bytes()},
+			{"short key", Card{Suite: c.Suite, KEM: c.KEM, Mailbox: c.Mailbox, Queue: c.Queue, Static: c.Static[1:]}.Bytes()},
 		} {
 			if _, err := DecodeCard(tc.b); !errors.Is(err, ErrCard) {
 				t.Fatalf("DecodeCard(%s): %v, want ErrCard", tc.name, err)
@@ -83,7 +86,7 @@ func TestCardIsCanonical(t *testing.T) {
 
 		// bytes 0xff spell '/' in the standard alphabet and '_' in the URL one,
 		// so the two texts of this card always differ
-		slashes := Card{Suite: c.Suite, Mailbox: c.Mailbox, Static: bytes.Repeat([]byte{0xff}, len(c.Static))}
+		slashes := Card{Suite: c.Suite, KEM: c.KEM, Mailbox: c.Mailbox, Static: bytes.Repeat([]byte{0xff}, len(c.Static))}
 		for i := range slashes.Queue {
 			slashes.Queue[i] = 0xff
 		}
@@ -164,7 +167,7 @@ func TestIdentityRefusesBadInput(t *testing.T) {
 			{"empty address", "", randomQueue(t)},
 			{"zero queue", testMailbox, [QueueSize]byte{}},
 		} {
-			if _, err := NewIdentity(p, tc.mailbox, tc.queue); !errors.Is(err, ErrCard) {
+			if _, err := NewIdentity(p, kemOf(p), tc.mailbox, tc.queue); !errors.Is(err, ErrCard) {
 				t.Fatalf("NewIdentity(%s): %v, want ErrCard", tc.name, err)
 			}
 		}
@@ -203,7 +206,7 @@ func FuzzParseCard(f *testing.F) {
 			f.Fatal(err)
 		}
 		providertest.FixedRandom(1, func() {
-			id, err := NewIdentity(p, testMailbox, [QueueSize]byte{1})
+			id, err := NewIdentity(p, kemOf(p), testMailbox, [QueueSize]byte{1})
 			if err != nil {
 				f.Fatal(err)
 			}

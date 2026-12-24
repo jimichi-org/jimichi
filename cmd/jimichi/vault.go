@@ -82,6 +82,7 @@ func runVaultInit(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 	fs := flag.NewFlagSet("vault init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	suiteName := fs.String("suite", suite.Default.String(), "primitive suite: gost or c25519")
+	kemName := kemFlag(fs)
 	mailboxAddr := fs.String("mailbox", "", "host:port of the mailbox the client and its contacts use")
 	var given cardList
 	fs.Var(&given, "contact", "card <suite>:<base64> of the contact of one volume, or - to read it from a line of stdin, before any password; once or twice, a volume each")
@@ -107,19 +108,23 @@ func runVaultInit(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 	if err := protectVaultMemory(*keymem, *harden, stderr); err != nil {
 		return err
 	}
+	p, err := newProvider(chosen)
+	if err != nil {
+		return err
+	}
+	kem, err := chosenKEM(p, *kemName)
+	if err != nil {
+		return err
+	}
 	if err := given.read(stdin); err != nil {
 		return err
 	}
 	contacts := given.cards
-	if err := checkContacts(contacts, chosen, *mailboxAddr); err != nil {
+	if err := checkContacts(contacts, chosen, kem, *mailboxAddr); err != nil {
 		return err
 	}
 	if _, err := os.Lstat(path); err == nil {
 		return vault.ErrExists
-	}
-	p, err := newProvider(chosen)
-	if err != nil {
-		return err
 	}
 
 	passwords := make([]*secmem.Buffer, 0, len(contacts))
@@ -145,7 +150,7 @@ func runVaultInit(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 	}
 	volumes := make([]vault.Contents, len(contacts))
 	for i := range contacts {
-		volumes[i] = vault.Contents{Password: passwords[i], Fill: numbered(i, profile.New(p, *mailboxAddr, &contacts[i]))}
+		volumes[i] = vault.Contents{Password: passwords[i], Fill: numbered(i, profile.New(p, kem, *mailboxAddr, &contacts[i]))}
 	}
 	if err := createVault(p, path, volumes...); err != nil {
 		return removeLinked(path, err)
@@ -173,7 +178,7 @@ func printPasswords(stdout io.Writer, passwords []*secmem.Buffer) error {
 
 // the formal checks of every card come before the first stretch; the key and
 // the own card need the identity, which only the stretch gives
-func checkContacts(contacts []e2e.Card, s jcrypto.Suite, addr string) error {
+func checkContacts(contacts []e2e.Card, s jcrypto.Suite, kem e2e.KEM, addr string) error {
 	switch {
 	case len(contacts) == 0:
 		return errors.New("no -contact given: a volume holds the card of its contact")
@@ -184,6 +189,8 @@ func checkContacts(contacts []e2e.Card, s jcrypto.Suite, addr string) error {
 		switch {
 		case c.Suite != s:
 			return fmt.Errorf("-contact %d: a card of suite %v, not %v", i+1, c.Suite, s)
+		case c.KEM != kem:
+			return fmt.Errorf("-contact %d: a card of KEM %v, not %v", i+1, c.KEM, kem)
 		case c.Mailbox != addr:
 			return fmt.Errorf("-contact %d: the card names mailbox %s, not %s", i+1, c.Mailbox, addr)
 		}

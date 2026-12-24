@@ -49,7 +49,7 @@ func (pr *testPeer) refuseNext(t *testing.T, status byte) {
 // initiator kk2 has come. While the record is offered a refusal turns stall
 // mode on
 func TestARefusedCopyOfAHandshakeRecordNoLongerOffered(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshake(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		for _, role := range []e2e.Role{e2e.RoleInitiator, e2e.RoleResponder} {
 			for _, status := range []byte{mailbox.PutFull, mailbox.PutRefused} {
 				for _, offered := range []bool{false, true} {
@@ -102,7 +102,7 @@ func TestARefusedCopyOfAHandshakeRecordNoLongerOffered(t *testing.T) {
 // initiator writes a new one every 7.5 min on the default bounds. Another
 // HandshakeTimeout goes into the limit twice: 300 + 30 + 2 x 10 s
 func TestAKK1NeverStoredIsWrittenAnew(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshake(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		for timeout, life := range map[time.Duration]time.Duration{0: 450 * time.Second, 10 * time.Second: 350 * time.Second} {
 			n := newNet(t, p, func(l *mailbox.Limits) { l.Depth = 1 })
 			pi, pr := parties(t, p)
@@ -208,7 +208,7 @@ func TestARestartComesAfterTheRequest(t *testing.T) {
 }
 
 // gives no direction key while it fails: kk2 has opened by the time the
-// handshake splits
+// handshake splits. The hybrid one splits by a KDF without an input
 type failingSplit struct {
 	jcrypto.CryptoProvider
 	fails  bool
@@ -223,11 +223,19 @@ func (p *failingSplit) DeriveKey(secret *secmem.Buffer, purpose string, ctx jcry
 	return p.CryptoProvider.DeriveKey(secret, purpose, ctx, size)
 }
 
+func (p *failingSplit) NoiseKDF2(chain, secret *secmem.Buffer) (*secmem.Buffer, *secmem.Buffer, error) {
+	if p.fails && secret == nil {
+		p.failed++
+		return nil, nil, errors.New("no key memory")
+	}
+	return p.CryptoProvider.NoiseKDF2(chain, secret)
+}
+
 // a kk2 that opened and then failed makes the session start over inside
 // Receive, between two ticks: the next put carries the new kk1 under the new
 // epoch, so the 01 of that very put takes it off
 func TestAKK2ThatFailedAfterItOpenedStartsOver(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshake(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		n := newNet(t, p, nil)
 		pi, pr := parties(t, p)
 		failing := &failingSplit{CryptoProvider: p, fails: true}
@@ -246,18 +254,17 @@ func TestAKK2ThatFailedAfterItOpenedStartsOver(t *testing.T) {
 			}
 		}
 		pair(t, ini, resp)
-		n.until("the failure", 20, func() bool { return first != nil })
-		kk1, ok := ini.c.session.Handshake()
-		if !ok || !first.handshake || first.epoch != 1 || !bytes.Equal(first.rec, kk1) {
+		n.until("the failure", 40, func() bool { return first != nil })
+		if !first.handshake || first.epoch != 1 || !ini.c.session.Offers(first.rec) {
 			t.Fatalf("the put after the failure is not the new kk1 under epoch 1: handshake %v, epoch %d", first.handshake, first.epoch)
 		}
 		n.until("the reply to the put", 5, func() bool {
 			return !slices.ContainsFunc(ini.c.pending, func(r *request) bool { return r.put == first })
 		})
-		if ini.c.session.Offers(nil) {
+		if ini.c.session.Offers(first.rec) {
 			t.Fatal("the first 01 of the new kk1 did not take it off")
 		}
-		n.until("the session", 20, func() bool { return confirmed(ini, resp) })
+		n.until("the session", 40, func() bool { return confirmed(ini, resp) })
 	})
 }
 
@@ -265,7 +272,7 @@ func TestAKK2ThatFailedAfterItOpenedStartsOver(t *testing.T) {
 // its time all the same, and the next circuit starts with the kk1 of the new
 // epoch
 func TestAKK1GrowsOldWithoutACircuit(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshake(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		n := newNet(t, p, nil)
 		pi, pr := parties(t, p)
 		ini := n.join("initiator", pi, 1, 1, nil)
@@ -281,17 +288,16 @@ func TestAKK1GrowsOldWithoutACircuit(t *testing.T) {
 		if age := n.clock.Now().Sub(written); age != 450*time.Second || ini.circ() != nil {
 			t.Fatalf("a new kk1 after %v, circuit %v", age, ini.circ())
 		}
-		kk1, _ := ini.c.session.Handshake()
 		ini.dialErr = nil
 		n.until("a circuit", n.steps(maxPause)+1, func() bool { return ini.circ() != nil })
 		n.step()
-		if puts := ini.circ().puts(); len(puts) != 1 || !bytes.Equal(puts[0], kk1) {
+		if puts := ini.circ().puts(); len(puts) != 1 || !ini.c.session.Offers(puts[0]) {
 			t.Fatal("the new circuit does not start with the new kk1")
 		}
 		if err := resp.c.onPair(ini.party.id.Card()); err != nil {
 			t.Fatal(err)
 		}
-		n.until("the session", 20, func() bool { return confirmed(ini, resp) })
+		n.until("the session", 40, func() bool { return confirmed(ini, resp) })
 	})
 }
 

@@ -401,7 +401,7 @@ func TestClosedCircuitsKeepTheSessionWithoutCoverPuts(t *testing.T) {
 // anew, so the initiator gets copies of kk2 alone: a few circuits fit into its
 // stale bound, twelve do not, and it starts a new handshake
 func TestSilenceBeforeKK2IsStored(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshake(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		for _, put := range []putting{{cover: true}, {}} {
 			for _, circuits := range []int{1, 5, 12} {
 				t.Run(fmt.Sprintf("%v/x%d", put, circuits), func(t *testing.T) {
@@ -522,7 +522,7 @@ func TestTheFirstPutAfterASilentCircuitIsANewRecord(t *testing.T) {
 // a handshake record is the one that stays: its bytes go on over the silence,
 // and no data record takes its place
 func TestAHandshakeRecordOutlivesASilentCircuit(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshake(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		n := newNet(t, p, nil)
 		ini, resp := n.silentPair(t, silentCase{ini: testRate, resp: testRate})
 		pair(t, ini, resp)

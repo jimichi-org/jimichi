@@ -64,7 +64,7 @@ func TestNewSessionRefusals(t *testing.T) {
 }
 
 func TestHandshakeRecordUntilStored(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachClassical(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := newPair(t, p, Options{})
 		kk1 := mustHandshake(t, pr.ini)
 		if len(kk1) != RecordSize || kk1[0] != kindKK1 {
@@ -101,7 +101,7 @@ func TestHandshakeRecordUntilStored(t *testing.T) {
 }
 
 func TestCopiesOfHandshakes(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachClassical(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := newPair(t, p, Options{})
 		kk1 := mustHandshake(t, pr.ini)
 		pr.handshake(t)
@@ -124,7 +124,7 @@ func TestCopiesOfHandshakes(t *testing.T) {
 
 // a forged kk2 opens nowhere and leaves the initiator waiting for the real one
 func TestGarbageKK2LeavesTheInitiator(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachClassical(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := newPair(t, p, Options{})
 		kk1 := mustHandshake(t, pr.ini)
 		pr.ini.Stored(kk1)
@@ -146,7 +146,7 @@ func TestGarbageKK2LeavesTheInitiator(t *testing.T) {
 // a handshake whose payload is not all zeroes opens but is refused on both
 // sides, and the refusal changes nothing
 func TestHandshakePayloadMustBeZero(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachClassical(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := newPair(t, p, Options{})
 		payload := make([]byte, pr.ini.handshakePayload())
 		payload[len(payload)-1] = 1
@@ -189,29 +189,23 @@ func TestHandshakePayloadMustBeZero(t *testing.T) {
 func TestResponderReplacesOnlyADeadSession(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := newPair(t, p, Options{StaleFetches: 5})
-		first := mustHandshake(t, pr.ini)
-		pr.ini.Stored(first)
-		mustReceive(t, pr.resp, first, EventSession)
+		deliver(t, pr.resp, storeAll(t, pr.ini))
 
 		// unconfirmed: a fresh kk1 replaces the session
 		pr.clock.Add(time.Minute)
 		if !pr.ini.Tick() {
 			t.Fatal("no restart after the kk2 timeout")
 		}
-		second := mustHandshake(t, pr.ini)
-		pr.ini.Stored(second)
-		mustReceive(t, pr.resp, second, EventSession)
+		deliver(t, pr.resp, storeAll(t, pr.ini))
 		if pr.resp.Epoch() != 2 {
 			t.Fatalf("responder epoch %d after a replacement", pr.resp.Epoch())
 		}
-		mustReceive(t, pr.ini, mustHandshake(t, pr.resp), EventSession)
+		deliver(t, pr.ini, message(t, pr.resp))
 		pr.confirm(t)
 
 		// confirmed and live: refused, the session goes on
 		stranger := newSession(t, p, pr.idI, pr.idR.Card(), Options{})
-		fresh := mustHandshake(t, stranger)
-		_, err := pr.resp.Receive(fresh)
-		wantErr(t, "a fresh kk1 to a confirmed session", err, ErrRefusedHandshake)
+		wantErr(t, "a fresh kk1 to a confirmed session", feed(t, pr.resp, message(t, stranger)), ErrRefusedHandshake)
 		mustReceive(t, pr.resp, mustSeal(t, pr.ini, "still here"), EventMessage)
 
 		// stale: accepted again
@@ -222,7 +216,7 @@ func TestResponderReplacesOnlyADeadSession(t *testing.T) {
 			t.Fatalf("responder %v after the stale count", pr.resp.State())
 		}
 		again := newSession(t, p, pr.idI, pr.idR.Card(), Options{})
-		mustReceive(t, pr.resp, mustHandshake(t, again), EventSession)
+		deliver(t, pr.resp, message(t, again))
 		if st := pr.resp.Stats(); st.RefusedHandshakes != 1 || st.Handshakes != 3 {
 			t.Fatalf("responder stats %+v", st)
 		}
@@ -235,31 +229,31 @@ func TestSeenRing(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		const seen = 4
 		pr := newPair(t, p, Options{Seen: seen})
-		var kk1s [][]byte
+		var kk1s [][][]byte
 		for i := 0; i < seen+1; i++ {
 			s := newSession(t, p, pr.idI, pr.idR.Card(), Options{})
-			kk1 := mustHandshake(t, s)
+			kk1 := message(t, s)
 			kk1s = append(kk1s, kk1)
-			mustReceive(t, pr.resp, kk1, EventSession)
+			deliver(t, pr.resp, kk1)
 		}
-		_, err := pr.resp.Receive(kk1s[1])
+		err := feed(t, pr.resp, kk1s[1])
 		wantErr(t, "a kk1 in the ring", err, ErrReplayedHandshake)
-		_, err = pr.resp.Receive(kk1s[seen])
+		err = feed(t, pr.resp, kk1s[seen])
 		wantErr(t, "the kk1 of the session", err, ErrCopy)
 		// the first one was pushed out: an old kk1 outside the ring resets an
 		// unconfirmed session only, the case the rules allow; taking it pushes
 		// out the second, the oldest left, and the newer ones stay
-		mustReceive(t, pr.resp, kk1s[0], EventSession)
+		deliver(t, pr.resp, kk1s[0])
 		for _, i := range []int{2, 3, 4} {
-			_, err = pr.resp.Receive(kk1s[i])
+			err = feed(t, pr.resp, kk1s[i])
 			wantErr(t, "a kk1 still in the ring", err, ErrReplayedHandshake)
 		}
-		mustReceive(t, pr.resp, kk1s[1], EventSession)
+		deliver(t, pr.resp, kk1s[1])
 		for _, i := range []int{0, 3, 4} {
-			_, err = pr.resp.Receive(kk1s[i])
+			err = feed(t, pr.resp, kk1s[i])
 			wantErr(t, "a kk1 still in the ring", err, ErrReplayedHandshake)
 		}
-		mustReceive(t, pr.resp, kk1s[2], EventSession)
+		deliver(t, pr.resp, kk1s[2])
 		if st := pr.resp.Stats(); st.ReplayedHandshakes != 7 || st.Handshakes != seen+4 {
 			t.Fatalf("stats %+v", st)
 		}
@@ -273,47 +267,43 @@ func TestSeenRingDefault(t *testing.T) {
 	}
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := newPair(t, p, Options{})
-		var kk1s [][]byte
+		var kk1s [][][]byte
 		for i := 0; i < 65; i++ {
 			s := newSession(t, p, pr.idI, pr.idR.Card(), Options{})
-			kk1s = append(kk1s, mustHandshake(t, s))
-			mustReceive(t, pr.resp, kk1s[i], EventSession)
+			kk1s = append(kk1s, message(t, s))
+			deliver(t, pr.resp, kk1s[i])
 			s.Close()
 		}
-		_, err := pr.resp.Receive(kk1s[1])
-		wantErr(t, "the second kk1", err, ErrReplayedHandshake)
-		mustReceive(t, pr.resp, kk1s[0], EventSession)
+		wantErr(t, "the second kk1", feed(t, pr.resp, kk1s[1]), ErrReplayedHandshake)
+		deliver(t, pr.resp, kk1s[0])
 	})
 }
 
 func TestRestartAfterTheKK2Timeout(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := newPair(t, p, Options{})
-		kk1 := mustHandshake(t, pr.ini)
 		pr.clock.Add(2 * time.Minute)
 		if pr.ini.Tick() {
 			t.Fatal("the kk2 wait started before kk1 was stored")
 		}
-		pr.ini.Stored(kk1)
+		kk1 := storeAll(t, pr.ini)
 		pr.clock.Add(59 * time.Second)
 		if pr.ini.Tick() {
 			t.Fatal("restart before the timeout")
 		}
-		mustReceive(t, pr.resp, kk1, EventSession)
-		old := mustHandshake(t, pr.resp)
+		deliver(t, pr.resp, kk1)
+		old := message(t, pr.resp)
 		pr.clock.Add(time.Second)
 		if !pr.ini.Tick() || pr.ini.Epoch() != 1 {
 			t.Fatal("no restart at the timeout")
 		}
-		next := mustHandshake(t, pr.ini)
-		if bytes.Equal(next[:1+len(pr.idI.Card().Static)], kk1[:1+len(pr.idI.Card().Static)]) {
+		next := storeAll(t, pr.ini)
+		if bytes.Equal(next[0][:1+len(pr.idI.Card().Static)], kk1[0][:1+len(pr.idI.Card().Static)]) {
 			t.Fatal("the restart kept the ephemeral key")
 		}
-		_, err := pr.ini.Receive(old)
-		wantErr(t, "kk2 of the dropped handshake", err, ErrBad)
-		pr.ini.Stored(next)
-		mustReceive(t, pr.resp, next, EventSession)
-		mustReceive(t, pr.ini, mustHandshake(t, pr.resp), EventSession)
+		wantErr(t, "kk2 of the dropped handshake", feed(t, pr.ini, old), ErrBad)
+		deliver(t, pr.resp, next)
+		deliver(t, pr.ini, message(t, pr.resp))
 		pr.confirm(t)
 	})
 }
@@ -512,13 +502,11 @@ func TestKCIResetsNoLiveSession(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := newPair(t, p, Options{})
 		holder := kciInitiator(t, p, pr)
-		kci := mustHandshake(t, holder)
-
-		mustReceive(t, pr.resp, kci, EventSession)
-		kk2 := mustHandshake(t, pr.resp)
+		deliver(t, pr.resp, message(t, holder))
+		kk2 := message(t, pr.resp)
 		// se needs s_I: the impersonator's own key fails it, which is no fault
 		// of the record
-		if _, err := holder.Receive(kk2); err == nil || errors.Is(err, ErrBad) || holder.State() != StateHandshaking {
+		if err := feed(t, holder, kk2); err == nil || errors.Is(err, ErrBad) || holder.State() != StateHandshaking {
 			t.Fatalf("kk2 at the impersonator: %v, state %v", err, holder.State())
 		}
 		if pr.resp.State() != StateEstablished {
@@ -541,8 +529,7 @@ func TestKCIResetsNoLiveSession(t *testing.T) {
 		pr.handshake(t)
 		pr.confirm(t)
 		again := kciInitiator(t, p, pr)
-		_, err := pr.resp.Receive(mustHandshake(t, again))
-		wantErr(t, "an impersonated kk1 to a confirmed session", err, ErrRefusedHandshake)
+		wantErr(t, "an impersonated kk1 to a confirmed session", feed(t, pr.resp, message(t, again)), ErrRefusedHandshake)
 		mustReceive(t, pr.resp, mustSeal(t, pr.ini, "live"), EventMessage)
 	})
 }
@@ -560,6 +547,13 @@ func (k kciStatic) Public() []byte { return bytes.Clone(k.pub) }
 func (k kciStatic) Agree(remote []byte, ctx jcrypto.Context) (*secmem.Buffer, error) {
 	if bytes.Equal(remote, k.victim) {
 		return k.holder.Agree(k.pub, ctx)
+	}
+	return nil, errors.New("no key for this agreement")
+}
+
+func (k kciStatic) NoiseDH(remote []byte) (*secmem.Buffer, error) {
+	if raw, ok := k.holder.(noise.DHStatic); ok && bytes.Equal(remote, k.victim) {
+		return raw.NoiseDH(k.pub)
 	}
 	return nil, errors.New("no key for this agreement")
 }
@@ -615,8 +609,12 @@ func TestCloseReleasesEverything(t *testing.T) {
 func TestLiveSessionHoldsTwoTrees(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := newPair(t, p, Options{})
-		if held := pr.trackI.held(); held["ephemeral"] != 2 || len(held) != 2 || held["mix"] != 1 {
-			t.Fatalf("initiator waiting for kk2 holds %v", held)
+		want := map[string]int{"ephemeral": 2, "mix": 1}
+		if pr.ini.dh != nil {
+			want = map[string]int{"ephemeral": 2, "chain": 1, "key": 1, "seed": 1}
+		}
+		if held := pr.trackI.held(); !maps.Equal(held, want) {
+			t.Fatalf("initiator waiting for kk2 holds %v, want %v", held, want)
 		}
 		pr.handshake(t)
 		pr.confirm(t)
@@ -646,9 +644,15 @@ func TestAnotherSessionVersionIsRefused(t *testing.T) {
 			}
 			s.mu.Lock()
 			s.prologue[0] = []byte{0x01}
+			if s.dh != nil {
+				var err error
+				if s.hybridPrologue, err = jcrypto.TranscriptBytes(p.Suite(), exchangeHybrid, s.prologue...); err != nil {
+					t.Fatal(err)
+				}
+			}
 			s.mu.Unlock()
 			if old == "initiator" {
-				pr.ini.Stored(mustHandshake(t, pr.ini))
+				storeAll(t, pr.ini)
 				pr.clock.Add(time.Minute)
 				if !pr.ini.Tick() {
 					t.Fatal("no new kk1 under the old prologue")
@@ -667,15 +671,24 @@ func TestAnotherSessionVersionIsRefused(t *testing.T) {
 // kk2 starts the initiator over
 func TestNoMemoryForTheNewSession(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		// the check of a tag takes a buffer before the trees
+		tag := 0
+		if kemOf(p) != noise.KEMNone {
+			tag = 1
+		}
 		pr := newPair(t, p, Options{StaleFetches: 1})
 		pr.handshake(t)
 		pr.confirm(t)
 		pr.resp.Fetched()
 		for nth := 1; nth <= 2; nth++ {
-			kk1 := mustHandshake(t, newSession(t, p, pr.idI, pr.idR.Card(), Options{}))
+			kk1 := message(t, newSession(t, p, pr.idI, pr.idR.Card(), Options{}))
 			before := pr.resp.view()
-			pr.buffers.refuse(nth)
-			_, err := pr.resp.Receive(kk1)
+			last := len(kk1) - 1
+			for _, rec := range kk1[:last] {
+				mustReceive(t, pr.resp, rec, EventPart)
+			}
+			pr.buffers.refuse(tag + nth)
+			_, err := pr.resp.Receive(kk1[last])
 			wantErr(t, "kk1 without memory", err, errInjected)
 			after := pr.resp.view()
 			// the ring took E_I when kk1 opened
@@ -690,16 +703,19 @@ func TestNoMemoryForTheNewSession(t *testing.T) {
 
 		for nth := 1; nth <= 2; nth++ {
 			fresh := newPair(t, p, Options{})
-			kk1 := mustHandshake(t, fresh.ini)
-			fresh.ini.Stored(kk1)
-			mustReceive(t, fresh.resp, kk1, EventSession)
-			fresh.buffers.refuse(nth)
-			_, err := fresh.ini.Receive(mustHandshake(t, fresh.resp))
+			deliver(t, fresh.resp, storeAll(t, fresh.ini))
+			kk2 := message(t, fresh.resp)
+			last := len(kk2) - 1
+			for _, rec := range kk2[:last] {
+				mustReceive(t, fresh.ini, rec, EventPart)
+			}
+			fresh.buffers.refuse(tag + nth)
+			_, err := fresh.ini.Receive(kk2[last])
 			wantErr(t, "kk2 without memory", err, errInjected)
 			if fresh.ini.State() != StateHandshaking || fresh.ini.Epoch() != 1 {
 				t.Fatalf("initiator %v in epoch %d", fresh.ini.State(), fresh.ini.Epoch())
 			}
-			wantHeld(t, "initiator started over", fresh.trackI, 3)
+			wantHeld(t, "initiator started over", fresh.trackI, fresh.ini.waitingBuffers())
 			fresh.wantTrees(t, "without memory at kk2", 1)
 			fresh.handshake(t)
 			fresh.confirm(t)

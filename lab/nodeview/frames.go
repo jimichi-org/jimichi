@@ -8,11 +8,16 @@ import (
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/link"
 )
 
-// the classical link of the registered series
-const linkKEM = link.KEMNone
+// the registered series run over the classical link and, between -peer clients,
+// the classical end-to-end handshake
+const (
+	linkKEM = link.KEMNone
+	e2eKEM  = e2e.KEMNone
+)
 
 // the reassembler cuts a stream at 528 bytes from its first one and would take
 // a longer handshake for frames, so the size is checked before a run

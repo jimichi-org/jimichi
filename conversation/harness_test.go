@@ -48,17 +48,41 @@ func costly(p jcrypto.CryptoProvider) bool { return underRace && p.Suite() == jc
 func eachSuiteInTurn(t *testing.T, run func(t *testing.T, p jcrypto.CryptoProvider)) {
 	t.Helper()
 	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
-		t.Run(s.String(), func(t *testing.T) { run(t, mustSuite(t, s)) })
+		t.Run(s.String(), func(t *testing.T) { run(t, withoutKEM{mustSuite(t, s)}) })
 	}
 }
 
-func c25519(t *testing.T) jcrypto.CryptoProvider {
+// both suites, and c25519 once more with the hybrid handshake
+func eachHandshake(t *testing.T, run func(t *testing.T, p jcrypto.CryptoProvider)) {
 	t.Helper()
-	p, err := suite.New(jcrypto.SuiteC25519)
-	if err != nil {
-		t.Fatal(err)
+	eachSuite(t, run)
+	t.Run("c25519-mlkem1024", func(t *testing.T) {
+		t.Parallel()
+		run(t, hybrid(t))
+	})
+}
+
+func eachHandshakeInTurn(t *testing.T, run func(t *testing.T, p jcrypto.CryptoProvider)) {
+	t.Helper()
+	eachSuiteInTurn(t, run)
+	t.Run("c25519-mlkem1024", func(t *testing.T) { run(t, hybrid(t)) })
+}
+
+// a test under this one runs the classical handshake; hybrid gives the other
+func c25519(t *testing.T) jcrypto.CryptoProvider { return withoutKEM{hybrid(t)} }
+
+func hybrid(t *testing.T) jcrypto.CryptoProvider { return mustSuite(t, jcrypto.SuiteC25519) }
+
+// newParty makes the cards of the provider it is given
+type withoutKEM struct{ jcrypto.CryptoProvider }
+
+func (withoutKEM) KEMInfo() jcrypto.KEMInfo { return jcrypto.KEMInfo{} }
+
+func kemOf(p jcrypto.CryptoProvider) e2e.KEM {
+	if p.KEMInfo().Valid() {
+		return e2e.KEMMLKEM1024
 	}
-	return noSigning{CryptoProvider: p, t: t}
+	return e2e.KEMNone
 }
 
 // a client identity is an agreement key only: a signing call fails the test
@@ -121,7 +145,7 @@ func newParty(t testing.TB, p jcrypto.CryptoProvider) party {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := e2e.NewIdentity(p, testMailbox, q)
+	id, err := e2e.NewIdentity(p, kemOf(p), testMailbox, q)
 	if err != nil {
 		t.Fatal(err)
 	}

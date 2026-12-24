@@ -73,37 +73,54 @@ const (
 type fuzzStage struct {
 	s       *Session
 	records [][]byte
-	view    view
-	close   func()
+	// how many of the first records the session has already: a hybrid message
+	// lacks its last part
+	had   int
+	view  view
+	close func()
 }
 
 func newFuzzStage(p jcrypto.CryptoProvider, stage int) *fuzzStage {
 	st := &fuzzStage{}
+	exchange := ""
+	if kemOf(p) != KEMNone {
+		exchange = "../noise/testdata/hybrid.json"
+	}
+	pi, pr := must(providertest.NewConstant(p, 2, exchange)), must(providertest.NewConstant(p, 3, exchange))
 	providertest.FixedRandom(1, func() {
-		a, b := must(NewIdentity(p, testMailbox, [QueueSize]byte{1})), must(NewIdentity(p, testMailbox, [QueueSize]byte{2}))
+		a, b := must(NewIdentity(p, kemOf(p), testMailbox, [QueueSize]byte{1})), must(NewIdentity(p, kemOf(p), testMailbox, [QueueSize]byte{2}))
 		if bytes.Compare(a.card.Static, b.card.Static) > 0 {
 			a, b = b, a
 		}
 		opt := Options{Now: newClock().Now}
-		ini, resp := must(NewSession(p, a, b.Card(), opt)), must(NewSession(p, b, a.Card(), opt))
+		ini, resp := must(NewSession(pi, a, b.Card(), opt)), must(NewSession(pr, b, a.Card(), opt))
 		st.close = func() { ini.Close(); resp.Close(); a.Close(); b.Close() }
 		st.s = resp
 		if stage%2 == 1 {
 			st.s = ini
 		}
-		kk1, _ := ini.Handshake()
-		if stage == stageKK1 {
-			st.records = [][]byte{kk1}
+		// the message of from, all of it to the other side but the last record at
+		// its own stage
+		handshake := func(from, to *Session, own int) bool {
+			var recs [][]byte
+			for rec, ok := from.Handshake(); ok; rec, ok = from.Handshake() {
+				from.Stored(rec)
+				recs = append(recs, rec)
+			}
+			st.had = len(recs)
+			if stage == own {
+				st.had--
+			}
+			for _, rec := range recs[:st.had] {
+				must(to.Receive(rec))
+			}
+			st.records = recs
+			return stage == own
+		}
+		if handshake(ini, resp, stageKK1) || handshake(resp, ini, stageKK2) {
 			return
 		}
-		ini.Stored(kk1)
-		must(resp.Receive(kk1))
-		kk2, _ := resp.Handshake()
-		if stage == stageKK2 {
-			st.records = [][]byte{kk2}
-			return
-		}
-		must(ini.Receive(kk2))
+		st.records, st.had = nil, 0
 		from := ini
 		if stage == stageFromResponder {
 			from = resp
@@ -118,27 +135,37 @@ func newFuzzStage(p jcrypto.CryptoProvider, stage int) *fuzzStage {
 
 var fuzzStages struct {
 	mu sync.Mutex
-	at [2][stages]*fuzzStage
+	at [3][stages]*fuzzStage
 }
+
+// c25519 and gost by the low bit, as the kept inputs have it, and the hybrid
+// handshake above them
+const fuzzHybrid = 128
 
 // only a record the other side sealed changes a session or gives an event
 func FuzzReceive(f *testing.F) {
-	for suite := range uint8(2) {
+	for _, suite := range []uint8{0, 1, fuzzHybrid} {
 		for stage := range uint8(stages) {
 			f.Add(suite, stage, uint8(0), uint16(0), []byte{})
 			f.Add(suite, stage, uint8(fuzzRecords-1), uint16(0), []byte{})
 			f.Add(suite, stage, uint8(0), uint16(1), []byte{kindData, 0, 0, 0, 1})
 			f.Add(suite, stage, uint8(0), uint16(0), []byte{kindData, 0xff, 0xff, 0xff, 0xfe})
 			f.Add(suite, stage, uint8(0), uint16(0), []byte{kindData, 0xff, 0xff, 0xff, 0xff})
+			f.Add(suite, stage, uint8(partCount-1), uint16(0), []byte{kindKK1, 0xff})
+			f.Add(suite, stage, uint8(partCount-1), uint16(0), []byte{kindKK2, 0xff})
 		}
 	}
-	providers := [2]jcrypto.CryptoProvider{c25519.New(), gost.New()}
+	providers := [3]jcrypto.CryptoProvider{withoutKEM{c25519.New()}, gost.New(), c25519.New()}
 	f.Fuzz(func(t *testing.T, suite, stage, which uint8, cut uint16, raw []byte) {
 		fuzzStages.mu.Lock()
 		defer fuzzStages.mu.Unlock()
-		slot := &fuzzStages.at[suite%2][stage%stages]
+		mode := int(suite % 2)
+		if suite >= fuzzHybrid {
+			mode = 2
+		}
+		slot := &fuzzStages.at[mode][stage%stages]
 		if *slot == nil {
-			*slot = newFuzzStage(providers[suite%2], int(stage%stages))
+			*slot = newFuzzStage(providers[mode], int(stage%stages))
 		}
 		st := *slot
 		number := int(which) % len(st.records)
@@ -153,11 +180,11 @@ func FuzzReceive(f *testing.F) {
 			}
 		}
 		ev, err := st.s.Receive(rec)
-		if (genuine >= 0) != (err == nil) {
-			t.Fatalf("stage %d: a genuine record is %v, Receive says %v", stage%stages, genuine >= 0, err)
+		if (genuine >= st.had) != (err == nil) {
+			t.Fatalf("stage %d: genuine record %d with the first %d taken, Receive says %v", stage%stages, genuine, st.had, err)
 		}
 		if err != nil {
-			if !errors.Is(err, ErrBad) && !errors.Is(err, ErrWindow) || ev.Kind != EventNone || ev.Body != nil {
+			if (genuine >= 0) != errors.Is(err, ErrCopy) || genuine < 0 && !errors.Is(err, ErrBad) && !errors.Is(err, ErrWindow) || ev.Kind != EventNone || ev.Body != nil {
 				t.Fatalf("stage %d: refused with %v and event %d", stage%stages, err, ev.Kind)
 			}
 			if !viewsEqual(st.s.view(), st.view) {

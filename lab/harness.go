@@ -13,6 +13,7 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/relay"
 )
@@ -969,6 +970,10 @@ func startRelay(provider jcrypto.CryptoProvider, period time.Duration, deliver r
 func startRelayAt(host string, provider jcrypto.CryptoProvider, period time.Duration, deliver relay.Deliver, observed bool, dial func(context.Context, string, string) (net.Conn, error)) (*node, error) {
 	return startRelayWith(host, provider, nodeTiming{period: period}, deliver, observed, dial, nil)
 }
+
+// E2EKEM of every contact card of the harness: the recorded series ran without
+// one, and rows stay comparable with them only on the same handshake
+const E2EKEM = e2e.KEMNone
 
 // the relay's own clock, delay and link KEM; a zero kem is the classical link
 type nodeTiming struct {

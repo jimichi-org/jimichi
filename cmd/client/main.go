@@ -20,9 +20,11 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/internal/fetch"
 	"github.com/jimichi-org/jimichi/internal/verify"
 	"github.com/jimichi-org/jimichi/link"
+	"github.com/jimichi-org/jimichi/noise"
 	"github.com/jimichi-org/jimichi/pki"
 	"github.com/jimichi-org/jimichi/wire"
 )
@@ -61,10 +63,11 @@ func main() {
 	peer := flag.Bool("peer", false, "talk to one contact through a mailbox at the exit: print card_hash (with -vault none), hand out the card on GET /card of -admin and pin the contact's card on PUT /contact")
 	mailboxAddr := flag.String("mailbox", "", "with -peer: host:port of the node of -nodes that keeps the queues of the conversation and ends every chain")
 	admin := flag.String("admin", "127.0.0.1:9201", "with -peer: loopback IP literal and port of the admin listener")
+	e2eKEM := flag.String("e2e-kem", noise.KEMDefault.String(), "with -peer: KEM of the end-to-end handshake: suite, mlkem1024 or none; suite is mlkem1024 on c25519 and none on gost, which has no KEM; the card carries the choice and a contact with another one is refused, nothing falls back; none leaves a recorded conversation of c25519 to X25519 alone")
 	coverPuts := flag.Bool("cover-puts", true, "with -peer: put a record into the contact's queue with every request, a dummy when no message waits, so the mailbox does not see when messages go")
 	drainEvery := flag.Int("drain-every", 0, "with -peer, only with -cover-puts: every N-th request of a circuit carries no put, so a backlog drains; 0 turns it off, else 4, 8 or 16")
 	respond := flag.Bool("respond", false, "with -peer: answer every message of the contact with its number and text")
-	handshakeTimeout := flag.Duration("handshake-timeout", 60*time.Second, "with -peer: how long the initiator waits for the answer to its handshake once the mailbox holds it, then starts over; it also keeps the private half of that handshake in memory for at most 5.5 min plus twice this, or until the host wakes if it sleeps past that")
+	handshakeTimeout := flag.Duration("handshake-timeout", 60*time.Second, "with -peer: how long the initiator waits for the answer to its handshake once the mailbox holds it, then starts over; it also keeps the private half of that handshake in memory for at most 5.5 min plus twice this, or until the host wakes if it sleeps past that; with a KEM at least 40 times -rate, which is checked, and 40 times the -rate of a slower peer, which is not")
 	vaultPath := flag.String("vault", "", "with -peer: the container file whose volume gives the identity and holds the contact, opened by PUT /vault/init or /vault/unlock of -admin; empty keeps the identity in RAM for the process only")
 	flag.Parse()
 
@@ -79,7 +82,7 @@ func main() {
 		signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 		os.Exit(runPeer(peerFlags{
 			nodes: *nodes, mailbox: *mailboxAddr, admin: *admin, infoPort: *infoPort,
-			suite: *suiteName, linkKEM: *linkKEM, keymem: *keymem, ca: *ca, mode: *mode, message: *message,
+			suite: *suiteName, linkKEM: *linkKEM, e2eKEM: *e2eKEM, keymem: *keymem, ca: *ca, mode: *mode, message: *message,
 			hops: *hops, count: *count, missing: *missing, drainEvery: *drainEvery,
 			fixed: *fixed, auth: *auth, consistency: *consistency, harden: *harden, coverPuts: *coverPuts, respond: *respond,
 			rate: *rate, jitter: *jitter, cover: *cover, interval: *interval,
@@ -194,31 +197,39 @@ func main() {
 	}
 }
 
-// the choice of -link-kem checked and working, or the exit code of a -peer
-// client with the reason logged
 func chooseLinkKEM(p jcrypto.CryptoProvider, name string, logger *log.Logger) (link.KEM, int) {
-	k, err := parseLinkKEM(p, name)
+	return chooseKEM(p, "link", name, "a link recorded today", logger)
+}
+
+func chooseE2EKEM(p jcrypto.CryptoProvider, name string, logger *log.Logger) (e2e.KEM, int) {
+	return chooseKEM(p, "e2e", name, "a conversation recorded today", logger)
+}
+
+// the choice of -link-kem or -e2e-kem checked and working, or the exit code of a
+// -peer client with the reason logged
+func chooseKEM(p jcrypto.CryptoProvider, layer, name, exposed string, logger *log.Logger) (noise.KEM, int) {
+	k, err := parseKEM(p, layer, name)
 	if err != nil {
 		logger.Print(err)
 		return 0, exitFlags
 	}
-	if err := link.CheckKEM(p, k); err != nil {
-		logger.Printf("link KEM: %v", err)
+	if err := noise.CheckKEM(p, k); err != nil {
+		logger.Printf("%s KEM: %v", layer, err)
 		return 0, 1
 	}
-	if k == link.KEMNone && p.Suite() == jcrypto.SuiteC25519 {
-		logger.Print("WARNING: -link-kem none, a link recorded today opens once X25519 falls")
+	if k == noise.KEMNone && p.Suite() == jcrypto.SuiteC25519 {
+		logger.Printf("WARNING: -%s-kem none, %s opens once X25519 falls", layer, exposed)
 	}
 	return k, 0
 }
 
-func parseLinkKEM(p jcrypto.CryptoProvider, name string) (link.KEM, error) {
-	k, err := link.ParseKEM(name)
+func parseKEM(p jcrypto.CryptoProvider, layer, name string) (noise.KEM, error) {
+	k, err := noise.ParseKEM(name)
 	if err != nil {
-		return 0, fmt.Errorf("-link-kem %w", err)
+		return 0, fmt.Errorf("-%s-kem %w", layer, err)
 	}
 	if k, err = k.Resolve(p); err != nil {
-		return 0, fmt.Errorf("-link-kem %s on suite %s: %w", name, p.Suite(), err)
+		return 0, fmt.Errorf("-%s-kem %s on suite %s: %w", layer, name, p.Suite(), err)
 	}
 	return k, nil
 }

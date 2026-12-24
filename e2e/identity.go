@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"errors"
+	"fmt"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/noise"
@@ -16,11 +17,18 @@ type Identity struct {
 	card   Card
 }
 
-func NewIdentity(p jcrypto.CryptoProvider, mailbox string, queue [QueueSize]byte) (*Identity, error) {
+// kem is the choice already resolved for the suite: KEMDefault makes no card
+func NewIdentity(p jcrypto.CryptoProvider, kem KEM, mailbox string, queue [QueueSize]byte) (*Identity, error) {
 	if p == nil {
 		return nil, errors.New("e2e: no provider")
 	}
-	card := Card{Suite: p.Suite(), Mailbox: mailbox, Queue: queue, Static: make([]byte, staticSize[p.Suite()])}
+	if kem == noise.KEMDefault {
+		return nil, ErrCard
+	}
+	if _, err := kem.Resolve(p); err != nil {
+		return nil, fmt.Errorf("e2e: %w", err)
+	}
+	card := Card{Suite: p.Suite(), KEM: kem, Mailbox: mailbox, Queue: queue, Static: make([]byte, staticSize[p.Suite()])}
 	if !card.valid() {
 		return nil, ErrCard
 	}

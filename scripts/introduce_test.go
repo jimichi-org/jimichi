@@ -57,7 +57,7 @@ case "$args" in
       h=$(digest other)
     fi
     for _ in $(seq 1 "${CARD_LINES:-1}"); do echo "2026/10/08 12:00:00 card_hash=$h"; done
-    echo "2026/10/08 12:00:00 circuit of 3 hops among 5 listed nodes to the mailbox, request period 200ms, link_kem=mlkem1024"
+    echo "2026/10/08 12:00:00 circuit of 3 hops among 5 listed nodes to the mailbox, request period 200ms, link_kem=mlkem1024, e2e_kem=mlkem1024"
     if [ "$looks" -ge "${ADMIN_AFTER:-1}" ]; then
       echo "2026/10/08 12:00:00 admin listening on 127.0.0.1:9201"
     fi

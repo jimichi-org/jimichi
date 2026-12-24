@@ -28,21 +28,48 @@ var script = []Line{
 
 var roles = []e2e.Role{e2e.RoleInitiator, e2e.RoleResponder}
 
-// every test runs on both suites, each side in both roles, on a provider that
-// fails the test on any signing call
+// every test runs on both suites, on c25519 with the hybrid handshake as well,
+// each side in both roles, on a provider that fails the test on any signing call
 func eachCase(t *testing.T, run func(t *testing.T, p jcrypto.CryptoProvider, role e2e.Role)) {
 	t.Helper()
-	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
-		base, err := suite.New(s)
+	for _, c := range []struct {
+		name  string
+		suite jcrypto.Suite
+		kem   bool
+	}{{"c25519", jcrypto.SuiteC25519, false}, {"c25519-mlkem1024", jcrypto.SuiteC25519, true}, {"gost", jcrypto.SuiteGOST, false}} {
+		base, err := suite.New(c.suite)
 		if err != nil {
 			t.Fatal(err)
 		}
+		if !c.kem {
+			base = withoutKEM{base}
+		}
 		for _, role := range roles {
-			t.Run(s.String()+"/recipient-"+role.String(), func(t *testing.T) {
+			t.Run(c.name+"/recipient-"+role.String(), func(t *testing.T) {
 				run(t, noSigning{CryptoProvider: base, t: t}, role)
 			})
 		}
 	}
+}
+
+// pair makes the cards of the provider it is given
+type withoutKEM struct{ jcrypto.CryptoProvider }
+
+func (withoutKEM) KEMInfo() jcrypto.KEMInfo { return jcrypto.KEMInfo{} }
+
+func kemOf(p jcrypto.CryptoProvider) e2e.KEM {
+	if p.KEMInfo().Valid() {
+		return e2e.KEMMLKEM1024
+	}
+	return e2e.KEMNone
+}
+
+// the records of one handshake message
+func perMessage(p jcrypto.CryptoProvider) int {
+	if kemOf(p) == e2e.KEMMLKEM1024 {
+		return 5
+	}
+	return 1
 }
 
 type noSigning struct {
@@ -67,7 +94,7 @@ func (p noSigning) Verify(pub, msg, sig []byte) bool {
 
 func pair(t *testing.T, p jcrypto.CryptoProvider, role e2e.Role) (sender, recipient *e2e.Identity) {
 	t.Helper()
-	s, r, err := Identities(p, role)
+	s, r, err := Identities(p, kemOf(p), role)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,11 +146,17 @@ func sameBodies(a, b [][]byte) bool {
 }
 
 // the records the session must produce for the script: kk1 by the initiator,
-// kk2 by the responder, the initiator's confirming dummy when the script opens
-// with the responder, then the script line by line
-func wantShape(role e2e.Role, lines []Line) []Record {
+// kk2 by the responder, in the hybrid five parts each, the initiator's confirming
+// dummy when the script opens with the responder, then the script line by line
+func wantShape(handshake int, role e2e.Role, lines []Line) []Record {
 	senderInitiates := role == e2e.RoleResponder
-	out := []Record{{FromSender: senderInitiates, Kind: KindKK1}, {FromSender: !senderInitiates, Kind: KindKK2}}
+	var out []Record
+	for range handshake {
+		out = append(out, Record{FromSender: senderInitiates, Kind: KindKK1})
+	}
+	for range handshake {
+		out = append(out, Record{FromSender: !senderInitiates, Kind: KindKK2})
+	}
 	if len(lines) == 0 || lines[0].FromSender != senderInitiates {
 		out = append(out, Record{FromSender: senderInitiates, Dummy: true, Kind: KindData})
 	}
@@ -135,7 +168,11 @@ func wantShape(role e2e.Role, lines []Line) []Record {
 
 func checkShape(t *testing.T, what string, tr *Transcript, role e2e.Role, lines []Line) {
 	t.Helper()
-	want := wantShape(role, lines)
+	handshake := 1
+	if tr.hybrid() {
+		handshake = 5
+	}
+	want := wantShape(handshake, role, lines)
 	if len(tr.Records) != len(want) {
 		t.Fatalf("%s: %d records, want %d", what, len(tr.Records), len(want))
 	}
@@ -148,6 +185,9 @@ func checkShape(t *testing.T, what string, tr *Transcript, role e2e.Role, lines 
 			t.Fatalf("%s: record %d is %+v (%d bytes, first %d), want %+v", what, i, r, len(r.Bytes), r.Bytes[0], w)
 		}
 		if r.Kind != KindData {
+			if tr.hybrid() && int(r.Bytes[partNumberAt]) != i%handshake {
+				t.Fatalf("%s: record %d is part %d", what, i, r.Bytes[partNumberAt])
+			}
 			continue
 		}
 		if n := binary.BigEndian.Uint32(r.Bytes[1:5]); n != next[r.FromSender] {
@@ -211,7 +251,7 @@ func TestEvidenceIsTheKeyOfTheRecipientsHandshakeRecord(t *testing.T) {
 			{"forged", func() (*Transcript, *Evidence) { return forge(t, p, recipient, sender.Card(), script) }},
 		} {
 			tr, ev := c.make()
-			at := 1
+			at := perMessage(p)
 			if role == e2e.RoleInitiator {
 				at = 0
 			}
@@ -219,6 +259,9 @@ func TestEvidenceIsTheKeyOfTheRecipientsHandshakeRecord(t *testing.T) {
 			size := len(recipient.Card().Static)
 			if r.FromSender || !bytes.Equal(r.Bytes[1:1+size], ev.Public) || ev.Ephemeral.Len() == 0 {
 				t.Fatalf("%s: the evidence is not the key in record %d", c.name, at)
+			}
+			if (ev.KEMSecret != nil) != tr.hybrid() || (len(ev.KEMPublic) != 0) != tr.hybrid() {
+				t.Fatalf("%s: hybrid %v, KEM evidence of %d public bytes", c.name, tr.hybrid(), len(ev.KEMPublic))
 			}
 		}
 	})
@@ -241,7 +284,7 @@ func TestControlWithAFreshKeyIsRejected(t *testing.T) {
 		if bytes.Equal(fresh.Static, own.Static) || !spy.Drew(fresh.Static) {
 			t.Fatal("the control did not draw a fresh key")
 		}
-		if fresh.Mailbox != own.Mailbox || fresh.Queue != own.Queue || fresh.Suite != own.Suite {
+		if fresh.Mailbox != own.Mailbox || fresh.Queue != own.Queue || fresh.Suite != own.Suite || fresh.KEM != own.KEM {
 			t.Fatalf("the fresh card %v differs from the recipient's %v in more than the key", fresh, own)
 		}
 		if !bytes.Equal(run.Transcript.Recipient.Bytes(), fresh.Bytes()) || !bytes.Equal(run.Transcript.Sender.Bytes(), sender.Card().Bytes()) {
@@ -301,6 +344,8 @@ func (i impostor) Agree(remote []byte, ctx jcrypto.Context) (*secmem.Buffer, err
 	return i.kp.Agree(remote, ctx)
 }
 
+func (i impostor) NoiseDH(remote []byte) (*secmem.Buffer, error) { return i.kp.NoiseDH(remote) }
+
 // Verify rests on the recipient's key, the evidence, the claimed bodies and
 // every byte of every record: a change to any of them is refused
 func TestVerifyRefusesWhatTheRecipientCannotMakeAgain(t *testing.T) {
@@ -335,7 +380,7 @@ func TestVerifyRefusesWhatTheRecipientCannotMakeAgain(t *testing.T) {
 		}
 		rng := rand.New(rand.NewPCG(uint64(role), 19))
 		for i, r := range tr.Records {
-			for _, at := range flipped(p.Suite(), rng) {
+			for _, at := range flipped(p, rng) {
 				x := clone()
 				x.Records[i].Bytes[at] ^= 0x01
 				refusedAt(fmt.Sprintf("record %d, by the sender %v, with byte %d flipped", i, r.FromSender, at), x, i)
@@ -370,11 +415,15 @@ func TestVerifyRefusesWhatTheRecipientCannotMakeAgain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fresh := &Evidence{Ephemeral: priv, Public: ev.Public}
+		fresh := &Evidence{Ephemeral: priv, Public: ev.Public, KEMSecret: ev.KEMSecret, KEMPublic: ev.KEMPublic}
 		t.Cleanup(fresh.Release)
 		refused("another private key behind the same public one", recipient, fresh, tr)
-		freshPub := &Evidence{Ephemeral: priv, Public: pub}
+		freshPub := &Evidence{Ephemeral: priv, Public: pub, KEMSecret: ev.KEMSecret, KEMPublic: ev.KEMPublic}
 		refused("a fresh ephemeral key", recipient, freshPub, tr)
+		if tr.hybrid() {
+			refused("the KEM values of another session", recipient,
+				&Evidence{Ephemeral: ev.Ephemeral, Public: ev.Public, KEMSecret: otherEv.KEMSecret, KEMPublic: otherEv.KEMPublic}, tr)
+		}
 
 		kpPriv, kpPub, err := p.GenerateEphemeral()
 		if err != nil {
@@ -390,18 +439,19 @@ func TestVerifyRefusesWhatTheRecipientCannotMakeAgain(t *testing.T) {
 	})
 }
 
-// every byte of a record on c25519. A GOST Verify costs twenty times more
-// and Verify is the same code on both suites, so GOST takes the clear header,
-// the edges and a seeded sample
-func flipped(s jcrypto.Suite, rng *rand.Rand) []int {
+// every byte of a record on classical c25519. A GOST Verify costs twenty times
+// more, a hybrid one has eight records more, and Verify is the same code for all
+// of them, so those take the clear header, the edges and a seeded sample; package
+// e2e flips every byte of every part
+func flipped(p jcrypto.CryptoProvider, rng *rand.Rand) []int {
 	var out []int
-	if s == jcrypto.SuiteC25519 {
+	if p.Suite() == jcrypto.SuiteC25519 && kemOf(p) == e2e.KEMNone {
 		for at := range e2e.RecordSize {
 			out = append(out, at)
 		}
 		return out
 	}
-	out = []int{0, 1, 2, 3, 4, 5, 40, 200, e2e.RecordSize - 17, e2e.RecordSize - 1}
+	out = []int{0, 1, 2, 3, 4, 5, partNumberAt, 40, 200, e2e.RecordSize - 17, e2e.RecordSize - 1}
 	for range 16 {
 		out = append(out, rng.IntN(e2e.RecordSize))
 	}
@@ -410,7 +460,9 @@ func flipped(s jcrypto.Suite, rng *rand.Rand) []int {
 
 // the forger never holds the sender's private key, and the spy, which sees
 // every agreement, sees it in the genuine run and not in the forgery, nor
-// when either transcript is checked
+// when either transcript is checked. In the hybrid handshake the key must show
+// both in Agree, for the tags, and in NoiseDH, for es, ss and se; in the
+// classical one NoiseDH has no part
 func TestForgeryNeverUsesTheSendersKey(t *testing.T) {
 	eachCase(t, func(t *testing.T, p jcrypto.CryptoProvider, role e2e.Role) {
 		spy := NewSpy(p)
@@ -421,8 +473,12 @@ func TestForgeryNeverUsesTheSendersKey(t *testing.T) {
 
 		spy.Forget()
 		gen, genEv := genuine(t, spy, sender, recipient, script)
-		if !spy.Used(sender.Card().Static) || !spy.Used(recipient.Card().Static) {
-			t.Fatal("the spy did not see the identity keys of a genuine conversation")
+		kem := kemOf(p)
+		for _, id := range []*e2e.Identity{sender, recipient} {
+			agree, noiseDH := spy.Took(id.Card().Static)
+			if !agree || noiseDH != (kem == e2e.KEMMLKEM1024) || !spy.Seen(id.Card().Static, kem) {
+				t.Fatalf("a genuine conversation took an identity key through Agree %v, NoiseDH %v", agree, noiseDH)
+			}
 		}
 
 		spy.Forget()
@@ -440,13 +496,64 @@ func TestForgeryNeverUsesTheSendersKey(t *testing.T) {
 			t.Fatal(err)
 		}
 		run.Close()
-		if spy.Used(sender.Card().Static) {
+		if agree, noiseDH := spy.Took(sender.Card().Static); agree || noiseDH || spy.Used(sender.Card().Static) {
 			t.Fatal("the sender's private key reached an agreement while forging or checking")
 		}
-		if !spy.Used(recipient.Card().Static) {
+		if !spy.Seen(recipient.Card().Static, kem) {
 			t.Fatal("the forgery did without the recipient's key, so the spy missed agreements")
 		}
 	})
+}
+
+// the positive control wants both ledgers with the KEM and Agree alone without
+// it: a spy that misses either operation must not call the key seen
+func TestTheSpyTellsTheOperationsApart(t *testing.T) {
+	p, err := suite.New(jcrypto.SuiteC25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, err := jcrypto.NewContext(p, "test", []byte("spy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		agree, noiseDH, hybrid, classical bool
+	}{
+		{false, false, false, false},
+		{true, false, false, true},
+		{false, true, false, false},
+		{true, true, true, false},
+	} {
+		spy := NewSpy(p)
+		priv, pub, err := spy.GenerateEphemeral()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer priv.Release()
+		if c.agree {
+			k, err := spy.Agree(priv, pub, ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			k.Release()
+		}
+		if c.noiseDH {
+			k, err := spy.NoiseDH(priv, pub)
+			if err != nil {
+				t.Fatal(err)
+			}
+			k.Release()
+		}
+		if got := spy.Seen(pub, e2e.KEMMLKEM1024); got != c.hybrid {
+			t.Errorf("Agree %v, NoiseDH %v: seen with the KEM %v", c.agree, c.noiseDH, got)
+		}
+		if got := spy.Seen(pub, e2e.KEMNone); got != c.classical {
+			t.Errorf("Agree %v, NoiseDH %v: seen without it %v", c.agree, c.noiseDH, got)
+		}
+		if got := spy.Used(pub); got != (c.agree || c.noiseDH) {
+			t.Errorf("Agree %v, NoiseDH %v: used %v", c.agree, c.noiseDH, got)
+		}
+	}
 }
 
 func TestScriptRules(t *testing.T) {
@@ -514,7 +621,27 @@ func TestRecorderReleasesItsCopies(t *testing.T) {
 			t.Fatalf("copy %d released with the key it copies", i)
 		}
 	}
-	ev, err := r.evidence(pubs[1])
+	if _, err := r.evidence(pubs[1], true); err == nil {
+		t.Fatal("hybrid evidence without a KEM draw")
+	}
+	seed, ek, err := r.GenerateKEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept = append(kept, r.kems[0].priv)
+	hybrid, err := r.evidence(pubs[1], true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hybrid.KEMSecret.Equal(seed) || !bytes.Equal(hybrid.KEMPublic, ek) {
+		t.Fatal("the KEM evidence is not the draw")
+	}
+	seed.Release()
+	hybrid.Release()
+	if hybrid.KEMSecret.Bytes() != nil || hybrid.Ephemeral.Bytes() != nil {
+		t.Fatal("released evidence still holds a key")
+	}
+	ev, err := r.evidence(pubs[1], false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,14 +649,11 @@ func TestRecorderReleasesItsCopies(t *testing.T) {
 	if !ev.Ephemeral.Equal(kept[1]) || !bytes.Equal(ev.Public, pubs[1]) {
 		t.Fatal("the evidence is not the second draw")
 	}
-	if _, err := r.evidence([]byte("no such key")); err == nil {
+	if _, err := r.evidence([]byte("no such key"), false); err == nil {
 		t.Fatal("evidence for a key never drawn")
 	}
-	ctx, err := jcrypto.NewContext(p, "test", []byte{1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.agree([]byte("no such key"), pubs[0], ctx); !errors.Is(err, errNoKey) {
+	never := func(*secmem.Buffer) (*secmem.Buffer, error) { panic("an agreement with a key never drawn") }
+	if _, err := r.with([]byte("no such key"), never); !errors.Is(err, errNoKey) {
 		t.Fatalf("agreement for a key never drawn: %v", err)
 	}
 	r.release()
@@ -593,6 +717,13 @@ func TestSameShapeSeesEveryDifferenceOutsideTheCiphertext(t *testing.T) {
 			c.change(x)
 			if SameShape(gen, x) || SameShape(x, gen) {
 				t.Errorf("%s: same shape", c.name)
+			}
+		}
+		if gen.hybrid() {
+			x := clone()
+			x.Records[2].Bytes[partNumberAt] ^= 0x01
+			if SameShape(gen, x) || SameShape(x, gen) {
+				t.Error("another number of a part: same shape")
 			}
 		}
 		// the ciphertext after the clear header is not compared

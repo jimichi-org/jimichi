@@ -21,14 +21,17 @@ func TestForgeryWithTheSendersKeyWiped(t *testing.T) {
 		{Body: []byte("noted")},
 		{FromSender: true, Body: []byte("bring the signed copy")},
 	}
-	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
-		p, err := suite.New(s)
+	for _, c := range []struct {
+		suite jcrypto.Suite
+		kem   e2e.KEM
+	}{{jcrypto.SuiteC25519, e2e.KEMNone}, {jcrypto.SuiteC25519, e2e.KEMMLKEM1024}, {jcrypto.SuiteGOST, e2e.KEMNone}} {
+		p, err := suite.New(c.suite)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, role := range []e2e.Role{e2e.RoleInitiator, e2e.RoleResponder} {
-			t.Run(s.String()+"/recipient-"+role.String(), func(t *testing.T) {
-				sender, recipient := drawPair(t, p, role)
+			t.Run(c.suite.String()+"/"+c.kem.String()+"/recipient-"+role.String(), func(t *testing.T) {
+				sender, recipient := drawPair(t, p, c.kem, role)
 				t.Cleanup(recipient.Close)
 				card := sender.Card()
 				ctx, err := jcrypto.NewContext(p, "test", []byte{1})
@@ -69,14 +72,14 @@ func TestForgeryWithTheSendersKeyWiped(t *testing.T) {
 }
 
 // the rule of e2e: the smaller identity key initiates
-func drawPair(t *testing.T, p jcrypto.CryptoProvider, role e2e.Role) (sender, recipient *e2e.Identity) {
+func drawPair(t *testing.T, p jcrypto.CryptoProvider, kem e2e.KEM, role e2e.Role) (sender, recipient *e2e.Identity) {
 	t.Helper()
 	for range 64 {
-		s, err := e2e.NewIdentity(p, scenario.Mailbox, [e2e.QueueSize]byte{0x0a})
+		s, err := e2e.NewIdentity(p, kem, scenario.Mailbox, [e2e.QueueSize]byte{0x0a})
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, err := e2e.NewIdentity(p, scenario.Mailbox, [e2e.QueueSize]byte{0x0b})
+		r, err := e2e.NewIdentity(p, kem, scenario.Mailbox, [e2e.QueueSize]byte{0x0b})
 		if err != nil {
 			t.Fatal(err)
 		}

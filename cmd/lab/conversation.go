@@ -37,9 +37,9 @@ const (
 	maxConversationTime     = 4 * time.Minute
 
 	// copy of minPeerMemlock in cmd/client/peer.go, the pages one -peer
-	// client locks at its peak, over a hybrid link; over a classical one an
-	// upper bound
-	peerMemlock = 196 << 10
+	// client locks at its peak, over a hybrid link and with a hybrid end-to-end
+	// handshake; an upper bound here, where that handshake is classical
+	peerMemlock = 212 << 10
 	// keys of one circuit on one relay: the link it came in on and the one it
 	// leaves by, two cipher keys each, its cell key and a handshake in flight
 	relayCircuitPages = 6
@@ -246,6 +246,7 @@ type conversationRow struct {
 	Seed        int64   `json:"seed"`
 	Suite       string  `json:"suite"`
 	LinkKEM     string  `json:"link_kem"`
+	E2EKEM      string  `json:"e2e_kem"`
 	Hops        int     `json:"hops"`
 	K           int     `json:"conversations"`
 	Clients     int     `json:"clients"`
@@ -539,7 +540,7 @@ func analyseConversation(run *lab.Run, level conversationLevel, bin time.Duratio
 	row := conversationRow{
 		Topology: conversationTopology, Traffic: level.traffic, Role: level.role(), Bin: bin.String(),
 		SpanBins: span, Span: (time.Duration(span) * bin).String(), PeriodBinsA: pa, PeriodBinsB: pb,
-		Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: cfg.KEM().String(), Hops: cfg.Hops, K: k, Clients: 2 * k,
+		Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: cfg.KEM().String(), E2EKEM: lab.E2EKEM.String(), Hops: cfg.Hops, K: k, Clients: 2 * k,
 		Duration: window.String(), Send: cfg.SendEvery.String(), RateA: cv.ARate.String(), RateB: cv.BRate.String(),
 		CoverPuts: cv.CoverPuts, Leak: cv.Leak, RelayPeriod: cfg.RelayPeriod.String(), Jitter: cfg.Jitter.String(),
 		Payload: cfg.Payload, GOOS: runtime.GOOS, NumCPU: runtime.NumCPU(), GOMAXPROCS: runtime.GOMAXPROCS(0), Memlock: budget,
@@ -618,6 +619,7 @@ type conversationLine struct {
 	Topology string `json:"topology"`
 	Traffic  string `json:"traffic"`
 	LinkKEM  string `json:"link_kem"`
+	E2EKEM   string `json:"e2e_kem"`
 	Role     string `json:"role"`
 	Bin      string `json:"bin"`
 	Claims   int    `json:"claims"`
@@ -675,6 +677,7 @@ type conversationSummary struct {
 	Topology      string             `json:"topology"`
 	Suite         string             `json:"suite"`
 	LinkKEM       string             `json:"link_kem"`
+	E2EKEM        string             `json:"e2e_kem"`
 	Hops          int                `json:"hops"`
 	Conversations int                `json:"conversations"`
 	CorridorS     float64            `json:"corridor_s"`
@@ -695,7 +698,7 @@ func medianOf(rows []conversationRow, of func(conversationRow) *float64) *float6
 }
 
 func conversationLineOf(g []conversationRow, base float64, claims int) conversationLine {
-	l := conversationLine{Topology: g[0].Topology, Traffic: g[0].Traffic, LinkKEM: kemOf(g[0].LinkKEM), Role: g[0].Role, Bin: g[0].Bin, Claims: claims,
+	l := conversationLine{Topology: g[0].Topology, Traffic: g[0].Traffic, LinkKEM: kemOf(g[0].LinkKEM), E2EKEM: kemOf(g[0].E2EKEM), Role: g[0].Role, Bin: g[0].Bin, Claims: claims,
 		Runs: len(g), BaseRate: base, byRepeat: map[int]conversationRow{}}
 	var clean []conversationRow
 	for _, r := range g {
@@ -825,15 +828,15 @@ func judge(claim *conversationLine, control *conversationLine, s float64) {
 	}
 }
 
-// what shares a median: lines over links with another KEM do not
-type conversationKey struct{ traffic, kem, bin string }
+// what shares a median: lines over links or handshakes with another KEM do not
+type conversationKey struct{ traffic, kem, e2eKEM, bin string }
 
 func (r conversationRow) line() conversationKey {
-	return conversationKey{r.Traffic, kemOf(r.LinkKEM), r.Bin}
+	return conversationKey{r.Traffic, kemOf(r.LinkKEM), kemOf(r.E2EKEM), r.Bin}
 }
 
 func (l conversationLine) line() conversationKey {
-	return conversationKey{l.Traffic, l.LinkKEM, l.Bin}
+	return conversationKey{l.Traffic, l.LinkKEM, l.E2EKEM, l.Bin}
 }
 
 // every line twice: over all rows, and with the flagged runs of the claim and
@@ -863,7 +866,7 @@ func summariseConversation(rows []conversationRow, s float64, claims int, base f
 				l.LoadNativeRuns++
 			}
 		}
-		u := conversationLine{Topology: l.Topology, Traffic: l.Traffic, LinkKEM: l.LinkKEM, Role: l.Role, Bin: l.Bin, Claims: l.Claims, BaseRate: base}
+		u := conversationLine{Topology: l.Topology, Traffic: l.Traffic, LinkKEM: l.LinkKEM, E2EKEM: l.E2EKEM, Role: l.Role, Bin: l.Bin, Claims: l.Claims, BaseRate: base}
 		if l.Role == roleClaim {
 			u.VerdictReason = "few_runs"
 		}
@@ -908,7 +911,8 @@ func summariseConversationRows(rows []conversationRow, s float64, claims int, ba
 	if len(rows) == 0 {
 		return sum
 	}
-	sum.Suite, sum.LinkKEM, sum.Hops, sum.Conversations = rows[0].Suite, kemOf(rows[0].LinkKEM), rows[0].Hops, rows[0].K
+	sum.Suite, sum.LinkKEM, sum.E2EKEM = rows[0].Suite, kemOf(rows[0].LinkKEM), kemOf(rows[0].E2EKEM)
+	sum.Hops, sum.Conversations = rows[0].Hops, rows[0].K
 	rank := map[string]int{}
 	for i, l := range conversationLevels() {
 		rank[l.traffic] = i
@@ -928,6 +932,9 @@ func summariseConversationRows(rows []conversationRow, s float64, claims int, ba
 	slices.SortFunc(keys, func(a, b conversationKey) int {
 		if a.kem != b.kem {
 			return strings.Compare(a.kem, b.kem)
+		}
+		if a.e2eKEM != b.e2eKEM {
+			return strings.Compare(a.e2eKEM, b.e2eKEM)
 		}
 		if a.traffic != b.traffic {
 			return rank[a.traffic] - rank[b.traffic]
@@ -950,7 +957,7 @@ func summariseConversationRows(rows []conversationRow, s float64, claims int, ba
 		if l.Role != roleClaim {
 			continue
 		}
-		control := lines[conversationKey{leakPrefix + l.Traffic, l.LinkKEM, l.Bin}]
+		control := lines[conversationKey{leakPrefix + l.Traffic, l.LinkKEM, l.E2EKEM, l.Bin}]
 		judge(l, control, s)
 		if control == nil {
 			continue
@@ -970,7 +977,7 @@ func summariseConversationRows(rows []conversationRow, s float64, claims int, ba
 			}
 		}
 		tests = append(tests, metrics.Wilcoxon(x, y))
-		names = append(names, coverTest{Family: "leak", Name: control.Traffic + " against " + l.Traffic + kemTag(l.LinkKEM) + " at " + l.Bin,
+		names = append(names, coverTest{Family: "leak", Name: control.Traffic + " against " + l.Traffic + kemTag(l.LinkKEM) + e2eKEMTag(l.E2EKEM) + " at " + l.Bin,
 			Pairs: len(x), DroppedPairs: len(repeats) - len(x)})
 	}
 	sum.Tests = append(sum.Tests, family(names, tests)...)
@@ -1005,7 +1012,7 @@ func conversationVerdict(l conversationLine) string {
 }
 
 func printConversationSummary(w io.Writer, sum conversationSummary) {
-	fmt.Fprintf(w, "\nsuite %s%s, %d conversations over %d hops, corridor s %v, claims %d\n", sum.Suite, kemTag(sum.LinkKEM), sum.Conversations, sum.Hops, sum.CorridorS, sum.Claims)
+	fmt.Fprintf(w, "\nsuite %s%s, %d conversations over %d hops, corridor s %v, claims %d\n", sum.Suite, kemTag(sum.LinkKEM)+e2eKEMTag(sum.E2EKEM), sum.Conversations, sum.Hops, sum.CorridorS, sum.Claims)
 	printLoadHeader(w, sum.Load)
 	fmt.Fprintf(w, "%-22s %6s %4s %4s %4s %4s %4s %5s %26s %26s %s\n",
 		"traffic", "bin", "runs", "brk", "lim", "unr", "deg", "clean", "auc median [95% ci]", "corridor", "verdict")
@@ -1016,7 +1023,7 @@ func printConversationSummary(w io.Writer, sum conversationSummary) {
 		}
 		fmt.Fprintf(w, "%-22s %6s %4d %4d %4d %4d %4d %5d %8s [%6s, %6s] [%6s, %6s] %s%s\n",
 			l.Traffic, l.Bin, l.Runs, l.BrokenRuns, l.LimitedRuns, l.UnreadyRuns, l.DegenerateRuns, l.CleanRuns,
-			dash(l.AUC.Median), dash(l.AUC.Low), dash(l.AUC.High), dash(l.CorridorLow), dash(l.CorridorHigh), conversationVerdict(l)+kemTag(l.LinkKEM),
+			dash(l.AUC.Median), dash(l.AUC.Low), dash(l.AUC.High), dash(l.CorridorLow), dash(l.CorridorHigh), conversationVerdict(l)+kemTag(l.LinkKEM)+e2eKEMTag(l.E2EKEM),
 			loadTail(l.LoadFlaggedRuns, l.LoadUncheckedRuns, u.AUC, conversationVerdict(u), l.LoadNote))
 	}
 	for _, t := range sum.Tests {

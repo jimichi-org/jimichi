@@ -123,12 +123,12 @@ func TestSealLagKnownAnswer(t *testing.T) {
 	}
 }
 
-// need = 2K x 196 KiB + Hops x 2K x 6 pages; at K = 2, 3 hops and 4 KiB pages
-// 802816 + 294912 = 1097728 bytes
+// need = 2K x 212 KiB + Hops x 2K x 6 pages; at K = 2, 3 hops and 4 KiB pages
+// 868352 + 294912 = 1163264 bytes
 func TestConversationMemlock(t *testing.T) {
 	need := memlockNeed(2, 3)
-	if page := os.Getpagesize(); page == 4096 && need != 1097728 {
-		t.Errorf("need %d, want 1097728", need)
+	if page := os.Getpagesize(); page == 4096 && need != 1163264 {
+		t.Errorf("need %d, want 1163264", need)
 	}
 	if err := conversationMemlock(2, 3, need-1, nil); err == nil || !strings.Contains(err.Error(), "2 conversations need") {
 		t.Errorf("a budget below the need: %v", err)
@@ -188,7 +188,7 @@ func syntheticConversationRow(traffic string, repeat int, auc float64) conversat
 
 // the ask counters of a run reach its row under their own names and set no
 // run class
-func TestAskCountersReachTheRow(t *testing.T) {
+func TestAskCountersAndKEMsReachTheRow(t *testing.T) {
 	run := &lab.Run{
 		Config: lab.Config{Flows: 1, Hops: 3, Duration: time.Second, Conversation: &lab.ConversationConfig{ARate: 200 * time.Millisecond, BRate: 200 * time.Millisecond}},
 		Conversation: &lab.ConversationRun{
@@ -198,7 +198,8 @@ func TestAskCountersReachTheRow(t *testing.T) {
 	}
 	row, _ := analyseConversation(run, conversationLevel{traffic: "nocover"}, 10*time.Millisecond)
 	raw := encode(t, row)
-	for _, field := range []string{`"asks":3`, `"answers":1`, `"asks_received":7`} {
+	for _, field := range []string{`"asks":3`, `"answers":1`, `"asks_received":7`,
+		`"link_kem":"` + run.Config.KEM().String() + `"`, `"e2e_kem":"` + lab.E2EKEM.String() + `"`} {
 		if !strings.Contains(raw, field) {
 			t.Errorf("want %s in %s", field, raw)
 		}

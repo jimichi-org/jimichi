@@ -19,7 +19,7 @@ const otherMailbox = "relay-4.jimichi.svc.cluster.local:9000"
 func TestRoundTrip(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p *spy) {
 		contact := peerCard(t, p, testMailbox)
-		path := create(t, p, vault.Contents{Password: password(t, "pw"), Fill: New(p, testMailbox, &contact)})
+		path := create(t, p, vault.Contents{Password: password(t, "pw"), Fill: New(p, kemOf(p), testMailbox, &contact)})
 		v := open(t, p, path, "pw")
 		if got, want := v.Content(), versioned(contact); !bytes.Equal(got, want) {
 			t.Fatalf("content %x, want the version and the card %x", got, want)
@@ -53,8 +53,8 @@ func TestTwoVolumes(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p *spy) {
 		a, b := peerCard(t, p, testMailbox), peerCard(t, p, testMailbox)
 		path := create(t, p,
-			vault.Contents{Password: password(t, "a"), Fill: New(p, testMailbox, &a)},
-			vault.Contents{Password: password(t, "b"), Fill: New(p, testMailbox, &b)})
+			vault.Contents{Password: password(t, "a"), Fill: New(p, kemOf(p), testMailbox, &a)},
+			vault.Contents{Password: password(t, "b"), Fill: New(p, kemOf(p), testMailbox, &b)})
 		pa, pb := parse(t, p, open(t, p, path, "a")), parse(t, p, open(t, p, path, "b"))
 		if !bytes.Equal(pa.Contact.Bytes(), a.Bytes()) || !bytes.Equal(pb.Contact.Bytes(), b.Bytes()) {
 			t.Fatal("a password opened the other volume's contact")
@@ -69,7 +69,7 @@ func TestTwoVolumes(t *testing.T) {
 // by then, so WithContact checks against the own card
 func TestContactAtWrite(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p *spy) {
-		d, err := vault.Prepare(p, vault.Contents{Password: password(t, "pw"), Fill: New(p, testMailbox, nil)})
+		d, err := vault.Prepare(p, vault.Contents{Password: password(t, "pw"), Fill: New(p, kemOf(p), testMailbox, nil)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,8 +103,8 @@ func TestSecondVolumeNeedsContact(t *testing.T) {
 		contact := peerCard(t, p, testMailbox)
 		path := vaultPath(t)
 		err := vault.Create(p, path,
-			vault.Contents{Password: password(t, "a"), Fill: New(p, testMailbox, &contact)},
-			vault.Contents{Password: password(t, "b"), Fill: New(p, testMailbox, nil)})
+			vault.Contents{Password: password(t, "a"), Fill: New(p, kemOf(p), testMailbox, &contact)},
+			vault.Contents{Password: password(t, "b"), Fill: New(p, kemOf(p), testMailbox, nil)})
 		wantErr(t, "a second volume without a contact", err, vault.ErrEmpty)
 		noFile(t, path)
 	})
@@ -117,7 +117,7 @@ func TestParseRules(t *testing.T) {
 		good := versioned(contact)
 		// version, card version, suite, address length, then the address
 		badAddr := versioned(contact)
-		badAddr[4] = 'R'
+		badAddr[bytes.IndexByte(badAddr, 'r')] = 'R'
 		cases := []struct {
 			name    string
 			content func(id *vault.Identity) []byte
@@ -167,7 +167,7 @@ func TestParseRules(t *testing.T) {
 // WithContact; the identity stays usable after a refusal
 func TestRefusedContacts(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p *spy) {
-		d, err := vault.Prepare(p, vault.Contents{Password: password(t, "pw"), Fill: New(p, testMailbox, nil)})
+		d, err := vault.Prepare(p, vault.Contents{Password: password(t, "pw"), Fill: New(p, kemOf(p), testMailbox, nil)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -180,6 +180,16 @@ func TestRefusedContacts(t *testing.T) {
 		ownQueue.Queue = own.Queue
 		zeroKey.Static = make([]byte, len(peer.Static))
 		shortKey.Static = peer.Static[1:]
+		// GOST has no KEM, so its other card is not even a card
+		otherKEM := peer
+		otherKEM.KEM = e2e.KEMNone
+		wantKEM := e2e.ErrCardKEM
+		if peer.KEM == e2e.KEMNone {
+			otherKEM.KEM = e2e.KEMMLKEM1024
+		}
+		if p.Suite() == jcrypto.SuiteGOST {
+			wantKEM = e2e.ErrCard
+		}
 		cases := []struct {
 			name    string
 			contact e2e.Card
@@ -189,6 +199,7 @@ func TestRefusedContacts(t *testing.T) {
 			anyIdentity bool
 		}{
 			{"another suite", peerCard(t, provider(t, otherSuite(p.Suite())), testMailbox), e2e.ErrCard, true},
+			{"another KEM", otherKEM, wantKEM, true},
 			{"another mailbox", peerCard(t, p, otherMailbox), e2e.ErrCard, true},
 			{"the own key", ownKey, e2e.ErrSelf, false},
 			{"the own queue", ownQueue, e2e.ErrSelf, false},
@@ -197,7 +208,7 @@ func TestRefusedContacts(t *testing.T) {
 		}
 		buf := make([]byte, vault.MaxContent)
 		for _, c := range cases {
-			n, err := New(p, testMailbox, &c.contact)(id, buf)
+			n, err := New(p, kemOf(p), testMailbox, &c.contact)(id, buf)
 			if n != 0 {
 				t.Fatalf("New, %s: wrote %d bytes", c.name, n)
 			}
@@ -209,17 +220,17 @@ func TestRefusedContacts(t *testing.T) {
 			wantErr(t, "WithContact, "+c.name, err, c.want)
 			if c.anyIdentity {
 				path := vaultPath(t)
-				err := vault.Create(p, path, vault.Contents{Password: password(t, "other"), Fill: New(p, testMailbox, &c.contact)})
+				err := vault.Create(p, path, vault.Contents{Password: password(t, "other"), Fill: New(p, kemOf(p), testMailbox, &c.contact)})
 				wantErr(t, "Create, "+c.name, err, c.want)
 				noFile(t, path)
 			}
 		}
-		if n, err := New(p, testMailbox, &peer)(id, buf); err != nil || n != 1+len(peer.Bytes()) {
+		if n, err := New(p, kemOf(p), testMailbox, &peer)(id, buf); err != nil || n != 1+len(peer.Bytes()) {
 			t.Fatalf("New after the refusals: %d, %v", n, err)
 		}
 
 		path := vaultPath(t)
-		err = vault.Create(p, path, vault.Contents{Password: password(t, "pw"), Fill: New(p, "relay-5", &peer)})
+		err = vault.Create(p, path, vault.Contents{Password: password(t, "pw"), Fill: New(p, kemOf(p), "relay-5", &peer)})
 		wantErr(t, "an own mailbox that is not an address", err, e2e.ErrCard)
 		noFile(t, path)
 		foreign := own
@@ -239,12 +250,12 @@ func TestZeroQueue(t *testing.T) {
 		zero.zeroQueue = true
 		for _, c := range []*e2e.Card{nil, &contact} {
 			path := vaultPath(t)
-			err := vault.Create(zero, path, vault.Contents{Password: password(t, "pw"), Fill: New(zero, testMailbox, c)})
+			err := vault.Create(zero, path, vault.Contents{Password: password(t, "pw"), Fill: New(zero, kemOf(zero), testMailbox, c)})
 			wantErr(t, "Create with a queue of zeroes", err, e2e.ErrCard)
 			noFile(t, path)
 		}
 
-		path := create(t, p, vault.Contents{Password: password(t, "pw"), Fill: New(p, testMailbox, &contact)})
+		path := create(t, p, vault.Contents{Password: password(t, "pw"), Fill: New(p, kemOf(p), testMailbox, &contact)})
 		v := open(t, zero, path, "pw")
 		_, err := Parse(zero, v)
 		wantErr(t, "Parse with a queue of zeroes", err, e2e.ErrCard)
@@ -255,7 +266,7 @@ func TestZeroQueue(t *testing.T) {
 // content at most 339; the longest card an address allows is far shorter
 func TestAtMost339(t *testing.T) {
 	buf := make([]byte, vault.MaxContent)
-	long := e2e.Card{Suite: jcrypto.SuiteGOST, Mailbox: strings.Repeat("a", 255), Static: make([]byte, 64)}
+	long := e2e.Card{Suite: jcrypto.SuiteGOST, KEM: e2e.KEMNone, Mailbox: strings.Repeat("a", 255), Static: make([]byte, 64)}
 	if n, err := put(buf, long); err != nil || n != 339 || maxContent != 339 {
 		t.Fatalf("put of a 338-byte card: %d, %v", n, err)
 	}
@@ -267,7 +278,7 @@ func TestAtMost339(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p *spy) {
 		addr := strings.Repeat("a", 59) + ":9000"
 		contact := peerCard(t, p, addr)
-		path := create(t, p, vault.Contents{Password: password(t, "pw"), Fill: New(p, addr, &contact)})
+		path := create(t, p, vault.Contents{Password: password(t, "pw"), Fill: New(p, kemOf(p), addr, &contact)})
 		v := open(t, p, path, "pw")
 		if n := len(v.Content()); n != 1+len(contact.Bytes()) || n > maxContent {
 			t.Fatalf("content of %d bytes for a card of %d", n, len(contact.Bytes()))
@@ -279,13 +290,20 @@ func TestAtMost339(t *testing.T) {
 func TestFit(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p *spy) {
 		contact := peerCard(t, p, testMailbox)
-		path := create(t, p, vault.Contents{Password: password(t, "pw"), Fill: New(p, testMailbox, &contact)})
+		path := create(t, p, vault.Contents{Password: password(t, "pw"), Fill: New(p, kemOf(p), testMailbox, &contact)})
 		pr := parse(t, p, open(t, p, path, "pw"))
-		if err := pr.Fit(testMailbox); err != nil {
+		if err := pr.Fit(testMailbox, kemOf(p)); err != nil {
 			t.Fatalf("Fit of the contact's mailbox: %v", err)
 		}
-		if err := pr.Fit(otherMailbox); err == nil {
-			t.Fatal("Fit of another mailbox passed")
+		if err := pr.Fit(otherMailbox, kemOf(p)); err != ErrMailbox {
+			t.Fatalf("Fit of another mailbox: %v", err)
+		}
+		other := e2e.KEMNone
+		if pr.Contact.KEM == e2e.KEMNone {
+			other = e2e.KEMMLKEM1024
+		}
+		if err := pr.Fit(testMailbox, other); err != ErrKEM {
+			t.Fatalf("Fit of another KEM: %v", err)
 		}
 	})
 }
@@ -295,7 +313,7 @@ func TestFit(t *testing.T) {
 func TestIdentity(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p *spy) {
 		contact := peerCard(t, p, testMailbox)
-		path := create(t, p, vault.Contents{Password: password(t, "pw"), Fill: New(p, testMailbox, &contact)})
+		path := create(t, p, vault.Contents{Password: password(t, "pw"), Fill: New(p, kemOf(p), testMailbox, &contact)})
 		pr, err := Parse(p, open(t, p, path, "pw"))
 		if err != nil {
 			t.Fatal(err)
@@ -342,14 +360,14 @@ func TestQueueHashedUnderSecret(t *testing.T) {
 		p.mu.Lock()
 		p.queueSecret = nil
 		p.mu.Unlock()
-		path := create(t, p, vault.Contents{Password: password(t, "pw"), Fill: New(p, testMailbox, &contact)})
+		path := create(t, p, vault.Contents{Password: password(t, "pw"), Fill: New(p, kemOf(p), testMailbox, &contact)})
 		pr := parse(t, p, open(t, p, path, "pw"))
 		d, err := vault.Prepare(p, vault.Contents{Password: password(t, "pw")})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer d.Close()
-		if err := d.Write(vaultPath(t), New(p, testMailbox, &contact)); err != nil {
+		if err := d.Write(vaultPath(t), New(p, kemOf(p), testMailbox, &contact)); err != nil {
 			t.Fatal(err)
 		}
 		p.mu.Lock()
@@ -368,4 +386,25 @@ func TestQueueHashedUnderSecret(t *testing.T) {
 			t.Fatalf("the card names %x, QueueID %x: %v", pr.Card.Queue, q, err)
 		}
 	})
+}
+
+// the identity of a draft answers the raw agreement of the hybrid handshake, so
+// a contact whose key makes this client the initiator passes too
+func TestAContactMakesTheVolumeTheInitiator(t *testing.T) {
+	p := newSpy(t, provider(t, jcrypto.SuiteC25519))
+	d, err := vault.Prepare(p, vault.Contents{Password: password(t, "pw"), Fill: New(p, e2e.KEMMLKEM1024, testMailbox, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	buf := make([]byte, vault.MaxContent)
+	seen := map[bool]bool{}
+	for len(seen) < 2 {
+		contact := peerCard(t, p, testMailbox)
+		initiates := bytes.Compare(d.Identity().Public(), contact.Static) < 0
+		if n, err := New(p, e2e.KEMMLKEM1024, testMailbox, &contact)(d.Identity(), buf); err != nil || n != 1+90 {
+			t.Fatalf("initiates %v: %d bytes, %v", initiates, n, err)
+		}
+		seen[initiates] = true
+	}
 }

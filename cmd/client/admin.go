@@ -181,6 +181,8 @@ func (c *contact) formal(card e2e.Card) (pinOutcome, bool) {
 	switch {
 	case card.Suite != c.own.Suite:
 		return pinOutcome{status: http.StatusBadRequest, text: "the card is of another suite"}, false
+	case card.KEM != c.own.KEM:
+		return pinOutcome{status: http.StatusBadRequest, text: "the card is of another KEM"}, false
 	case card.Mailbox != c.own.Mailbox:
 		return pinOutcome{status: http.StatusBadRequest, text: "the card names another mailbox"}, false
 	case bytes.Equal(card.Static, c.own.Static) || card.Queue == c.own.Queue:

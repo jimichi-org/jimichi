@@ -129,6 +129,7 @@ func newE2EReport(c Config) E2EReport {
 			"the client zeroes these copies under every policy, none included: the QueueID transcript with the copies its hash makes and the payload conversation.send builds, which hold F",
 			"where a policy zeroes, body_out after PutStored is what sealing left, not the outbox; the undelivered payload the exit zeroes belongs to the relay, which this target does not scan",
 			"link_kem none is not the default of cmd/client on c25519; no key of the link is searched",
+			"the end-to-end handshake is the classical one, both cards without a KEM, which is not the default of cmd/client on c25519 either: nothing is said of the ML-KEM seed, the shared secret or the key of the tags of the hybrid one",
 			"body_gc: a view whose collection count equals the first had no collection after either body, one past the second by two or more, or a view at closed-gc, had a whole one after both; with none, secret had no chance to erase the heap",
 			"the workload is short and normally ends before a collection frees the copies: what secret erases on the heap is tested only by S against none in self-resident-private-v1 at closed-gc, with one forced after the close; all - Z estimates it at no point, since both are predicted zero",
 			"the harness holds the closed conversation until both exports end, so a collection frees only what the conversation has let go of",

@@ -23,7 +23,7 @@ const (
 )
 
 // the packages whose benchmarks block 6 reads
-var benchKnown = []string{"relay", "wire", "link", "crypto/suite"}
+var benchKnown = []string{"relay", "wire", "link", "crypto/suite", "e2e"}
 
 // a call is complete only with an ok line for each of its packages; the import
 // paths come back in the order given

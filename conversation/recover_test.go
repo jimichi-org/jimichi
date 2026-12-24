@@ -90,7 +90,7 @@ func TestOnlyALossPastTheStaleBoundTakesANewHandshake(t *testing.T) {
 // a third party holding B's card puts garbage of every kind into B's queue:
 // B refuses it record by record and the session goes on
 func TestGarbageInTheQueueLeavesTheSessionAlive(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshake(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		n := newNet(t, p, nil)
 		pi, pr := parties(t, p)
 		a := n.join("a", pi, 1, 1, nil)
@@ -149,12 +149,16 @@ func TestRecordsPastTheTTLAreLost(t *testing.T) {
 // with the bodies not yet sent, in their order, and kk1 is the put of the next
 // tick. When the peer returns every message arrives exactly once
 func TestEpochChangeDropsTheStickyRecordAndGivesTheBodiesBack(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshake(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		wait := ticks(20)
+		if kemOf(p) != e2e.KEMNone {
+			wait = ticks(40)
+		}
 		change := func(c *Config) {
 			c.CoverPuts = false
 			c.StaleAfter = ticks(40)
 			c.Keepalive = ticks(20)
-			c.Session.HandshakeTimeout = ticks(20)
+			c.Session.HandshakeTimeout = wait
 		}
 		n := newNet(t, p, func(l *mailbox.Limits) { l.Depth = 2 })
 		pi, pr := parties(t, p)
@@ -218,12 +222,17 @@ func TestEpochChangeDropsTheStickyRecordAndGivesTheBodiesBack(t *testing.T) {
 // back at once, before their outcomes are known, and the outcomes that come
 // later change nothing
 func TestEpochChangeGivesBackTheBodiesInFlight(t *testing.T) {
-	p := c25519(t)
+	for wait, p := range map[time.Duration]jcrypto.CryptoProvider{ticks(20): c25519(t), ticks(40): hybrid(t)} {
+		t.Run(kemOf(p).String(), func(t *testing.T) { epochChangeInFlight(t, p, wait) })
+	}
+}
+
+func epochChangeInFlight(t *testing.T, p jcrypto.CryptoProvider, wait time.Duration) {
 	change := func(c *Config) {
 		c.CoverPuts = false
 		c.StaleAfter = ticks(40)
 		c.Keepalive = ticks(20)
-		c.Session.HandshakeTimeout = ticks(20)
+		c.Session.HandshakeTimeout = wait
 	}
 	n := newNet(t, p, nil)
 	pi, pr := parties(t, p)

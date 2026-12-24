@@ -47,6 +47,7 @@ const (
 const (
 	lineNoVolume = "vault: no volume opens with this password"
 	lineMailbox  = "vault: the volume does not fit this client: mailbox"
+	lineKEM      = "vault: the volume does not fit this client: kem"
 	lineContact  = "vault: the volume does not fit this client: contact"
 	lineCorrupt  = "vault: the volume is corrupt"
 	lineMemory   = "vault: not opened: memory"
@@ -97,7 +98,7 @@ func runVaultPeer(set *peerSetup, f peerFlags, logger *log.Logger, stop <-chan o
 		return 1
 	}
 	va := newVaultAdmin(set.p, f, logger, exists)
-	va.listed, va.kem = len(set.addrs), set.kem
+	va.listed, va.kem, va.e2eKEM = len(set.addrs), set.kem, set.e2eKEM
 	ln, err := net.Listen("tcp", f.admin)
 	if err != nil {
 		logger.Printf("admin: %v", err)
@@ -214,6 +215,7 @@ type vaultAdmin struct {
 	now    func() time.Time
 	listed int
 	kem    link.KEM
+	e2eKEM e2e.KEM
 	// replaced in tests to refuse the pin
 	pairs func(*conversation.Conversation) pairing
 
@@ -445,7 +447,7 @@ func (va *vaultAdmin) prepare(r *http.Request) (int, string, *handover) {
 		return status, text, nil
 	}
 	defer forget(body)
-	blocks, text := parseInit(body, va.p.Suite(), va.f.mailbox)
+	blocks, text := parseInit(body, va.p.Suite(), va.e2eKEM, va.f.mailbox)
 	if blocks == nil {
 		return http.StatusBadRequest, text, nil
 	}
@@ -460,7 +462,7 @@ func (va *vaultAdmin) prepare(r *http.Request) (int, string, *handover) {
 		if err != nil {
 			return va.refuse(http.StatusInternalServerError, lineMemory)
 		}
-		volumes = append(volumes, vault.Contents{Password: pw, Fill: profile.New(va.p, va.f.mailbox, b.card)})
+		volumes = append(volumes, vault.Contents{Password: pw, Fill: profile.New(va.p, va.e2eKEM, va.f.mailbox, b.card)})
 	}
 	forget(body)
 	d, err := vault.Prepare(va.p, volumes...)
@@ -494,7 +496,7 @@ func (va *vaultAdmin) prepare(r *http.Request) (int, string, *handover) {
 			pr.Close()
 		}
 	}()
-	own, err := ownCard(va.p, pub, fetch, va.f.mailbox)
+	own, err := ownCard(va.p, va.e2eKEM, pub, fetch, va.f.mailbox)
 	if err != nil {
 		return va.refuse(http.StatusInternalServerError, lineIO)
 	}
@@ -572,7 +574,10 @@ func (va *vaultAdmin) open(r *http.Request) (int, string, *handover) {
 			pr.Close()
 		}
 	}()
-	if err := pr.Fit(va.f.mailbox); err != nil {
+	switch err := pr.Fit(va.f.mailbox, va.e2eKEM); {
+	case errors.Is(err, profile.ErrKEM):
+		return va.refuse(http.StatusConflict, lineKEM)
+	case err != nil:
 		return va.refuse(http.StatusConflict, lineMailbox)
 	}
 	if err := contactPasses(va.p, pr); err != nil {
@@ -666,7 +671,7 @@ func (va *vaultAdmin) start(req *handover, build, dial func() (conversation.Circ
 			va.notStarted(req, "circuit")
 			return nil, 1
 		}
-		va.logger.Printf("circuit of %d hops among %d listed nodes to the mailbox, request period %v, link_kem=%s", va.f.hops, va.listed, va.f.rate, va.kem)
+		va.logger.Printf("circuit of %d hops among %d listed nodes to the mailbox, request period %v, link_kem=%s, e2e_kem=%s", va.f.hops, va.listed, va.f.rate, va.kem, va.e2eKEM)
 		return va.attach(req, b.c, dial)
 	}
 }
@@ -935,12 +940,12 @@ func writeClass(err error) string {
 
 // the formula of the own card in vault/profile, for an identity taken from a
 // draft whose volume holds no contact yet
-func ownCard(p jcrypto.CryptoProvider, pub []byte, fetch *secmem.Buffer, addr string) (e2e.Card, error) {
+func ownCard(p jcrypto.CryptoProvider, kem e2e.KEM, pub []byte, fetch *secmem.Buffer, addr string) (e2e.Card, error) {
 	queue, err := mailbox.QueueIDSecret(p, fetch.Bytes())
 	if err != nil {
 		return e2e.Card{}, err
 	}
-	c := e2e.Card{Suite: p.Suite(), Mailbox: addr, Queue: queue, Static: pub}
+	c := e2e.Card{Suite: p.Suite(), KEM: kem, Mailbox: addr, Queue: queue, Static: pub}
 	return e2e.DecodeCard(c.Bytes())
 }
 
@@ -954,7 +959,7 @@ type initBlock struct {
 // every formal check of a card comes before the first stretch; its key and
 // whether it is the client's own need the identity, which only the stretch
 // gives
-func parseInit(body []byte, s jcrypto.Suite, addr string) ([]initBlock, string) {
+func parseInit(body []byte, s jcrypto.Suite, kem e2e.KEM, addr string) ([]initBlock, string) {
 	lines, ok := splitLines(body)
 	if !ok || (len(lines) != 2 && len(lines) != 4) {
 		return nil, "want one or two blocks, each a password line and a card line"
@@ -979,6 +984,8 @@ func parseInit(body []byte, s jcrypto.Suite, addr string) ([]initBlock, string) 
 			return nil, fmt.Sprintf("block %d: not a contact card", n)
 		case card.Suite != s:
 			return nil, fmt.Sprintf("block %d: the card is of another suite", n)
+		case card.KEM != kem:
+			return nil, fmt.Sprintf("block %d: the card is of another KEM", n)
 		case card.Mailbox != addr:
 			return nil, fmt.Sprintf("block %d: the card names another mailbox", n)
 		}

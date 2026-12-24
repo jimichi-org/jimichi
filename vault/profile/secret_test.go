@@ -71,7 +71,7 @@ func TestVaultUnderSecret(t *testing.T) {
 
 			path := vaultPath(t)
 			before := forcedCollections()
-			if err := vault.Create(p, path, vault.Contents{Password: password(t, "pw"), Fill: New(p, testMailbox, &contact)}); err != nil {
+			if err := vault.Create(p, path, vault.Contents{Password: password(t, "pw"), Fill: New(p, kemOf(p), testMailbox, &contact)}); err != nil {
 				t.Fatal(err)
 			}
 			if n := forcedCollections() - before; n != 3 {
