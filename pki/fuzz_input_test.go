@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/providertest"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/wire"
 )
 
 // a node of a CA whose keys are the same in every fuzzing process
@@ -224,6 +227,32 @@ func FuzzParseRoster(f *testing.F) {
 			if !r.Has(n.Name, n.Addr) {
 				t.Fatalf("%+v is not in its own roster", n)
 			}
+		}
+	})
+}
+
+// an address that passes names in a URL the host and the port it names on its
+// own, and nothing else
+func FuzzValidAddr(f *testing.F) {
+	for _, s := range []string{addrOf("relay-1"), "127.0.0.1:9000", "[2001:db8::1]:9000", "[::ffff:1.2.3.4]:1", "127.1:80", "a.0x7f:1",
+		"[a]:1", "[127.0.0.1]:9000", "[0a]:9", "Relay:9000", "relay.:9000", "relay:09000", "relay:65536", "relay:0",
+		"[fe80::1%eth0]:1", "user@relay:1", "relay/x:1"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if !ValidAddr(s) {
+			return
+		}
+		host, port, err := net.SplitHostPort(s)
+		if err != nil || net.JoinHostPort(host, port) != s || len(s) > wire.AddrSize || strings.ToLower(s) != s {
+			t.Fatalf("%q is taken as host %q and port %q: %v", s, host, port, err)
+		}
+		u, err := url.Parse("http://" + s + "/descriptor")
+		if err != nil || u.Host != s || u.Hostname() != host || u.Port() != port || u.Path != "/descriptor" || u.User != nil || u.RawQuery != "" {
+			t.Fatalf("%q reads in a URL as %+v: %v", s, u, err)
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.String() != host {
+			t.Fatalf("%q is a second spelling of %s", host, ip)
 		}
 	})
 }

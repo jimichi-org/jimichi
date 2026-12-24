@@ -36,6 +36,7 @@ const MaxHops = 8
 
 var (
 	ErrAddrSize  = errors.New("wire: address too long")
+	ErrAddrNUL   = errors.New("wire: address with a zero byte")
 	ErrSetupSize = errors.New("wire: chain does not fit in a setup cell")
 )
 
@@ -363,16 +364,16 @@ func OpenSetup(p jcrypto.CryptoProvider, staticPriv *secmem.Buffer, staticPub, i
 
 	out := &SetupLayer{CellKey: cellKey, Offsets: offsets, Inner: plain[setupHdr:], Tag: tag}
 	next := binary.BigEndian.Uint64(plain[setupFlags+AddrSize : setupHdr])
-	if plain[0] == 1 {
-		out.NextAddr = takeAddr(plain[setupFlags : setupFlags+AddrSize])
-		out.NextCircuit = next
-		return out, nil
-	}
-	if next >= counterLimit {
+	addr, ok := takeAddr(plain[setupFlags : setupFlags+AddrSize])
+	switch {
+	case ok && plain[0] == 1 && addr != "":
+		out.NextAddr, out.NextCircuit = addr, next
+	case ok && plain[0] == 0 && addr == "" && next < counterLimit:
+		out.First = next
+	default:
 		cellKey.Release()
 		return nil, ErrFraming
 	}
-	out.First = next
 	return out, nil
 }
 
@@ -423,10 +424,14 @@ func putAddr(dst []byte, addr string) error {
 	if len(addr) > len(dst) {
 		return fmt.Errorf("%w: %q", ErrAddrSize, addr)
 	}
+	if strings.IndexByte(addr, 0) >= 0 {
+		return fmt.Errorf("%w: %q", ErrAddrNUL, addr)
+	}
 	copy(dst, addr)
 	return nil
 }
 
-func takeAddr(src []byte) string {
-	return strings.TrimRight(string(src), "\x00")
+func takeAddr(src []byte) (string, bool) {
+	addr := strings.TrimRight(string(src), "\x00")
+	return addr, strings.IndexByte(addr, 0) < 0
 }

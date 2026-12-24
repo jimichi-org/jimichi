@@ -200,16 +200,73 @@ func FuzzOpenSetup(f *testing.F) {
 	})
 }
 
+// whoever builds a layer seals what it likes in it: a node takes the header
+// BuildSetup writes for the same next hop and nothing else
+func FuzzSetupPlaintext(f *testing.F) {
+	header := func(flag byte, addr string, next uint64) []byte {
+		h := make([]byte, setupHdr)
+		h[0] = flag
+		copy(h[setupFlags:setupFlags+AddrSize], addr)
+		binary.BigEndian.PutUint64(h[setupFlags+AddrSize:], next)
+		return h
+	}
+	full := string(bytes.Repeat([]byte{'a'}, AddrSize-5)) + ":9000"
+	for _, h := range [][]byte{
+		header(0, "", 0), header(0, "", counterLimit-1), header(0, "", counterLimit),
+		header(1, "relay-next:9000", 201), header(1, "relay-next:9000", ^uint64(0)), header(1, full, 0),
+		header(2, "", 0), header(0x30, "", 0), header(2, "relay-next:9000", 201), header(255, "relay-next:9000", 201),
+		header(0, "relay-next:9000", 0), header(0, "\x00relay-next:9000", 0), header(1, "", 201),
+		header(1, "relay\x00next:9000", 201), header(1, "\x00relay-next:9000", 201), header(1, "relay-next:9000\x00\x00x", 201),
+	} {
+		f.Add(h)
+	}
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		c := fuzzChainOn(false)
+		header := make([]byte, setupHdr)
+		copy(header, raw)
+		addr, tail, _ := bytes.Cut(header[setupFlags:setupFlags+AddrSize], []byte{0})
+		next := binary.BigEndian.Uint64(header[setupFlags+AddrSize:])
+		canonical := bytes.Count(tail, []byte{0}) == len(tail) &&
+			(header[0] == 0 && len(addr) == 0 && next < counterLimit || header[0] == 1 && len(addr) > 0)
+
+		p := providertest.Track(c.p)
+		layer, err := OpenSetup(p, c.privs[0], c.pubs[0], c.ids[0], sealedSetup(t, c.p, c.pubs[0], c.ids[0], 200, header))
+		if canonical != (err == nil) {
+			t.Fatalf("header % x: canonical is %v, OpenSetup says %v", header, canonical, err)
+		}
+		if err != nil {
+			if n := p.Live(); layer != nil || n != 0 || !errors.Is(err, ErrFraming) {
+				t.Fatalf("header % x is refused with %v and leaves %d keys", header, err, n)
+			}
+			return
+		}
+		layer.CellKey.Release()
+		again := make([]byte, setupHdr)
+		value := layer.First
+		if layer.NextAddr != "" {
+			again[0], value = 1, layer.NextCircuit
+		}
+		copy(again[setupFlags:], layer.NextAddr)
+		binary.BigEndian.PutUint64(again[setupFlags+AddrSize:], value)
+		if !bytes.Equal(again, header) {
+			t.Fatalf("% x is accepted and encodes again as % x", header, again)
+		}
+	})
+}
+
 // what a client puts into a chain is what each node takes out of it
 func FuzzSetupRoundTrip(f *testing.F) {
 	f.Add(false, uint8(2), "relay-2.jimichi.svc.cluster.local:9000", uint64(200), uint64(201))
 	f.Add(true, uint8(1), "[2001:db8::1]:9000", uint64(1)<<63, uint64(0))
 	f.Add(false, uint8(0), "", uint64(0), ^uint64(0))
 	f.Add(false, uint8(1), string(bytes.Repeat([]byte{'a'}, AddrSize+1)), uint64(1), uint64(2))
+	f.Add(false, uint8(1), "relay\x00next:9000", uint64(1), uint64(2))
+	f.Add(false, uint8(2), "relay-next:9000\x00", uint64(1), uint64(2))
+	f.Add(false, uint8(1), "\x00", uint64(1), uint64(2))
 	f.Fuzz(func(t *testing.T, onGOST bool, hops uint8, addr string, link, next uint64) {
 		c := fuzzChainOn(onGOST)
 		n := 1 + int(hops%fuzzHops)
-		if addr == "" && n > 1 || bytes.HasSuffix([]byte(addr), []byte{0}) {
+		if addr == "" && n > 1 {
 			return
 		}
 		chain := make([]SetupHop, n)
@@ -223,6 +280,12 @@ func FuzzSetupRoundTrip(f *testing.F) {
 		if n > 1 && len(addr) > AddrSize {
 			if !errors.Is(err, ErrAddrSize) {
 				t.Fatalf("an address of %d bytes: %v", len(addr), err)
+			}
+			return
+		}
+		if n > 1 && bytes.IndexByte([]byte(addr), 0) >= 0 {
+			if !errors.Is(err, ErrAddrNUL) {
+				t.Fatalf("the address %q: %v", addr, err)
 			}
 			return
 		}
