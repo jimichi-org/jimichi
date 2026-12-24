@@ -1,0 +1,140 @@
+(* the key tree of one direction of package e2e at depth 3 instead of 32: the
+   record keys from the leaves, the nodes a side holds after each record and what
+   a disclosed record key, leaf or state opens; the root stands for a key of Split
+   and is a fresh name; run with -lib primitives *)
+
+(* protections of the code, each one removed in a run of its own by run.sh *)
+letfun with_erasure = true.
+letfun with_two_children = true.
+
+free net: channel.
+
+type level.
+const lv1, lv2, lv3: level [data].
+type number.
+const n0, n1, n2, n3, n4, n5, n6: number [data].
+type what.
+const recordKeyOut, leafOut, stateOut: what [data].
+
+const zeroNonce: nonce.
+const none: key.
+const purposeLeft, purposeRight, purposeStepKey: label.
+
+fun treeContext(bitstring, level, number): bitstring [data].
+fun stepContext(bitstring, number): bitstring [data].
+fun recordAD(number): bitstring [data].
+
+(* with one purpose for both children a node gives one child twice *)
+letfun left(node: key, sid: bitstring, l: level, first: number) =
+  derive(node, purposeLeft, treeContext(sid, l, first)).
+letfun right(node: key, sid: bitstring, l: level, first: number) =
+  derive(node, (if with_two_children then purposeRight else purposeLeft), treeContext(sid, l, first)).
+letfun recordKey(leaf: key, sid: bitstring, n: number) =
+  derive(leaf, purposeStepKey, stepContext(sid, n)).
+
+event Sealed(bitstring, number, bitstring).
+event Opened(bitstring, number, bitstring).
+(* a disclosure the documents say gives record n of the session *)
+event Reaches(bitstring, number).
+event Disclosed(bitstring, what, number).
+
+(* tree-secrecy: a record is lost only by a disclosure that reaches it: its
+   own record key or leaf, or a state after an earlier record *)
+query sid, m: bitstring, n: number;
+  event(Sealed(sid, n, m)) && attacker(m) ==> event(Reaches(sid, n)).
+
+(* tree-authentic: a record that opens under the key of number n was sealed as
+   number n, unless a disclosure reaches n *)
+query sid, m: bitstring, n: number;
+  event(Opened(sid, n, m)) ==> event(Sealed(sid, n, m)) || event(Reaches(sid, n)).
+
+(* reach-last: must be false, the state after record 0 opens the last record,
+   6; every other disclosure that reaches 6 is excluded *)
+query sid, m: bitstring;
+  event(Sealed(sid, n6, m)) && attacker(m)
+    ==> event(Disclosed(sid, recordKeyOut, n6)) || event(Disclosed(sid, leafOut, n6))
+     || event(Disclosed(sid, stateOut, n1)) || event(Disclosed(sid, stateOut, n2))
+     || event(Disclosed(sid, stateOut, n3)) || event(Disclosed(sid, stateOut, n4))
+     || event(Disclosed(sid, stateOut, n5)).
+
+(* reach-open: must be false, the receiver opens the last record *)
+query sid, m: bitstring;
+  event(Opened(sid, n6, m)) ==> false.
+
+let receiver(sid: bitstring, n: number, mk: key) =
+  in(net, (=n, c: bitstring));
+  let m = open(mk, zeroNonce, recordAD(n), c) in
+  event Opened(sid, n, m).
+
+(* the nodes held after record j, one of level l for each bit l set in
+   2^3 - (j + 1); without erasure the root is kept as well *)
+let state(sid: bitstring, j: number, root: key, held: bitstring) =
+  event Disclosed(sid, stateOut, j);
+  if with_erasure then out(net, held) else out(net, (held, root)).
+
+let direction() =
+  new root: key; new sid: bitstring;
+  new m0: bitstring; new m1: bitstring; new m2: bitstring; new m3: bitstring;
+  new m4: bitstring; new m5: bitstring; new m6: bitstring;
+  out(net, sid);
+  let a = left(root, sid, lv3, n0) in
+  let b = right(root, sid, lv3, n0) in
+  let c = left(a, sid, lv2, n0) in
+  let d = right(a, sid, lv2, n0) in
+  let e = left(b, sid, lv2, n4) in
+  let f = right(b, sid, lv2, n4) in
+  let l0 = left(c, sid, lv1, n0) in
+  let l1 = right(c, sid, lv1, n0) in
+  let l2 = left(d, sid, lv1, n2) in
+  let l3 = right(d, sid, lv1, n2) in
+  let l4 = left(e, sid, lv1, n4) in
+  let l5 = right(e, sid, lv1, n4) in
+  let l6 = left(f, sid, lv1, n6) in
+  let l7 = right(f, sid, lv1, n6) in
+  let k0 = recordKey(l0, sid, n0) in
+  let k1 = recordKey(l1, sid, n1) in
+  let k2 = recordKey(l2, sid, n2) in
+  let k3 = recordKey(l3, sid, n3) in
+  let k4 = recordKey(l4, sid, n4) in
+  let k5 = recordKey(l5, sid, n5) in
+  let k6 = recordKey(l6, sid, n6) in
+  ( ( event Sealed(sid, n0, m0); out(net, (n0, seal(k0, zeroNonce, recordAD(n0), m0)));
+      event Sealed(sid, n1, m1); out(net, (n1, seal(k1, zeroNonce, recordAD(n1), m1)));
+      event Sealed(sid, n2, m2); out(net, (n2, seal(k2, zeroNonce, recordAD(n2), m2)));
+      event Sealed(sid, n3, m3); out(net, (n3, seal(k3, zeroNonce, recordAD(n3), m3)));
+      event Sealed(sid, n4, m4); out(net, (n4, seal(k4, zeroNonce, recordAD(n4), m4)));
+      event Sealed(sid, n5, m5); out(net, (n5, seal(k5, zeroNonce, recordAD(n5), m5)));
+      event Sealed(sid, n6, m6); out(net, (n6, seal(k6, zeroNonce, recordAD(n6), m6))) )
+  | receiver(sid, n0, k0) | receiver(sid, n1, k1) | receiver(sid, n2, k2) | receiver(sid, n3, k3)
+  | receiver(sid, n4, k4) | receiver(sid, n5, k5) | receiver(sid, n6, k6)
+  | ( event Disclosed(sid, recordKeyOut, n0); event Reaches(sid, n0); out(net, k0) )
+  | ( event Disclosed(sid, recordKeyOut, n1); event Reaches(sid, n1); out(net, k1) )
+  | ( event Disclosed(sid, recordKeyOut, n2); event Reaches(sid, n2); out(net, k2) )
+  | ( event Disclosed(sid, recordKeyOut, n3); event Reaches(sid, n3); out(net, k3) )
+  | ( event Disclosed(sid, recordKeyOut, n4); event Reaches(sid, n4); out(net, k4) )
+  | ( event Disclosed(sid, recordKeyOut, n5); event Reaches(sid, n5); out(net, k5) )
+  | ( event Disclosed(sid, recordKeyOut, n6); event Reaches(sid, n6); out(net, k6) )
+  | ( event Disclosed(sid, leafOut, n0); event Reaches(sid, n0); out(net, l0) )
+  | ( event Disclosed(sid, leafOut, n1); event Reaches(sid, n1); out(net, l1) )
+  | ( event Disclosed(sid, leafOut, n2); event Reaches(sid, n2); out(net, l2) )
+  | ( event Disclosed(sid, leafOut, n3); event Reaches(sid, n3); out(net, l3) )
+  | ( event Disclosed(sid, leafOut, n4); event Reaches(sid, n4); out(net, l4) )
+  | ( event Disclosed(sid, leafOut, n5); event Reaches(sid, n5); out(net, l5) )
+  | ( event Disclosed(sid, leafOut, n6); event Reaches(sid, n6); out(net, l6) )
+  | ( event Reaches(sid, n1); event Reaches(sid, n2); event Reaches(sid, n3);
+      event Reaches(sid, n4); event Reaches(sid, n5); event Reaches(sid, n6);
+      state(sid, n0, root, (l1, d, b)) )
+  | ( event Reaches(sid, n2); event Reaches(sid, n3); event Reaches(sid, n4);
+      event Reaches(sid, n5); event Reaches(sid, n6);
+      state(sid, n1, root, (d, b)) )
+  | ( event Reaches(sid, n3); event Reaches(sid, n4); event Reaches(sid, n5); event Reaches(sid, n6);
+      state(sid, n2, root, (l3, b)) )
+  | ( event Reaches(sid, n4); event Reaches(sid, n5); event Reaches(sid, n6);
+      state(sid, n3, root, (b, none)) )
+  | ( event Reaches(sid, n5); event Reaches(sid, n6);
+      state(sid, n4, root, (l5, f)) )
+  | ( event Reaches(sid, n6);
+      state(sid, n5, root, (f, none)) )
+  | state(sid, n6, root, (l7, none)) ).
+
+process !direction()

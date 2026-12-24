@@ -1,0 +1,199 @@
+(* the hybrid KKhfs handshake of package e2e over the production profile of
+   noise, ML-KEM-1024 as an abstract IND-CCA KEM, and the first record of the
+   initiator, which confirms the responder; run with -lib primitives *)
+
+(* assumptions, each given up in a run of its own by run.sh: without with_dh
+   every scalar, static and ephemeral, is public at once, so the adversary has
+   every agreement; without with_kem every decapsulation key is *)
+letfun with_dh = true.
+letfun with_kem = true.
+
+(* protections of the code, each one removed in a run of its own by run.sh *)
+letfun with_es = true.
+letfun with_ss = true.
+letfun with_ee = true.
+letfun with_se = true.
+letfun with_ekem1 = true.
+letfun with_cards_in_prologue = true.
+letfun with_confirmation = true.
+
+(* the default selection, NounifsetMaxsize, had not finished after six minutes
+   where this one takes one; a selection changes the time and whether a query
+   ends, a result it gives stays sound *)
+set selFun = Nounifset.
+
+free net: channel.
+
+(* the KEM: K and ct are functions of ek and the coins, so K depends on ek,
+   and only the decapsulation key gives K from ct *)
+type kemsk.
+type coins.
+fun kempk(kemsk): bitstring.
+fun kemct(bitstring, coins): bitstring.
+fun kemss(bitstring, coins): key.
+reduc forall sk: kemsk, r: coins; decap(sk, kemct(kempk(sk), r)) = kemss(kempk(sk), r).
+(* the modulus check of FIPS 203, 7.2: an ek is the public key of some
+   decapsulation key, whoever holds it *)
+reduc forall sk: kemsk; checked(kempk(sk)) = kempk(sk).
+
+type kind.
+const kk1, kk2, data: kind [data].
+
+const zeroNonce: nonce.
+const zeroes, noCard: bitstring.
+const noSecret: key.
+const purposeStepKey: label.
+
+fun card(bitstring, bitstring): bitstring [data].
+fun prologue(bitstring, bitstring): bitstring [data].
+fun stepContext(bitstring): bitstring [data].
+const recordAD: bitstring [data].
+
+(* ek and ct travel in the clear: the code seals them under the keys from es
+   and ee, which keeps the records free of structure, and a model without
+   that seal gives the adversary more. Each message is one tag, the payload
+   under the last key, and its h holds E and ek or ct in place of their
+   ciphertexts; the payload ciphertexts are left out of h and of the SID, as
+   under a fixed nonce each is a function of the rest and of the key, so the
+   model binds less than the code *)
+fun hStart(bitstring, bitstring, bitstring): bitstring [data].
+fun hKK1(bitstring, bitstring, bitstring): bitstring [data].
+fun hKK2(bitstring, bitstring, bitstring): bitstring [data].
+
+(* the chaining key after the tokens of a message, NoiseKDF2 of the ck before
+   and each secret, as one function of every secret so far, without h as in
+   the production profile; the cipher key and Split are functions of the same
+   secrets. A token taken out leaves a public value in its place *)
+fun afterKK1(point, point): key.
+fun afterKK2(point, point, point, key, point): key.
+fun i2rOf(point, point, point, key, point): key.
+fun r2iOf(point, point, point, key, point): key.
+
+letfun token(on: bool, z: point) = if on then z else base.
+letfun kemSecret(k: key) = if with_ekem1 then k else noSecret.
+letfun start(cardI: bitstring, cardR: bitstring, sI: bitstring, sR: bitstring) =
+  if with_cards_in_prologue then hStart(prologue(cardI, cardR), sI, sR)
+  else hStart(prologue(noCard, noCard), sI, sR).
+(* the key tree from i2r down to leaf 0 and its record key, one function here;
+   tree.pv holds the tree *)
+letfun recordKey(i2r: key, sid: bitstring) = derive(i2r, purposeStepKey, stepContext(sid)).
+
+event Honest(point).
+event Leaked(point).
+event Started(bitstring, bitstring, bitstring).
+event Accepted(bitstring, bitstring, point, point, bitstring).
+event Answered(bitstring, bitstring, bitstring, key, key).
+event Established(bitstring, bitstring, point, bitstring, key, key).
+event Confirmed(bitstring, bitstring, point, bitstring, key, key).
+(* a key of Split held by a side for the peer with this point *)
+event SessionKey(point, key).
+
+(* session-key-secrecy: the keys of Split of an established initiator and a
+   confirmed responder stay secret, also after every static key is taken,
+   unless the key of the peer was taken during the sessions; so only the
+   peer named in the card can hold them *)
+query P: point, k: key;
+  event(SessionKey(P, k)) && event(Honest(P)) && attacker(k) phase 1 ==> event(Leaked(P)).
+
+(* first-flight-origin: an accepted kk1 was sent by the initiator, unless one of
+   the two keys was taken *)
+query cI, cR, e: bitstring, P, Q: point;
+  event(Accepted(cI, cR, P, Q, e)) && event(Honest(P))
+    ==> event(Started(cI, cR, e)) || event(Leaked(P)) || event(Leaked(Q)).
+
+(* hybrid-i2r and hybrid-r2i: the keys of a session whose two honest sides hold
+   the same cards and SID stay secret, whatever static key is taken when *)
+query cI, cR, sid: bitstring, P: point, k1, k2, k3, k4: key;
+  event(Established(cI, cR, P, sid, k1, k2)) && event(Answered(cI, cR, sid, k3, k4))
+  && attacker(k1) phase 1 ==> false.
+query cI, cR, sid: bitstring, P: point, k1, k2, k3, k4: key;
+  event(Established(cI, cR, P, sid, k1, k2)) && event(Answered(cI, cR, sid, k3, k4))
+  && attacker(k2) phase 1 ==> false.
+
+(* reach-confirmed: must be false, two honest parties finish the exchange *)
+query cI, cR, sid: bitstring, P: point, k, k2: key;
+  event(Confirmed(cI, cR, P, sid, k, k2)) && event(Honest(P)) ==> false.
+
+(* reach-matched: must be false, an honest initiator and an honest responder
+   hold the same cards and SID, so the hybrid queries are not empty *)
+query cI, cR, sid: bitstring, P: point, k1, k2, k3, k4: key;
+  event(Established(cI, cR, P, sid, k1, k2)) && event(Answered(cI, cR, sid, k3, k4)) ==> false.
+
+let initiator(s: scalar, own: bitstring, sI: bitstring) =
+  new e: scalar; new dk: kemsk;
+  let eI = public(e) in
+  let ek = kempk(dk) in
+  ( (if with_dh then 0 else out(net, e))
+  | (if with_kem then 0 else out(net, dk))
+  | in(net, peer: bitstring);
+    let card(queue, sR) = peer in
+    let bytes(PR, howS) = sR in
+    if sR <> sI then
+    let zES = token(with_es, dh(PR, e)) in
+    let zSS = token(with_ss, dh(PR, s)) in
+    let h1 = hKK1(start(own, peer, sI, sR), eI, ek) in
+    event Started(own, peer, eI);
+    out(net, (kk1, eI, ek, seal(afterKK1(zES, zSS), zeroNonce, h1, zeroes)));
+    in(net, (=kk2, eR: bitstring, ct: bitstring, c2: bitstring));
+    let bytes(ER, howE) = eR in
+    let zEE = token(with_ee, dh(ER, e)) in
+    let zSE = token(with_se, dh(ER, s)) in
+    let K = kemSecret(decap(dk, ct)) in
+    let sid = hKK2(h1, eR, ct) in
+    if open(afterKK2(zES, zSS, zEE, K, zSE), zeroNonce, sid, c2) = zeroes then
+    let i2r = i2rOf(zES, zSS, zEE, K, zSE) in
+    let r2i = r2iOf(zES, zSS, zEE, K, zSE) in
+    event Established(own, peer, PR, sid, i2r, r2i);
+    event SessionKey(PR, i2r);
+    event SessionKey(PR, r2i);
+    out(net, (data, seal(recordKey(i2r, sid), zeroNonce, recordAD, zeroes))) ).
+
+let confirmed(cI: bitstring, cR: bitstring, PI: point, sid: bitstring, i2r: key, r2i: key) =
+  event Confirmed(cI, cR, PI, sid, i2r, r2i);
+  event SessionKey(PI, i2r);
+  event SessionKey(PI, r2i).
+
+let responder(s: scalar, own: bitstring, sR: bitstring) =
+  new e: scalar; new r: coins;
+  let eR = public(e) in
+  ( (if with_dh then 0 else out(net, e))
+  | in(net, peer: bitstring);
+    let card(queue, sI) = peer in
+    let bytes(PI, howS) = sI in
+    if sI <> sR then
+    in(net, (=kk1, eI: bitstring, ekIn: bitstring, c1: bitstring));
+    let bytes(EI, howE) = eI in
+    let ek = checked(ekIn) in
+    let zES = token(with_es, dh(EI, s)) in
+    let zSS = token(with_ss, dh(PI, s)) in
+    let h1 = hKK1(start(peer, own, sI, sR), eI, ek) in
+    if open(afterKK1(zES, zSS), zeroNonce, h1, c1) = zeroes then
+    event Accepted(peer, own, PI, dh(base, s), eI);
+    let zEE = token(with_ee, dh(EI, e)) in
+    let zSE = token(with_se, dh(PI, e)) in
+    let ct = kemct(ek, r) in
+    let K = kemSecret(kemss(ek, r)) in
+    let sid = hKK2(h1, eR, ct) in
+    let i2r = i2rOf(zES, zSS, zEE, K, zSE) in
+    let r2i = r2iOf(zES, zSS, zEE, K, zSE) in
+    event Answered(peer, own, sid, i2r, r2i);
+    out(net, (kk2, eR, ct, seal(afterKK2(zES, zSS, zEE, K, zSE), zeroNonce, sid, zeroes)));
+    if with_confirmation then (
+      in(net, (=data, c: bitstring));
+      if open(recordKey(i2r, sid), zeroNonce, recordAD, c) = zeroes then
+      confirmed(peer, own, PI, sid, i2r, r2i) )
+    else confirmed(peer, own, PI, sid, i2r, r2i) ).
+
+let identity() =
+  new s: scalar; new queue: bitstring;
+  let S = public(s) in
+  let own = card(queue, S) in
+  event Honest(dh(base, s));
+  out(net, own);
+  ( !initiator(s, own, S)
+  | !responder(s, own, S)
+  | ( event Leaked(dh(base, s)); out(net, s) )
+  | ( if with_dh then 0 else out(net, s) )
+  | ( phase 1; out(net, s) ) ).
+
+process !identity()
