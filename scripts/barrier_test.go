@@ -101,7 +101,7 @@ case "$*" in
     class=relay
     case "$*" in *"get pod client-"*) class=client ;; esac
     printf '%s|%s|-suite;%s;%s%s|%s|%s\n' "${CONTAINERS:-1}" "$class" '$(JIMICHI_SUITE)' "${KEM_ARGS--link-kem;\$(JIMICHI_LINK_KEM);}" "${EXTRA_ARGS:-}" "${ENV_SOURCE:-jimichi-config/suite}" "${KEM_SOURCE-jimichi-config/link_kem}" ;;
-  *"logs pod/relay-"*) echo "2026/11/08 12:00:00 relay listening on :9000, info on :9100, suite=${LOG_SUITE:-$SUITE}, link_kem=${LOG_KEM:-$([ "$SUITE $LINK_KEM" != "c25519 none" ] && [ "$SUITE" = c25519 ] && echo mlkem1024 || echo none)}, keymem=offheap" ;;
+  *"logs pod/relay-"*) echo "2026/11/08 12:00:00 relay listening on :9000, info on :9100, suite=${LOG_SUITE:-$SUITE}, link_kem=${LOG_KEM:-$([ "$SUITE $LINK_KEM" != "c25519 none" ] && [ "$SUITE" = c25519 ] && echo mlkem1024 || echo none)}, keymem=all,lockall, lockall=${LOG_LOCKALL:-on}, secret=n/a" ;;
   *) echo "unexpected kubectl: $*" >&2; exit 2 ;;
 esac
 `
@@ -118,6 +118,7 @@ func TestSuiteEvidenceChecksEveryPodAndFreshAnchor(t *testing.T) {
 		{"wrong startup suite", "startup log", []string{"LOG_SUITE=gost"}},
 		{"a classical link on c25519", "link_kem=mlkem1024", []string{"LOG_KEM=none"}},
 		{"a KEM on gost", "link_kem=none", []string{"SUITE=gost", "LOG_KEM=mlkem1024"}},
+		{"a relay without lockall", "does not say lockall=on", []string{"LOG_LOCKALL=off"}},
 		{"missing pod", "exactly 5", []string{"POD_COUNT=4"}},
 		{"extra container", "explicit ConfigMap suite", []string{"CONTAINERS=2"}},
 		{"wrong source", "explicit ConfigMap suite", []string{"ENV_SOURCE=other/suite"}},

@@ -41,7 +41,7 @@ spec:
                 configMapKeyRef: {name: jimichi-config, key: link_kem}
           # every relay keeps a mailbox at the exit; the clients of the stand
           # end their chains on relay-5, so the others count no mailbox requests
-          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
+          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
                  "-name", "relay-1", "-advertise", "relay-1.jimichi.svc.cluster.local:9000"]
           ports:
             - {name: cells, containerPort: 9000}
@@ -100,7 +100,7 @@ spec:
             - name: JIMICHI_LINK_KEM
               valueFrom:
                 configMapKeyRef: {name: jimichi-config, key: link_kem}
-          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
+          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
                  "-name", "relay-2", "-advertise", "relay-2.jimichi.svc.cluster.local:9000"]
           ports:
             - {name: cells, containerPort: 9000}
@@ -159,7 +159,7 @@ spec:
             - name: JIMICHI_LINK_KEM
               valueFrom:
                 configMapKeyRef: {name: jimichi-config, key: link_kem}
-          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
+          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
                  "-name", "relay-3", "-advertise", "relay-3.jimichi.svc.cluster.local:9000"]
           ports:
             - {name: cells, containerPort: 9000}
@@ -218,7 +218,7 @@ spec:
             - name: JIMICHI_LINK_KEM
               valueFrom:
                 configMapKeyRef: {name: jimichi-config, key: link_kem}
-          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
+          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
                  "-name", "relay-4", "-advertise", "relay-4.jimichi.svc.cluster.local:9000"]
           ports:
             - {name: cells, containerPort: 9000}
@@ -277,7 +277,7 @@ spec:
             - name: JIMICHI_LINK_KEM
               valueFrom:
                 configMapKeyRef: {name: jimichi-config, key: link_kem}
-          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
+          args: ["-suite", "$(JIMICHI_SUITE)", "-link-kem", "$(JIMICHI_LINK_KEM)", "-keymem", "all,lockall", "-listen", ":9000", "-info", ":9100", "-period", "190ms", "-onion-rotate", "1h", "-consistency=true", "-descriptor-ttl", "20m", "-exit", "mailbox",
                  "-name", "relay-5", "-advertise", "relay-5.jimichi.svc.cluster.local:9000"]
           ports:
             - {name: cells, containerPort: 9000}

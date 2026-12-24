@@ -34,7 +34,7 @@ func TestRelaySecretIsNotApplicable(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("serveNode = %v", err)
 	}
-	if !strings.Contains(out.String(), "keymem=all, secret=n/a,") {
+	if !strings.Contains(out.String(), "keymem=all, lockall=off, secret=n/a,") {
 		t.Fatalf("the startup line does not say secret is n/a: %q", out.String())
 	}
 }

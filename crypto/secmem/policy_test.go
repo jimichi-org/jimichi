@@ -8,12 +8,19 @@ import (
 )
 
 func TestParsePolicy(t *testing.T) {
+	everything := secmem.Protected
+	everything.LockAll = true
 	cases := []struct {
 		in   string
 		want secmem.Policy
 	}{
 		{"all", secmem.Protected},
 		{"none", secmem.Baseline},
+		{"all,lockall", everything},
+		{"all, lockall", everything},
+		{"offheap,lock,dontdump,zero,secret,lockall", everything},
+		{"zero,lockall", secmem.Policy{Zero: true, LockAll: true}},
+		{"lockall", secmem.Policy{LockAll: true}},
 		{"offheap,zero", secmem.Policy{OffHeap: true, Zero: true}},
 		{"offheap, lock", secmem.Policy{OffHeap: true, Lock: true}},
 		{"offheap,lock,dontdump,zero", secmem.Policy{OffHeap: true, Lock: true, DontDump: true, Zero: true}},
@@ -30,7 +37,7 @@ func TestParsePolicy(t *testing.T) {
 			t.Fatalf("%q does not round-trip through String", c.in)
 		}
 	}
-	for _, bad := range []string{"lock", "dontdump,zero", "offheap,swap", "lock,secret"} {
+	for _, bad := range []string{"lock", "dontdump,zero", "offheap,swap", "lock,secret", "none,lockall", "none,zero", "all,none", "all,zero", "lock,lockall", ""} {
 		if _, err := secmem.ParsePolicy(bad); err == nil {
 			t.Fatalf("ParsePolicy(%q) accepted", bad)
 		}
@@ -40,8 +47,8 @@ func TestParsePolicy(t *testing.T) {
 	}
 }
 
-// all is the five measures and prints as all; the four of the build before
-// secret are a list of their own now
+// all is the five measures and prints as all, lockall comes on top of it; the
+// four of the build before secret are a list of their own now
 func TestPolicyNames(t *testing.T) {
 	all := secmem.Policy{OffHeap: true, Lock: true, DontDump: true, Zero: true, Secret: true}
 	if secmem.Protected != all || secmem.Protected.String() != "all" {
@@ -55,6 +62,8 @@ func TestPolicyNames(t *testing.T) {
 		{four, "offheap,lock,dontdump,zero"},
 		{secmem.Policy{Zero: true, Secret: true}, "zero,secret"},
 		{secmem.Policy{Secret: true}, "secret"},
+		{secmem.Policy{OffHeap: true, Lock: true, DontDump: true, Zero: true, Secret: true, LockAll: true}, "all,lockall"},
+		{secmem.Policy{Zero: true, LockAll: true}, "zero,lockall"},
 		{secmem.Baseline, "none"},
 	} {
 		if got := tc.p.String(); got != tc.want {

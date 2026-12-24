@@ -187,6 +187,13 @@ func prelude(f peerFlags, logger *log.Logger) (*peerSetup, int) {
 			return nil, 1
 		}
 	}
+	if err := secmem.LockProcess(policy); err != nil {
+		logger.Print(err)
+		return nil, 1
+	}
+	if line := secmem.SwapNotice(policy); line != "" {
+		logger.Print(line)
+	}
 	if policy.Lock {
 		if err := checkMemlock(minPeerMemlock); err != nil {
 			logger.Print(err)

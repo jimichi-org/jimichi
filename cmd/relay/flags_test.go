@@ -79,23 +79,12 @@ func TestPeriodsAreValidated(t *testing.T) {
 
 // the binary itself: status 2 and no key, no listener
 func TestBadCommandLineEndsTheBinary(t *testing.T) {
-	const asRelay = "JIMICHI_TEST_AS_RELAY"
-	if args := os.Getenv(asRelay); args != "" {
-		os.Args = append([]string{"relay"}, strings.Fields(args)...)
-		flag.CommandLine = flag.NewFlagSet("relay", flag.ExitOnError)
-		main()
-		return
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	for args, want := range map[string]string{
 		"-auth false -period 190ms":  "argument 2 ",
 		"-auth=false -period=-190ms": "-period ",
 	} {
-		cmd := exec.Command(self, "-test.run=^TestBadCommandLineEndsTheBinary$")
-		cmd.Env = append(os.Environ(), asRelay+"="+args)
+		cmd := exec.Command(os.Args[0], strings.Fields(args)...)
+		cmd.Env = append(os.Environ(), asRelay+"=1")
 		out, _ := cmd.CombinedOutput()
 		if code := cmd.ProcessState.ExitCode(); code != 2 || !strings.Contains(string(out), want) || strings.Contains(string(out), "listening") {
 			t.Errorf("%s: status %d, %q; want 2 and %q", args, code, out, want)

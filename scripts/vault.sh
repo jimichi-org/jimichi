@@ -36,10 +36,11 @@ RUN_KINDS="admin circuit locked novolume opened pinned"
 NOTICE="stand left without base clients: run make redeploy, then kubectl -n jimichi delete pvc vault-client-a vault-client-b"
 
 # the kinds of line a client with -vault prints; relay kinds come from the
-# chain, not the volume, and previous kinds only from a container that ended
-# with not started
-KINDS=(admin locked novolume opened circuit pinned written refusing noconv notpinned closed rebuilt rebuildfail redraw)
+# chain, not the volume, a host kind from the node the pod runs on, and
+# previous kinds only from a container that ended with not started
+KINDS=(swap admin locked novolume opened circuit pinned written refusing noconv notpinned closed rebuilt rebuildfail redraw)
 declare -A KIND_RE=(
+  [swap]='^swap is on, lockall keeps every page of this process out of it$'
   [admin]='^admin listening on 127\.0\.0\.1:9201$'
   [locked]='^vault locked$'
   [novolume]='^vault: no volume opens with this password$'
@@ -56,7 +57,7 @@ declare -A KIND_RE=(
   [redraw]='^the chain could not be dialled again, new middle hops drawn, redraw [0-9]+ of [0-9]+$'
 )
 declare -A KIND_CLASS=([refusing]=previous [noconv]=previous [notpinned]=previous
-  [closed]=relay [rebuilt]=relay [rebuildfail]=relay [redraw]=relay)
+  [closed]=relay [rebuilt]=relay [rebuildfail]=relay [redraw]=relay [swap]=host)
 
 declare -A port=([client-a]=$((VAULT_PORT_BASE + 1)) [client-b]=$((VAULT_PORT_BASE + 2)))
 declare -A pod=() since=() restarts=() fwd=() node=() dir=() volume=() kind=() snap=() sum=()
@@ -348,6 +349,9 @@ check_capture() {
     fi
     if [ "${KIND_CLASS[$k]:-}" = relay ]; then
       say "a line from the chain, outside the comparison: $line"
+    fi
+    if [ "${KIND_CLASS[$k]:-}" = host ]; then
+      say "a line about the host, outside the comparison: $line"
     fi
   done < <(printf '%s\n' "$text")
 }

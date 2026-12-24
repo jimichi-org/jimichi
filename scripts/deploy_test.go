@@ -27,6 +27,7 @@ var (
 	recreate    = regexp.MustCompile(`strategy:\s*(\{\s*type:\s*Recreate\s*\}|\n\s+type:\s*Recreate\b)`)
 	oneDot      = regexp.MustCompile(`(?m)^      dnsConfig: \{options: \[\{name: ndots, value: "1"\}\]\}$`)
 	pullNever   = regexp.MustCompile(`image: jimichi/(?:relay|client):dev\s+imagePullPolicy: Never\s`)
+	flowItem    = regexp.MustCompile(`"([^"]*)"`)
 	dropAll     = regexp.MustCompile(`drop:\s*\[\s*"?ALL"?\s*\]`)
 	mailboxFlag = regexp.MustCompile(`(?m)^MAILBOX_RELAY="\$\{MAILBOX_RELAY:-(\S+)\}"$`)
 )
@@ -65,8 +66,8 @@ func argsOf(t *testing.T, m manifest) []string {
 	var args []string
 	if strings.HasPrefix(rest, "[") {
 		end := strings.Index(rest, "]")
-		for _, item := range strings.Split(rest[1:end], ",") {
-			args = append(args, strings.Trim(strings.TrimSpace(item), `"`))
+		for _, item := range flowItem.FindAllStringSubmatch(rest[1:end], -1) {
+			args = append(args, item[1])
 		}
 		return args
 	}
@@ -133,7 +134,7 @@ func TestDeploymentHandsTheLinkKEMOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`--from-literal=suite="$SUITE" --from-literal=link_kem="$LINK_KEM"`, `"-suite", "$SUITE", "-link-kem", "$LINK_KEM", "-ca", "$foreign"`} {
+	for _, want := range []string{`--from-literal=suite="$SUITE" --from-literal=link_kem="$LINK_KEM"`, `"-suite", "$SUITE", "-link-kem", "$LINK_KEM", "-keymem", "all,lockall", "-ca", "$foreign"`} {
 		if strings.Count(string(b), want) != 1 {
 			t.Errorf("e2e.sh: want %s once", want)
 		}
@@ -147,8 +148,11 @@ func TestDeploymentHandsTheLinkKEMOver(t *testing.T) {
 	}
 }
 
-func explicitSuite(t *testing.T, m manifest) {
+func explicitFlags(t *testing.T, m manifest) {
 	t.Helper()
+	if got := flagValue(argsOf(t, m), "-keymem"); got != "all,lockall" {
+		t.Errorf("%s: -keymem %q, want all,lockall", m.name, got)
+	}
 	if got := flagValue(argsOf(t, m), "-suite"); got != "$(JIMICHI_SUITE)" {
 		t.Errorf("%s: -suite %q, want ConfigMap environment reference", m.name, got)
 	}
@@ -192,7 +196,7 @@ func TestClientManifestsKeepTheConversation(t *testing.T) {
 			t.Fatalf("no deployment %s", c.name)
 		}
 		hardened(t, m)
-		explicitSuite(t, m)
+		explicitFlags(t, m)
 		labels := "{app: client, client: " + c.label + "}"
 		if strings.Count(m.text, labels) != 3 || !strings.Contains(m.text, "matchLabels: "+labels) {
 			t.Errorf("%s: want the labels and the selector %s", c.name, labels)
@@ -234,7 +238,7 @@ func TestRelayManifestsRunTheMailbox(t *testing.T) {
 		}
 		relays++
 		hardened(t, m)
-		explicitSuite(t, m)
+		explicitFlags(t, m)
 		if got := flagValue(argsOf(t, m), "-exit"); got != "mailbox" {
 			t.Errorf("%s: -exit %q, want mailbox", m.name, got)
 		}
@@ -266,6 +270,54 @@ func TestKindClusterKeepsTheAPIServerOnLoopback(t *testing.T) {
 	}
 	if p, err := strconv.Atoi(string(port[1])); err != nil || p < 1024 || p >= 49152 {
 		t.Errorf("apiServerPort %s, want 1024 to 49151", port[1])
+	}
+}
+
+// containerd of every node of the cluster hands an unlimited memlock limit to
+// the pods before the first relay starts under -keymem all,lockall; a node that
+// refuses stops the deployment
+func TestDeploymentLiftsTheMemlockLimit(t *testing.T) {
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	docker := `#!/usr/bin/env bash
+echo "$1 $2 ${*: -1}" >>"$DOCKER_CALLS"
+[ "$2" != "${REFUSE:-}" ]
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(docker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lift := func(env ...string) (string, error) {
+		cmd := fixture(t, bash(t), "-c", `. "$1"; . "$2"; lift_memlock`, "bash", script(t, "lib.sh"), script(t, "deploy.sh"))
+		cmd.Env = append(append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "DOCKER_CALLS="+filepath.ToSlash(calls)), env...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	const nodes = "JIMICHI_HEALTHY_NODES=jimichi-control-plane\njimichi-worker"
+	if out, err := lift(nodes); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	got, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "exec jimichi-control-plane jimichi-control-plane\nexec jimichi-worker jimichi-worker\n"; string(got) != want {
+		t.Fatalf("docker calls %q, want %q", got, want)
+	}
+	if out, err := lift(nodes, "REFUSE=jimichi-control-plane"); err == nil || !strings.Contains(out, "on jimichi-control-plane could not be lifted") {
+		t.Fatalf("a node that refuses: %v: %s", err, out)
+	}
+	if out, err := lift("JIMICHI_HEALTHY_NODES="); err == nil || !strings.Contains(out, "no nodes") {
+		t.Fatalf("no nodes: %v: %s", err, out)
+	}
+
+	raw, err := os.ReadFile(script(t, "e2e.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	at := strings.Index(text, "\nlift_memlock || exit 1\n")
+	if at < strings.Index(text, "\ndeployment_barrier\n") || at > strings.Index(text, "\nkubectl apply -f deploy/base/relay.yaml ") || at < 0 {
+		t.Fatal("e2e.sh: want lift_memlock after the barrier, which names the nodes, and before the relays")
 	}
 }
 
@@ -404,7 +456,7 @@ func TestVaultOverlayIsBasePlusTheVault(t *testing.T) {
 			t.Errorf("%s: the overlay differs from deploy/base beyond the vault:\n%s\nwant:\n%s", name, got, want)
 		}
 		confined(t, m, confinement(m))
-		explicitSuite(t, m)
+		explicitFlags(t, m)
 		labels := "{app: client, client: " + c + "}"
 		if strings.Count(m.text, labels) != 3 || !strings.Contains(m.text, "matchLabels: "+labels) {
 			t.Errorf("%s: want the labels and the selector %s", name, labels)

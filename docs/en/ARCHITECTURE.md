@@ -895,7 +895,9 @@ Start order:
    peak a client without a container holds about 19 locked pages (the circuit and its link about 9, the
    identity and F 2, a handshake up to 5, the ratchet up to 3), about 22 on c25519 while a hybrid entry
    link is rebuilt, and the bound is set by the client with
-   a container.
+   a container. With `-keymem all,lockall`, as in the manifests, the client locks all memory of the
+   process even before this check and does not start unless RLIMIT_MEMLOCK is unlimited (section
+   "Deployment").
 2. The suite, the KEM of the link with a trial round, the check of the flags, the anchor.
 3. The fetch capability F, 16 random bytes drawn straight into secmem, not all zero, and the
    identity: a static agreement key from GenerateEphemeral in secmem and a card with the mailbox
@@ -1281,10 +1283,9 @@ Setup takes one control cell of the same 512 bytes, with no extra round trips.
   is dropped before the key agreement and takes no tag.
 - The cache protects only because the tags and the onion key go together: a released key takes
   its tags with it, and a restart clears both. The onion key therefore lives only in process
-  memory, and the node writes it to no file. Memory locking covers its secmem buffer only: the
-  copies the libraries leave on the Go heap (CRYPTO, known gaps) can be paged out to disk on a
-  host with swap. Locking all process memory is planned
-  ([#36](https://github.com/jimichi-org/jimichi/issues/36)). The node signing key only signs the
+  memory, and the node writes it to no file. Under lockall, the default of a node, the copies the
+  libraries leave on the Go heap (CRYPTO, known gaps) stay out of swap too; without it only the
+  secmem buffer is locked. The node signing key only signs the
   descriptor that carries it and takes no part in the layer agreement itself.
 
 An empty next address marks the exit node. The exit has no next link, so the field for its
@@ -2520,13 +2521,23 @@ is indistinguishable from it.
   the other relays stay at zero, which scripts/e2e.sh checks. There are no volumes, the root
   filesystem is read-only, the user is 65532, seccomp is RuntimeDefault and every capability is
   dropped. IPC_LOCK is not added: an added capability has no effect in a process whose uid is not
-  0, so mlock works within RLIMIT_MEMLOCK. The images have imagePullPolicy Never: a node runs only
-  what scripts/e2e.sh loaded into it. Relays and clients resolve full names with ndots:1.
+  0, so a pod locks memory within its RLIMIT_MEMLOCK. The images have imagePullPolicy Never: a node
+  runs only what scripts/e2e.sh loaded into it. Relays and clients resolve full names with ndots:1.
 - deploy/kind sets networking.dnsSearch to the empty list: the nodes and their pods take no search
   domain from the host. kind reads it when it creates a cluster, so on an earlier cluster it takes
   effect after make down and make up.
 - The Dockerfile has no cache mounts: modules and compiled packages stay in the layers of the
   build, and `go mod verify` holds the modules to their checksums in the step that compiles them.
+- Memory locking: a node by default and every pod of the manifests run with `-keymem all,lockall`
+  (CRYPTO, "Memory") and need an unlimited RLIMIT_MEMLOCK. At its start the process sets the policy,
+  disables dumps and locks its memory before the first key and the first port; under a finite limit it
+  refuses with code 1. A pod spec has no field for this limit, a pod inherits it from containerd. The
+  nodes of kind get the limit of Docker, 8 MiB on many Linux hosts, so scripts/e2e.sh lifts it for
+  containerd on every node before it deploys and leaves a systemd drop-in with
+  `LimitMEMLOCK=infinity`; a node without a limit is left as it is. Another cluster needs the same
+  drop-in, Docker needs `--ulimit memlock=-1`. The start line of a relay says `lockall=on`, and e2e
+  checks it. scripts/swapcheck.sh checks the measure on one node in a cgroup short of memory, with a
+  control without lockall.
 - The client image is built with GOEXPERIMENT=runtimesecret (`--build-arg
   GOEXPERIMENT=runtimesecret`, make images, scripts/redeploy.sh, CI), the relay image without: a
   relay has no work under secmem.Secret, and a runtime with the experiment would check the mode at
@@ -2634,9 +2645,8 @@ is indistinguishable from it.
   is untouched; 3 deploy/base could not be restored. make redeploy does not remove the PVCs of the
   overlay; make vault-demo removes them at its start and at its end.
 - The manifests hold no Secret at all: node keys are created in process memory and a node stores
-  them nowhere else, in no Secret, volume or file. Only the secmem buffers are locked: the copies
-  the libraries keep on the heap are not, and whether those reach swap depends on the host
-  ([#36](https://github.com/jimichi-org/jimichi/issues/36)). The public anchor is in ConfigMap
+  them nowhere else, in no Secret, volume or file. Under lockall no page of a node or a client is
+  written to swap. The public anchor is in ConfigMap
   jimichi-ca and suite selection in ConfigMap jimichi-config; neither holds secrets.
 - The CA runs outside the cluster: `jimichi enroll` (cmd/jimichi) through scripts/enroll.sh on the
   operator's machine or the CI runner.

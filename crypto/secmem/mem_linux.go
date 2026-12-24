@@ -66,6 +66,26 @@ func HardenProcess() error {
 	return nil
 }
 
+// without MCL_ONFAULT the kernel would bring in every page of the address space
+// the runtime reserves, several times what the process uses
+func lockProcess() error {
+	var lim unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_MEMLOCK, &lim); err != nil {
+		return fmt.Errorf("%w: getrlimit(RLIMIT_MEMLOCK): %w", ErrLockAll, err)
+	}
+	if lim.Max != unix.RLIM_INFINITY {
+		return fmt.Errorf("%w: RLIMIT_MEMLOCK is %d bytes, need unlimited; raise it (docker --ulimit memlock=-1, LimitMEMLOCK=infinity) or pass -keymem all", ErrLockAll, lim.Max)
+	}
+	lim.Cur = lim.Max
+	if err := unix.Setrlimit(unix.RLIMIT_MEMLOCK, &lim); err != nil {
+		return fmt.Errorf("%w: setrlimit(RLIMIT_MEMLOCK): %w", ErrLockAll, err)
+	}
+	if err := unix.Mlockall(unix.MCL_CURRENT | unix.MCL_FUTURE | unix.MCL_ONFAULT); err != nil {
+		return fmt.Errorf("%w: mlockall: %w", ErrLockAll, err)
+	}
+	return nil
+}
+
 func MemlockBudget() (uint64, error) {
 	var lim unix.Rlimit
 	if err := unix.Getrlimit(unix.RLIMIT_MEMLOCK, &lim); err != nil {
