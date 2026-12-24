@@ -23,7 +23,7 @@ const (
 	loadLateMax  = 2.0
 )
 
-var loadSets = []string{"main", "rates", "paced", "cover", conversationTopology, "silent", "events"}
+var loadSets = []string{"main", "rates", "paced", "cover", conversationTopology, "silent", "events", traceSet}
 
 // stand-ins for tests
 var (
@@ -43,7 +43,7 @@ type loadFlags struct {
 func (f loadFlags) check(set string, explicit map[string]bool) (lo, hi float64, clock bool, err error) {
 	for name := range explicit {
 		if (name == "host-load" || name == "host-clock" || strings.HasPrefix(name, "load-")) && !slices.Contains(loadSets, set) {
-			return 0, 0, false, errors.New("-host-load and -load-* require -set main, rates, paced, cover, conversation, silent or events")
+			return 0, 0, false, errors.New("-host-load and -load-* require -set main, rates, paced, cover, conversation, silent, events or trace")
 		}
 	}
 	if f.clock != "" {

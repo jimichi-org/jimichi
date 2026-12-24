@@ -121,7 +121,8 @@ func TestReportsWithoutArrivalsKeepTheirBytes(t *testing.T) {
 		hash string
 		size int
 	}{
-		{"row", row, "289a273e9bd63f9dc32c6dbdd09821df910ba880baacf5958b7389e38f0944ed", 2324},
+		{"row", row, "3b52030c14524029d27ca923f6b734cf0737a4b1e84546b8632f452f172beb31", 2520},
+		{"row without the timing attacks", timingLines.ReplaceAll(row, nil), "289a273e9bd63f9dc32c6dbdd09821df910ba880baacf5958b7389e38f0944ed", 2324},
 		{"detail", det, "692c72340be8d0f643a36df8ac7edd8e11b79e488855565e4d6230dac6d1f4f3", 1149},
 	} {
 		if got := sha(c.b); got != c.hash || len(c.b) != c.size {

@@ -62,6 +62,9 @@ func tagKeys(t reflect.Type, prefix string, seen map[reflect.Type]bool) []string
 
 var linkKEMLine = regexp.MustCompile(`(?m)^ *"link_kem": "none",\n`)
 
+// the attacks on frame times, in a row and in a line of the summary
+var timingLines = regexp.MustCompile(`(?m)^ *"(auc_lag|top1_lag|auc_tick|auc_tick_lag|auc_lag_median|auc_tick_median|auc_tick_lag_median|(auc_)?(lag|tick|tick_lag)_(undefined_pairs|runs))": [^\n]*,\n`)
+
 // the summary of the modes plan as a function of its rows, in the bytes of the
 // report, for the rows of TestCoverSummaryKnownAnswer. Go may fuse a multiply
 // and an add on other architectures, so the bytes are held on amd64 only

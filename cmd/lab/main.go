@@ -119,6 +119,7 @@ type result struct {
 	AUCZeroOffset *float64 `json:"auc_zero_offset"`
 	// the AUC with the exit trace shifted further by the mean wait of the node measures, null without them; claims on those measures rest on it
 	AUCNodeOffset *float64 `json:"auc_node_offset"`
+	timingRow
 	arrivalRow
 	netStatic
 	netRun
@@ -246,7 +247,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	binList := fs.String("bins", "100ms", "comma-separated observation windows, each scored on the same runs")
 	repeats := fs.Int("repeats", 1, "runs per configuration")
 	out := fs.String("out", "artifacts", "directory for the json report")
-	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, and one level of exponential delay at the relays, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, with -cover-plan clock, relays on their own clocks, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, circuit setup, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of -bench-packages, conversation: block 1, two entry links of one conversation through a mailbox, silent: the flow distinguisher, forward gaps of silent flows against talking ones at add-1x and fixed-2x, events: block 2, one cut link or none, and the other end of its circuit named by openings, closings and frames; -repeats counts blocks of three runs")
+	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, and one level of exponential delay at the relays, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, with -cover-plan clock, relays on their own clocks, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, circuit setup, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of -bench-packages, conversation: block 1, two entry links of one conversation through a mailbox, silent: the flow distinguisher, forward gaps of silent flows against talking ones at add-1x and fixed-2x, events: block 2, one cut link or none, and the other end of its circuit named by openings, closings and frames, -repeats counts its blocks of three runs, trace: records the frame times of runs of paced levels, shuffled in each repeat, and scores nothing, flow: exports recorded traces for a trained attack, no traffic")
 	peerRate := fs.Duration("peer-rate", 200*time.Millisecond, "conversation set: request period of side A; side B fetches at this or twice it")
 	markReplay := fs.String("mark-replay", "", "mark set: replay a mark-v1 observation JSONL without truth")
 	rev := fs.String("rev", "unknown", "code revision recorded in every row")
@@ -288,7 +289,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	benchPkgs := fs.String("bench-packages", defaultBenchPackages, "bench set: packages every call must hold, out of relay, wire, link, crypto/suite, e2e")
 	benchGrace := fs.Duration("bench-grace", 22*time.Minute, "bench set: time a node holds two onion keys per rotation")
 	benchRotate := fs.Duration("bench-rotate", time.Hour, "bench set: onion key rotation period")
-	hostLoad := fs.String("host-load", "", "main, rates, paced, cover, conversation, silent and events sets: the hostload-v1 record of scripts/hostload.ps1, read after the last run")
+	hostLoad := fs.String("host-load", "", "main, rates, paced, cover, conversation, silent, events and trace sets: the hostload-v1 record of scripts/hostload.ps1, read after the last run")
 	hostClock := fs.String("host-clock", "", "with -host-load: lo,hi, the bounds in seconds of the VM clock minus the host clock, from the probe of scripts/sweep.sh")
 	loadMaxGuest := fs.Float64("load-max-guest", 0.25, "foreign cores in the guest's quiet windows that flag a run")
 	loadMaxHost := fs.Float64("load-max-host", 4.0, "foreign cores of the host in any interval of the record over the run that flag it")
@@ -301,6 +302,14 @@ func command(args []string, stdout, stderr io.Writer) int {
 	netList := fs.String("net", "lan", "network profiles, a comma list of lan, wan30 and wan100 run in turn within each repeat; main, rates and paced take several, cover and perf one; profiles other than lan act only inside scripts/netem.sh lab-up")
 	arrivals := fs.Duration("arrivals", 0, "main, rates and paced sets: with a positive span, at most 1m, every client arrives at a random moment of it instead of after the one before, the opening and closing of every link go into the rows, and the attack on the openings is scored next to the one on cells; the method takes 10s")
 	kemFlag := fs.String("link-kem", "none", "main, rates, paced, cover, conversation, silent and perf sets: the KEM of every link, none, the classical link of the recorded series, or mlkem1024, c25519 only; perf also takes none,mlkem1024, both in each repeat")
+	traces := fs.Bool("traces", false, "main, rates and paced sets: write the frame times of every run to traces-<stamp>.jsonl.gz and its index trace-<stamp>.json; the other reports stay as they are")
+	levelNames := fs.String("levels", "none,fixed-70ms,relay-70ms,both-70ms", "trace set: levels of the paced set, a comma list")
+	firstRepeat := fs.Int("first-repeat", 0, "trace set: number of the first of the -repeats repeats, to go on after a stop")
+	tracePilot := fs.Bool("trace-pilot", false, "trace set: mark the runs as a pilot, which may come from a tree that is no commit and enters a pilot plan alone")
+	flowPhase := fs.String("flow-phase", "", "flow set: fit, export the runs to train and to choose on, or test, export the runs recorded after the model was frozen, without their truth")
+	flowPlanPath := fs.String("flow-plan", "", "flow set: the plan of the series, required by the fit phase; the test phase reads the copy that one left, and another plan given here is refused")
+	flowTraces := fs.String("flow-traces", "", "flow set: a comma list of traces-<stamp>.jsonl.gz")
+	flowWork := fs.String("flow-work", "", "flow set: a directory under artifacts, shared/ for the attacker and private/ for the truth")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			_, _ = io.Copy(stderr, &parseOutput)
@@ -315,6 +324,10 @@ func command(args []string, stdout, stderr io.Writer) int {
 	}
 	explicit := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if err := checkTraceFlags(*set, explicit, fs.NArg()); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
 	for name := range explicit {
 		if strings.HasPrefix(name, "perf-") && *set != "perf" {
 			fmt.Fprintf(stderr, "-%s requires -set perf\n", name)
@@ -482,6 +495,21 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return deny(scenarioSteps, *suiteName, *rev, *out, stdout, stderr)
 	}
 
+	if *set == flowSet {
+		return flowCommand(flowFlags{phase: *flowPhase, plan: *flowPlanPath, traces: *flowTraces, work: *flowWork, rev: *rev, revGiven: explicit["rev"]}, stdout, stderr)
+	}
+	if *set == traceSet {
+		f := traceFlags{levels: *levelNames, flows: *flows, hops: *hops, repeats: *repeats, first: *firstRepeat,
+			duration: *duration, send: *send, seed: *seed, pilot: *tracePilot, rev: *rev, out: *out, load: ld}
+		if !explicit["flows"] {
+			f.flows = traceFlows
+		}
+		if !explicit["duration"] {
+			f.duration = traceDuration
+		}
+		return traceCommand(f, stdout, stderr)
+	}
+
 	if *set == "silent" && !explicit["flows"] {
 		*flows = 10
 	}
@@ -553,6 +581,14 @@ func command(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "%-11s %6s %6s %11s %8s %24s %7s %6s %7s %9s %9s\n",
 		"traffic", "bin", "cells", "multiplier", "relay-x", "auc [95% ci]", "tpr@1%", "top1", "drops", "p50", "p95")
 
+	var tw *traceWriter
+	var tracesFailed error
+	if *traces {
+		if tw, err = newTraceWriter(*out, stamp); err != nil {
+			fmt.Fprintf(stderr, "traces: %v\n", err)
+			return 1
+		}
+	}
 	kernel := kernelRelease()
 	order := 0
 	for _, sl := range runOrder(*seed, len(variants), *repeats, *orderName == "shuffled") {
@@ -577,6 +613,14 @@ func command(args []string, stdout, stderr io.Writer) int {
 			}
 			ld.after(lr)
 			after := loadavg()
+			// the series outlives its traces: its rows are in memory alone
+			if tw != nil && tracesFailed == nil {
+				row := traceRowOf(cfg, run, nr, p.profile.Name)
+				row.Traffic, row.Repeat, row.BaseSeed, row.Rev, row.OrderIndex = v.label, r, *seed, *rev, order
+				if tracesFailed = tw.add(row, lr); tracesFailed != nil {
+					fmt.Fprintf(stderr, "traces: %v; the runs from %d on go without them\n", tracesFailed, order)
+				}
+			}
 			static := staticOf(p.profile, cfg.Hops)
 			if nr.NetSetupFailed {
 				fmt.Fprintf(stderr, "%s: a flow could not be set up under %s, the run is counted as broken\n", v.label, p.profile.Name)
@@ -609,8 +653,10 @@ func command(args []string, stdout, stderr io.Writer) int {
 			if nr.NetMismatch {
 				fmt.Fprintf(stderr, "%s: the profile %s did not act on the run (%s), it is left out\n", v.label, p.profile.Name, nr.NetMismatchReason)
 			}
+			timing := timingOf(run)
 			for _, bin := range bins {
 				res, d := analyse(run, v.label, bin)
+				res.timingRow = timing
 				res.Repeat, res.BaseSeed, res.Rev = r, *seed, *rev
 				res.GOOS, res.NumCPU, res.GOMAXPROCS = runtime.GOOS, runtime.NumCPU(), runtime.GOMAXPROCS(0)
 				res.LoadBefore, res.LoadAfter, res.Kernel, res.OrderIndex = before, after, kernel, order
@@ -633,14 +679,16 @@ func command(args []string, stdout, stderr io.Writer) int {
 	for i := range results {
 		results[i].loadMark = results[i].lrun.mark
 	}
-	if err := write(stdout, *out, "detail-"+*set+"-"+stamp, details); err != nil {
-		fmt.Fprintf(stderr, "detail: %v\n", err)
-		return 1
+	// a report that has no room is no reason to lose the smaller ones after it
+	lost := false
+	save := func(what, kind string, v any) {
+		if err := tw.report(stdout, *out, kind+"-"+*set+"-"+stamp, v); err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", what, err)
+			lost = true
+		}
 	}
-	if err := write(stdout, *out, "correlation-"+*set+"-"+stamp, results); err != nil {
-		fmt.Fprintf(stderr, "report: %v\n", err)
-		return 1
-	}
+	save("detail", "detail", details)
+	save("report", "correlation", results)
 	lines := inSetOrder(results, variants)
 	sum := summarise(lines, *base)
 	if setup := ld.setup(); setup != nil {
@@ -650,15 +698,15 @@ func command(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	printSummary(stdout, sum, nc.explicit)
-	if err := write(stdout, *out, "summary-"+*set+"-"+stamp, sum); err != nil {
-		fmt.Fprintf(stderr, "summary: %v\n", err)
-		return 1
-	}
+	save("summary", "summary", sum)
 	if len(profiles) > 1 {
-		if err := write(stdout, *out, "compare-"+*set+"-"+stamp, compare(lines)); err != nil {
-			fmt.Fprintf(stderr, "compare: %v\n", err)
-			return 1
-		}
+		save("compare", "compare", compare(lines))
+	}
+	if tw != nil && !tw.finished(stdout, stderr, ld) {
+		lost = true
+	}
+	if tracesFailed != nil || lost {
+		return 1
 	}
 	return 0
 }
@@ -708,6 +756,7 @@ type summary struct {
 	TCPRetransRatio *float64 `json:"tcp_retrans_ratio_median"`
 	AUCZeroOffset   *float64 `json:"auc_zero_offset_median"`
 	AUCNodeOffset   *float64 `json:"auc_node_offset_median"`
+	timingSummary
 	arrivalSummary
 
 	TrueRank        *float64     `json:"true_rank_median"`
@@ -857,6 +906,7 @@ func summariseLines(rows []result, base float64) []summary {
 		s := summary{Topology: g[0].Topology, Suite: g[0].Suite, LinkKEM: k.kem, NetNetns: k.netns, NetProfile: k.profile, NetDelay: g[0].NetDelay,
 			NetJitter: g[0].NetJitter, NetLoss: g[0].NetLoss, Traffic: k.traffic, Bin: k.bin, Runs: len(g), arrivalSummary: arrivalSummary{Arrivals: g[0].Arrivals}}
 		var auc, top, mult, relay, p50, ranks, retrans, zero, node, conns, both []float64
+		var timing []timingRow
 		var counts []float64
 		countsDefined := true
 		var pooled []metrics.Score
@@ -898,6 +948,7 @@ func summariseLines(rows []result, base float64) []summary {
 			if r.AUCNodeOffset != nil {
 				node = append(node, *r.AUCNodeOffset)
 			}
+			timing = append(timing, r.timingRow)
 			if r.Connections != nil {
 				conns = append(conns, r.Connections.AUC)
 			}
@@ -936,6 +987,7 @@ func summariseLines(rows []result, base float64) []summary {
 		if len(node) > 0 {
 			s.AUCNodeOffset = opt(metrics.Median(node))
 		}
+		s.timingSummary = timingMedians(timing)
 		s.Connections, s.Both = spreadOf(conns), spreadOf(both)
 		s.TrueRank = opt(metrics.Median(ranks))
 		// H is pooled over runs and not taken over one run (EXPERIMENT)
@@ -997,6 +1049,9 @@ func printSummary(w io.Writer, sum []summary, explicit bool) {
 		}
 		if s.AUCNodeOffset != nil {
 			note += fmt.Sprintf("  node-offset auc %.3f", *s.AUCNodeOffset)
+		}
+		if s.AUCLag != nil {
+			note += fmt.Sprintf("  lag auc %.3f", *s.AUCLag)
 		}
 		if s.Connections != nil && s.Both != nil {
 			note += fmt.Sprintf("  connections auc %.3f, with cells %.3f", s.Connections.Median, s.Both.Median)

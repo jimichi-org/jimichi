@@ -1013,8 +1013,14 @@ English | [Русский](../ru/LIMITATIONS.md)
   correlation, on the forward direction only. The windows of the last link are shifted by the nominal
   network delay, zero on the bare loopback, and for auc_node_offset further by the mean delay the
   measures of the nodes add (EXPERIMENT, block 1); the attack does not search for the shift. Replies
-  cross the same links and are not scored. An AUC near 0.5 says that this attack fails, not that a stronger one would:
+  cross the same links and are not scored. An AUC near 0.5 says that this attack fails, not that another one would;
   a learned correlator ([#67](https://github.com/jimichi-org/jimichi/issues/67)) remains planned.
+  On fixed-* the baseline window attack understates linking by construction: the nodes forward at once,
+  and a window blurs the constant lag between an entry frame and an exit frame. The lag attack sees it,
+  field auc_lag. The published fixed-* rows predate it and read as a lower bound. Whether that holds
+  for nodes with a delay and no clock (delay-70ms) is open until a series. For nodes on their own
+  clocks neither the lag attack nor the learned correlator is claimed to be stronger than the baseline:
+  the first can tie all pairs there, the second is not measured.
   The separate implemented timing-mark experiment (`cmd/lab -set mark`, EXPERIMENT block 2)
   delays one encrypted client-entry connection and scores completed frames into relay 3.
   It uses a known epoch, common loopback clock, six candidates and a fixed code/lag search.

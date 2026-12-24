@@ -2487,7 +2487,8 @@ A valid certificate alone does not add a roster position: the operator chooses n
 
 Only cmd/lab writes to artifacts/, as JSON reports: rows that carry the run configuration, the seeds
 and the code revision (`correlation-*.json`, `paths-*.json`, `cells-cover-*.json`, `perf-*.json`), the frame counts
-per window and the score matrix of the first repeat (`detail-*.json`), the descriptive comparison of network profiles with lan (`compare-*.json`), and the medians across the
+per window and the score matrix of the first repeat (`detail-*.json`), the moments of the frames of every run with their index
+(`traces-*.jsonl.gz`, `trace-*.json`, only with `-traces` and from the trace set; EXPERIMENT, "Recorded traces"), the descriptive comparison of network profiles with lan (`compare-*.json`), and the medians across the
 repeats in which no circuit closed and no node limit acted (`summary-*.json`; `summary-cover-*.json`
 leaves out runs whose labels disagree as well, `summary-perf-*.json` noisy and stalled runs too;
 on an abort failure.error carries the stderr of the child node or of the heartbeat up to 64 KiB
@@ -2568,7 +2569,7 @@ statistical conditions and model-release limits.
 | lab/cputime | processor time of the whole process (getrusage, GetProcessTimes on Windows), one reader for lab/perf, lab/scenario and cmd/lab | standard library only |
 | lab/perf | one relay of the harness in a child process on pinned CPUs and a heartbeat process on the reserved CPU, snapshots of aggregated counters, processor time, load on the host CPUs, the kernel's time accounting | lab, lab/cputime, lab/metrics, relay, client, crypto, crypto/secmem, crypto/suite |
 | lab/nodeview | own child relay/client observations, isolated prediction/evaluation, bounded RAM capture, aggregate reports | lab, lab/metrics, client, conversation, crypto, crypto/secmem, e2e, internal/verify, link, mailbox, pki, relay, wire |
-| lab/metrics | correlation scores, AUC and its bootstrap interval, traffic multiplier and latency percentiles, rates, goodput, core-nanoseconds per cell, foreign cores by idle time and the noise verdict, foreign cores of the host from its record, the host clock window and the load mark, the stall meter of the heartbeat, timer lateness, pooled rank correlation, share of compromised chains, cell features, discriminant, KS and TV, degrees of anonymity, container area features, D1 and password search time | standard library only |
+| lab/metrics | scores of correlation, lag and tick lateness, AUC and its bootstrap interval, traffic multiplier and latency percentiles, rates, goodput, core-nanoseconds per cell, foreign cores by idle time and the noise verdict, foreign cores of the host from its record, the host clock window and the load mark, the stall meter of the heartbeat, timer lateness, pooled rank correlation, share of compromised chains, cell features, discriminant, KS and TV, degrees of anonymity, container area features, D1 and password search time | standard library only |
 | lab/scenario | experiments that act on the system: a recipient forging a conversation of the end-to-end layer with the production session (Genuine, Forge, Verify, a recording and injecting provider wrapper), run by `cmd/lab -set deny`; block 5 on the client container (a sample through vault and vault/profile, controls, trace, integrity, cost), run by `cmd/lab -set vault` | crypto, crypto/secmem, e2e, lab/cputime, lab/metrics, mailbox, noise, vault, vault/profile |
 | lab/report | an empty package reserved for a report writer; today cmd/lab writes the reports | nothing yet |
 | web | planned: testbed dashboard ([#21](https://github.com/jimichi-org/jimichi/issues/21)); an empty package today | nothing yet |
