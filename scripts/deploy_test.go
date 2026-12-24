@@ -374,6 +374,19 @@ func TestRelayManifestsRunTheMailbox(t *testing.T) {
 	}
 }
 
+// scripts/e2e.sh and scripts/checks.sh read exact counters of every relay, and
+// a relay tells none unless it is asked to
+func TestRelayManifestsTellExactCounters(t *testing.T) {
+	for _, m := range manifests(t, "relay.yaml") {
+		if m.kind != "Deployment" {
+			continue
+		}
+		if got := flagValue(argsOf(t, m), "-counters"); got != "exact" {
+			t.Errorf("%s: -counters %q, want exact", m.name, got)
+		}
+	}
+}
+
 var (
 	apiAddress = regexp.MustCompile(`(?m)^  apiServerAddress:\s*(\S+)\s*$`)
 	apiPort    = regexp.MustCompile(`(?m)^  apiServerPort:\s*(\d+)\s*$`)

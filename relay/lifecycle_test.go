@@ -519,6 +519,27 @@ func TestStopAndStartUnderTheSameKeys(t *testing.T) {
 	})
 }
 
+func TestOpenCircuits(t *testing.T) {
+	onSuites(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		entry, exit := helper(t, p, Config{}), helper(t, p, Config{Deliver: echo})
+		var circuits []*client.Client
+		for want := 1; want <= 3; want++ {
+			cl := dialOver(t, p, entry.node(), exit.node())
+			roundTrip(t, cl)
+			circuits = append(circuits, cl)
+			if a, b := entry.r.OpenCircuits(), exit.r.OpenCircuits(); a != want || b != want {
+				t.Fatalf("%d circuits at the entry and %d at the exit, want %d", a, b, want)
+			}
+		}
+		for left := 2; left >= 0; left-- {
+			_ = circuits[left].Close()
+			waitUntil(t, "a closed circuit gone from both nodes", teardownLimit, func() bool {
+				return entry.r.OpenCircuits() == left && exit.r.OpenCircuits() == left
+			})
+		}
+	})
+}
+
 // a closed relay that is served again turns the first connection away and
 // returns, and makes no key for it
 func TestServeAfterClose(t *testing.T) {

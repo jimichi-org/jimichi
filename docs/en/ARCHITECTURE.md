@@ -667,7 +667,7 @@ put, so it links the two circuits of one conversation. It cannot read the record
 Counters (aggregates): mailbox_requests, mailbox_queues, mailbox_records, mailbox_bindings,
 mailbox_puts, mailbox_put_full, mailbox_put_refused, mailbox_fetches, mailbox_hits,
 mailbox_expired, mailbox_evicted, mailbox_bad. They appear only in /stats on loopback and only
-with -exit mailbox, never in the stdout line once a minute: stdout goes to the kubelet logs on
+with -exit mailbox together with -counters exact, never in the stdout line: stdout goes to the kubelet logs on
 the node's disk, and the number of queues and records would show pending messages.
 
 ### Conversation
@@ -1753,12 +1753,69 @@ set to -1 itself.
 - Refusals and expired deadlines are added to the aggregated counters, without addresses or
   identifiers.
 - A node ends with status 2, before it makes a key, on a command line with an argument that is not
-  a flag, on a negative -period, -delay or -log-every, on a -sandbox level it does not know, and on a
+  a flag, on a negative -period, -delay or -log-every, on a -sandbox level or a -counters mode it does not know, and on a
   -queue, -setup-cache, burst or rate outside its range, for -link-frame-rate also below 1.25 frames per -period. The message names the
   flag, or the place of the stray argument.
 - A temporary accept error, such as running out of file descriptors, is retried with a pause from
   5 ms doubling up to 1 s. If accepting stops for good, the node exits with an error and the
   orchestrator restarts it; the health check reports ready only while the node accepts.
+
+## Node counters
+
+A node keeps exact sums in memory only. What it tells about them is set by -counters; the start line
+names the mode (`counters=`).
+
+| -counters | stdout | /stats on loopback |
+|---|---|---|
+| off, the default | nothing about traffic | the state of the node: counters (the mode), cert, roster, peers, peers_refused, onion_epoch, onion_rotate_failed |
+| coarse | one line at the end of every full 24 h | the state and the same line as fields for the last full 24 h |
+| exact, for a testbed only | a warning at start and every counter but those of the mailbox once per -log-every | the state and every counter at the moment of the request |
+
+- The state is there in every mode: it follows from enrollment, the other nodes, the clock and the
+  resources of the process. Open circuits use up two of these, and a node that has run out of either
+  shows it in every mode:
+  - locked memory: every circuit holds locked pages, and without them a rotation fails.
+    onion_rotate_failed then grows, onion_epoch stands still and stdout gets the line "onion key
+    rotation: ...". The epoch in the published descriptor stands still too, and the info port serves
+    it to the network. The pages the node keeps in reserve for the next key make this unlikely but do
+    not rule it out. lockall, on by default, needs an unlimited RLIMIT_MEMLOCK; without it a finite
+    limit can run out;
+  - file descriptors: every circuit holds one or two, so with the default 512 links a limit of 1024
+    can run out. The node then accepts no connection on any port and cannot ask the other nodes: peers
+    can fall, and stdout can get "peer ...: descriptor: ..." or "peer ...: mirror: ...", as when the
+    other node is down. The failed accepts themselves are not printed.
+- The fields of coarse: period; circuits, the fewest circuits open at once, sampled once a minute;
+  frames, the frames sent, cells and padding in one sum; refused, refusals by the limits and the
+  roster; broken, circuits closed for a failure. Delivered, delayed and dropped cells, mirror requests
+  and the mailbox counters are not told in this mode: next to frames they would give the share of real
+  cells, the entry or the exit.
+- A bin stands in place of a number: 0-127, 128-511, 512-2047 and so on, each starting four times
+  higher than the one before. If any sample of the period found fewer than 128 open circuits, only
+  circuits=0-127 is told and the other fields are left out: the sums cover the whole period, the quiet
+  hours too. A node starts with no circuits, so its first period is always told this way. A drop
+  between two samples goes unseen.
+- An unfinished period is never told, not even when the node stops, and /stats does not change between
+  the ends of periods: the bin of the running period, polled often, would show the moment a sum
+  crossed an edge.
+- The threshold counts circuits open at once, not those set up over the period: one client that
+  rebuilds its circuit all day sets up many and holds one.
+- Under the default limits one address holds at most 32 links with one circuit each, so at an entry 128
+  circuits come from at least four client addresses. Past the entry the addresses are those of the
+  preceding relays: one client address with 32 circuits through each of four entries can reach the
+  threshold at a common middle node or exit.
+- scripts/stats.sh, scripts/e2e.sh and scripts/checks.sh read exact counters, so the testbed manifest
+  sets exact explicitly. The lab harness runs relays in its own processes and takes the counters
+  straight from them, without cmd/relay and without this flag.
+
+The default is off and not coarse because only its property does not depend on the number of users: while
+locked memory and file descriptors suffice, the output of the node is the same whoever sends through it
+and however much. Bins and a threshold do not give that: the threshold counts circuits, not people, and a
+party that keeps 128 circuits of its own open for the whole period lifts it, while a sum at the edge of a
+bin changes with a single circuit. coarse is left for an operator who needs the load of the node and accepts that
+remainder. There is no noise on purpose: it guarantees something only if the contribution of one user is
+bounded, and a node does not tell users apart and cannot bound it; besides, reports of different days
+add up and the noise averages out. Its guarantee cannot be given as a number, so it does not count as a
+measure.
 
 ## Node sandbox
 
@@ -2361,7 +2418,7 @@ What happens on detection:
 | X leaves the mirror, the proof enters | publish | the item becomes `{"addr":...,"proof":[lo,hi]}`; the mirror is re-encoded at once; until is computed from bundles only |
 | X is not fetched again | the refresh of the entries and the draw skip refused peers | nothing X serves would be taken |
 | one log line | `peer <roster addr>: refused: <rule text>` | one of seven fixed texts; never a byte X sent |
-| counters | peers_refused (the current number), peer_mirror_requests (GET /descriptors/peer answered) | in /stats and in the counters line; peers does not count a refused peer |
+| counters | peers_refused (the current number), peer_mirror_requests (GET /descriptors/peer answered) | peers_refused in /stats in every mode, peer_mirror_requests there with -counters exact, both in the counters line; peers does not count a refused peer |
 | how long | until the process ends | the identity cannot change under this anchor without a restart of everything |
 
 A node that reads a proof in a peer's mirror verifies both bundles itself (pki.VerifyConflict) and
@@ -2478,7 +2535,7 @@ A valid certificate alone does not add a roster position: the operator chooses n
 | Source | Data |
 |---|---|
 | client | on the testbed the -peer clients: the lines of subsection "The -peer client", that is the round-trip time of every own message through the mailbox, every minute the state and the counters of the conversation, ends and rebuilds of the circuit by class only, the hashes of the own and of the pinned card, with no path, address, text or key; with -vault no card hash, role, counters line or round-trip line, which GET /status of the admin port gives instead (subsection "The -peer client with a container"). In the lab harness, per run: the round-trip time of every message whose echo came back, matched by flow and sequence number, the number of messages a constant-rate schedule dropped, the number left unanswered, the number of clients that refused a reply or a link frame, and per flow whether and when its circuit closed; in the block 7 set also, for every data cell, whether it carries a message, from a wrapper of the client's provider (EXPERIMENT, block 7), a labelling the relays and the observer never see |
-| relay | aggregated counters on stdout once a minute and on loopback on request: accepted, forwarded, delivered, dropped, padding, delayed by the delay stage and of those held by the cell ahead (delayed, delay_held), closed circuits, refusals by limit, links closed for opening no circuit within their frames (refused_no_circuit), frames that waited for the rate of their link (slowed_frames), setups refused for an address outside the roster (refused_extend), setups whose next node did not finish the link handshake (failed_extend), link handshakes the node itself could not carry through (failed_local), expired deadlines, expired circuits, accept retries, state of the installed certificate (cert: none, valid, expired), roster size and peers with a valid cached descriptor (roster, peers), requests answered on the info port for the node's descriptor and for the mirror (descriptor_requests, mirror_requests), mirror requests answered to peers and peers refused by a proof of inconsistency (peer_mirror_requests, peers_refused), connections to the info port closed over its limits (refused_info), the epoch of the onion key and the failed attempts to rotate it (onion_epoch, onion_rotate_failed). With -exit mailbox also the mailbox counters (section "End-to-end layer and mailbox"), on loopback on request only, not on stdout. No flow identifiers or addresses. The counters are not published on the network: polled often, they would show which ticks carried a real cell. At start the fingerprint and the full hash of the signing key (identity=, identity_hash=), on certificate installation a line with the serial number and not_after, on roster installation a line with the number of nodes and ca_id, on every rotation of the onion key a line with the new epoch and no key material, on a failed rotation one line per kind of cause (pages not mapped, pages not locked, key not locked, key refused by the ring, other), a fixed class with no size and no text of the underlying error, with no new line while consecutive failures share the class and a line again for the first failure after a success, and one line per kind of cause, naming the peer by its roster address and carrying nothing the peer sent, when a peer's descriptor cannot be fetched or verified, the classes `descriptor shorter than the least lifetime`, `descriptor past its renewal` and `not a proof of inconsistency` among them; with -consistency also one line `peer <addr>: refused: <rule>` with one of the seven rule texts when a peer is refused by a proof of inconsistency, one line per kind of cause `peer <addr>: mirror: <class>` when a peer's mirror cannot be fetched or parsed, its proof does not verify or a bundle in it does not pass (the classes of one pass one line each, a class that stays is not logged again), one line `a peer serves a proof against this node: <rule>` per process when a peer's mirror carries a proof against the node itself, and at start with -auth=false one line `WARNING: -consistency needs -auth, the check is off` |
+| relay | on the testbed, which sets -counters exact (section "Node counters"), aggregated counters on stdout once a minute and on loopback on request: accepted, forwarded, delivered, dropped, padding, delayed by the delay stage and of those held by the cell ahead (delayed, delay_held), closed circuits, refusals by limit, links closed for opening no circuit within their frames (refused_no_circuit), frames that waited for the rate of their link (slowed_frames), setups refused for an address outside the roster (refused_extend), setups whose next node did not finish the link handshake (failed_extend), link handshakes the node itself could not carry through (failed_local), expired deadlines, expired circuits, accept retries, state of the installed certificate (cert: none, valid, expired), roster size and peers with a valid cached descriptor (roster, peers), requests answered on the info port for the node's descriptor and for the mirror (descriptor_requests, mirror_requests), mirror requests answered to peers and peers refused by a proof of inconsistency (peer_mirror_requests, peers_refused), connections to the info port closed over its limits (refused_info), the epoch of the onion key and the failed attempts to rotate it (onion_epoch, onion_rotate_failed). With -exit mailbox also the mailbox counters (section "End-to-end layer and mailbox"), on loopback on request only, not on stdout. No flow identifiers or addresses. The counters are not published on the network: polled often, they would show which ticks carried a real cell. At start the fingerprint and the full hash of the signing key (identity=, identity_hash=), on certificate installation a line with the serial number and not_after, on roster installation a line with the number of nodes and ca_id, on every rotation of the onion key a line with the new epoch and no key material, on a failed rotation one line per kind of cause (pages not mapped, pages not locked, key not locked, key refused by the ring, other), a fixed class with no size and no text of the underlying error, with no new line while consecutive failures share the class and a line again for the first failure after a success, and one line per kind of cause, naming the peer by its roster address and carrying nothing the peer sent, when a peer's descriptor cannot be fetched or verified, the classes `descriptor shorter than the least lifetime`, `descriptor past its renewal` and `not a proof of inconsistency` among them; with -consistency also one line `peer <addr>: refused: <rule>` with one of the seven rule texts when a peer is refused by a proof of inconsistency, one line per kind of cause `peer <addr>: mirror: <class>` when a peer's mirror cannot be fetched or parsed, its proof does not verify or a bundle in it does not pass (the classes of one pass one line each, a class that stays is not logged again), one line `a peer serves a proof against this node: <rule>` per process when a peer's mirror carries a proof against the node itself, and at start with -auth=false one line `WARNING: -consistency needs -auth, the check is off` |
 | network | in the lab harness only, inside its process and without a packet capture, in both directions. In the echo topology: the moment every frame crosses the client-entry link and the last link between nodes, the one into the exit. In the conversation topology: the frame moments on the entry links of all 2K clients, over all their circuits; links between nodes are not observed there (EXPERIMENT, block 1). Under a network profile (EXPERIMENT, "Network profiles") also a round-trip probe of the profile's address before and after every run, and the OutSegs and RetransSegs counters of /proc/net/snmp in the netns of the lab process and the MTU of lo from /sys/class/net/lo/mtu, without a packet capture or netlink either |
 | memory | `lab -set keymem`: cooperative exact-byte matching of three client circuit cell keys only in Object payloads of a voluntary Go 1.27.5 export ([#24](https://github.com/jimichi-org/jimichi/issues/24), EXPERIMENT, block 4); only aggregate reports are retained; the registered Go 1.27.3 series is complete ([RESULTS](RESULTS.md#cooperative-key-memory-results)). The target `-target stretch` searches for the exact bytes of the container password, the H0 block, the HMAC states and the output W in the resident private pages of its own process as well, the series is recorded at cae1ad0 ([#158](https://github.com/jimichi-org/jimichi/issues/158)). The target `-target e2e` searches both views of a `-peer` client for the plaintext of a record and the fetch capability F, its series is planned ([#254](https://github.com/jimichi-org/jimichi/issues/254)). External relay-memory acquisition remains unmeasured and deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
 | processor | `lab -set perf` (EXPERIMENT, block 6): processor time of the testbed process and of the child node by getrusage, the /proc/stat columns of the run's CPUs (user, nice, system, idle, iowait, irq, softirq, steal), task time per CPU from /proc/schedstat, the time of the ksoftirqd threads when they are visible, the kernel's time accounting from /proc/config.gz or /boot, /proc/cmdline, /proc/timer_list and clocksource, the thread masks of the child node, whether a hypervisor is present; the aggregated counters of the child node over its stdin and stdout, with no flow identifiers. The child node is hardened as a relay on both memory levels (no dumps and no core dump, dumpable in the row), starts with an environment of PATH and GOTRACEBACK=none and writes nothing to disk, and its stderr stays in the parent's memory and goes out only on a failure: to the console and into failure.error of the summary, up to 64 KiB and up to its first stack (on a fatal error the Go runtime prints stacks with their arguments whatever GOTRACEBACK says, and they are cut). A heartbeat process of the same binary on the reserved CPU, outside the load's CPUs unless no CPU is left outside it (then stall_shared = true), and unpinned off linux, measures only the lateness of its own timer: no keys, nothing written to disk, and its stderr likewise goes out only on a failure, to the console and into failure.error, up to its first stack |

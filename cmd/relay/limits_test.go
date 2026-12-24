@@ -75,7 +75,7 @@ func TestCountersLineNamesEveryCounter(t *testing.T) {
 }
 
 func TestStatsCarryEveryCounter(t *testing.T) {
-	n := &node{ttl: time.Hour, now: time.Now, logger: log.New(&logBuffer{}, "", 0)}
+	n := &node{ttl: time.Hour, now: time.Now, logger: log.New(&logBuffer{}, "", 0), counters: countersExact}
 	admin := httptest.NewServer(n.adminMux(func() relay.Counters {
 		return relay.Counters{Accepted: 1, Forwarded: 2, Delivered: 3, Dropped: 4, Padding: 5, Broken: 6,
 			AcceptRetries: 7, RefusedLinks: 8, RefusedBusy: 9, RefusedSource: 10, RefusedRate: 11,

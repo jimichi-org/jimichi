@@ -97,7 +97,7 @@ func TestEchoExitEndsTheBinary(t *testing.T) {
 }
 
 func TestStatsCarryMailboxCountersOnlyForAMailbox(t *testing.T) {
-	n := &node{ttl: time.Hour, now: time.Now, logger: log.New(&logBuffer{}, "", 0)}
+	n := &node{ttl: time.Hour, now: time.Now, logger: log.New(&logBuffer{}, "", 0), counters: countersExact}
 	counters := func() relay.Counters { return relay.Counters{Accepted: 1} }
 	plain := httptest.NewServer(n.adminMux(counters, nil))
 	defer plain.Close()
@@ -177,7 +177,7 @@ func TestEveryExitMode(t *testing.T) {
 			stats := freeAddr(t)
 			cfg := config{
 				listen: "127.0.0.1:0", info: "127.0.0.1:0", stats: stats,
-				exit: exit, mailbox: mailbox.DefaultLimits(), logEvery: 20 * time.Millisecond,
+				exit: exit, mailbox: mailbox.DefaultLimits(), counters: countersExact, logEvery: 20 * time.Millisecond,
 				descriptorTTL: time.Hour, onionRotate: time.Hour,
 			}
 			var out logBuffer

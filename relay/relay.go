@@ -315,6 +315,12 @@ var (
 
 func (r *Relay) Stats() *Stats { return &r.stats }
 
+func (r *Relay) OpenCircuits() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.circuits)
+}
+
 // reports whether some Serve is still accepting, which is what readiness means
 func (r *Relay) Serving() bool { return r.serving.Load() > 0 }
 
