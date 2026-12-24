@@ -187,6 +187,40 @@ func variantSet(name string) []variant {
 	}
 }
 
+type slot struct{ variant, repeat int }
+
+// shuffled spreads host drift over the variants instead of leaving it on
+// those that run first
+func runOrder(seed int64, variants, repeats int, shuffled bool) []slot {
+	out := make([]slot, 0, variants*repeats)
+	if shuffled {
+		for r := range repeats {
+			for _, v := range levelOrder(seed, r, variants) {
+				out = append(out, slot{v, r})
+			}
+		}
+		return out
+	}
+	for v := range variants {
+		for r := range repeats {
+			out = append(out, slot{v, r})
+		}
+	}
+	return out
+}
+
+// the rows variant by variant whatever the order of the runs, so the tables
+// keep one order of lines
+func inSetOrder(rows []result, variants []variant) []result {
+	place := map[string]int{}
+	for i, v := range variants {
+		place[v.label] = i
+	}
+	out := slices.Clone(rows)
+	slices.SortStableFunc(out, func(a, b result) int { return place[a.Traffic] - place[b.Traffic] })
+	return out
+}
+
 func main() {
 	os.Exit(command(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -262,6 +296,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 	loadWarm := fs.Duration("load-warm", 5*time.Second, "with -host-load: a pause before the first run, measured by nothing")
 	loadWindow := fs.String("load-guest-window", "both", "both: the guest measure is the larger of the windows before and after a run, pre: the window before it")
 	loadSubtract := fs.String("load-host-subtract", "vm", "vm: the host measure leaves out the VM process, vm+aux: its worker and compute service as well")
+	orderName := fs.String("order", "variants", "main set: variants, every repeat of a variant before the next one, or shuffled, every variant once in each repeat in an order drawn from -seed")
 	netList := fs.String("net", "lan", "network profiles, a comma list of lan, wan30 and wan100 run in turn within each repeat; main, rates and paced take several, cover and perf one; profiles other than lan act only inside scripts/netem.sh lab-up")
 	kemFlag := fs.String("link-kem", "none", "main, rates, paced, cover, conversation, silent and perf sets: the KEM of every link, none, the classical link of the recorded series, or mlkem1024, c25519 only; perf also takes none,mlkem1024, both in each repeat")
 	if err := fs.Parse(args); err != nil {
@@ -293,6 +328,10 @@ func command(args []string, stdout, stderr io.Writer) int {
 		}
 		if name == "cover-plan" && *set != "cover" {
 			fmt.Fprintln(stderr, "-cover-plan requires -set cover")
+			return 2
+		}
+		if name == "order" && *set != "main" {
+			fmt.Fprintln(stderr, "-order requires -set main")
 			return 2
 		}
 		if name == "silent" && *set != "silent" {
@@ -345,6 +384,10 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	nc := netCtx{profile: profiles[0], explicit: explicit["net"]}
+	if *orderName != "variants" && *orderName != "shuffled" {
+		fmt.Fprintf(stderr, "-order %q: variants or shuffled\n", *orderName)
+		return 2
+	}
 	plan, ok := coverPlanNamed(*coverPlanName)
 	if !ok {
 		fmt.Fprintf(stderr, "-cover-plan %q: modes or clock\n", *coverPlanName)
@@ -499,77 +542,76 @@ func command(args []string, stdout, stderr io.Writer) int {
 
 	kernel := kernelRelease()
 	order := 0
-	for vi, v := range variants {
-		for r := 0; r < *repeats; r++ {
-			for _, pi := range netOrder(*seed, r, vi, len(profiles)) {
-				p := netCtx{profile: profiles[pi], explicit: nc.explicit}
-				cfg := v.cfg
-				cfg.Hops = *hops
-				cfg.Flows = *flows
-				cfg.Duration = *duration
-				cfg.SendEvery = *send
-				cfg.Seed = lab.Derive(*seed, uint64(r))
-				cfg.Suite, cfg.LinkKEM = chosen, kems[0]
+	for _, sl := range runOrder(*seed, len(variants), *repeats, *orderName == "shuffled") {
+		v, r := variants[sl.variant], sl.repeat
+		for _, pi := range netOrder(*seed, r, sl.variant, len(profiles)) {
+			p := netCtx{profile: profiles[pi], explicit: nc.explicit}
+			cfg := v.cfg
+			cfg.Hops = *hops
+			cfg.Flows = *flows
+			cfg.Duration = *duration
+			cfg.SendEvery = *send
+			cfg.Seed = lab.Derive(*seed, uint64(r))
+			cfg.Suite, cfg.LinkKEM = chosen, kems[0]
 
-				before := loadavg()
-				lr := ld.before(v.label)
-				run, nr, err := p.run(cfg)
-				if err != nil {
-					fmt.Fprintf(stderr, "run failed: %v\n", err)
-					return 1
-				}
-				ld.after(lr)
-				after := loadavg()
-				static := staticOf(p.profile, cfg.Hops)
-				if nr.NetSetupFailed {
-					fmt.Fprintf(stderr, "%s: a flow could not be set up under %s, the run is counted as broken\n", v.label, p.profile.Name)
-					for _, bin := range bins {
-						res := setupFailedResult(cfg, v.label, bin)
-						res.Repeat, res.BaseSeed, res.Rev = r, *seed, *rev
-						res.GOOS, res.NumCPU, res.GOMAXPROCS = runtime.GOOS, runtime.NumCPU(), runtime.GOMAXPROCS(0)
-						res.LoadBefore, res.LoadAfter, res.Kernel, res.OrderIndex = before, after, kernel, order
-						res.netStatic, res.netRun, res.lrun = static, nr, lr
-						results = append(results, res)
-						fmt.Fprintf(stdout, "%-11s %6s  flow setup failed%s\n", res.Traffic, res.Bin, netNote(nc.explicit, p.profile.Name))
-					}
-					order++
-					continue
-				}
-				if run.Sent == 0 {
-					fmt.Fprintf(stderr, "%s: no message was sent, nothing to score\n", v.label)
-					return 1
-				}
-				closed := 0
-				for _, c := range run.Closures {
-					if c.Closed {
-						closed++
-					}
-				}
-				if run.RelayBroken > 0 || run.BrokenFlows > 0 || closed > 0 {
-					fmt.Fprintf(stderr, "%s: relays closed %d circuits, clients %d, and %d flows saw their circuit close during the run\n",
-						v.label, run.RelayBroken, run.BrokenFlows, closed)
-				}
-				if nr.NetMismatch {
-					fmt.Fprintf(stderr, "%s: the profile %s did not act on the run (%s), it is left out\n", v.label, p.profile.Name, nr.NetMismatchReason)
-				}
+			before := loadavg()
+			lr := ld.before(v.label)
+			run, nr, err := p.run(cfg)
+			if err != nil {
+				fmt.Fprintf(stderr, "run failed: %v\n", err)
+				return 1
+			}
+			ld.after(lr)
+			after := loadavg()
+			static := staticOf(p.profile, cfg.Hops)
+			if nr.NetSetupFailed {
+				fmt.Fprintf(stderr, "%s: a flow could not be set up under %s, the run is counted as broken\n", v.label, p.profile.Name)
 				for _, bin := range bins {
-					res, d := analyse(run, v.label, bin)
+					res := setupFailedResult(cfg, v.label, bin)
 					res.Repeat, res.BaseSeed, res.Rev = r, *seed, *rev
 					res.GOOS, res.NumCPU, res.GOMAXPROCS = runtime.GOOS, runtime.NumCPU(), runtime.GOMAXPROCS(0)
 					res.LoadBefore, res.LoadAfter, res.Kernel, res.OrderIndex = before, after, kernel, order
 					res.netStatic, res.netRun, res.lrun = static, nr, lr
-					d.netStatic, d.netRun = static, nr
 					results = append(results, res)
-					if r == 0 {
-						details = append(details, d)
-					}
-					fmt.Fprintf(stdout, "%-11s %6s %6d %11.2f %8.2f     %.3f [%.3f, %.3f] %7.3f %6.3f %7.3f %9s %9s%s\n",
-						res.Traffic, res.Bin, res.Cells, res.Multiplier, res.RelayMultiplier,
-						res.AUC, res.AUCLow, res.AUCHigh, res.TPR, res.TopOne,
-						res.DropRate, res.P50, res.P95, netNote(nc.explicit, p.profile.Name))
+					fmt.Fprintf(stdout, "%-11s %6s  flow setup failed%s\n", res.Traffic, res.Bin, netNote(nc.explicit, p.profile.Name))
 				}
 				order++
+				continue
 			}
+			if run.Sent == 0 {
+				fmt.Fprintf(stderr, "%s: no message was sent, nothing to score\n", v.label)
+				return 1
+			}
+			closed := 0
+			for _, c := range run.Closures {
+				if c.Closed {
+					closed++
+				}
+			}
+			if run.RelayBroken > 0 || run.BrokenFlows > 0 || closed > 0 {
+				fmt.Fprintf(stderr, "%s: relays closed %d circuits, clients %d, and %d flows saw their circuit close during the run\n",
+					v.label, run.RelayBroken, run.BrokenFlows, closed)
+			}
+			if nr.NetMismatch {
+				fmt.Fprintf(stderr, "%s: the profile %s did not act on the run (%s), it is left out\n", v.label, p.profile.Name, nr.NetMismatchReason)
+			}
+			for _, bin := range bins {
+				res, d := analyse(run, v.label, bin)
+				res.Repeat, res.BaseSeed, res.Rev = r, *seed, *rev
+				res.GOOS, res.NumCPU, res.GOMAXPROCS = runtime.GOOS, runtime.NumCPU(), runtime.GOMAXPROCS(0)
+				res.LoadBefore, res.LoadAfter, res.Kernel, res.OrderIndex = before, after, kernel, order
+				res.netStatic, res.netRun, res.lrun = static, nr, lr
+				d.netStatic, d.netRun = static, nr
+				results = append(results, res)
+				if r == 0 {
+					details = append(details, d)
+				}
+				fmt.Fprintf(stdout, "%-11s %6s %6d %11.2f %8.2f     %.3f [%.3f, %.3f] %7.3f %6.3f %7.3f %9s %9s%s\n",
+					res.Traffic, res.Bin, res.Cells, res.Multiplier, res.RelayMultiplier,
+					res.AUC, res.AUCLow, res.AUCHigh, res.TPR, res.TopOne,
+					res.DropRate, res.P50, res.P95, netNote(nc.explicit, p.profile.Name))
+			}
+			order++
 		}
 	}
 
@@ -585,9 +627,10 @@ func command(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "report: %v\n", err)
 		return 1
 	}
-	sum := summarise(results, *base)
+	lines := inSetOrder(results, variants)
+	sum := summarise(lines, *base)
 	if setup := ld.setup(); setup != nil {
-		setup.Outcome = mainOutcome(results)
+		setup.Outcome = mainOutcome(lines)
 		for i := range sum {
 			sum[i].Load = setup
 		}
@@ -598,7 +641,7 @@ func command(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if len(profiles) > 1 {
-		if err := write(stdout, *out, "compare-"+*set+"-"+stamp, compare(results)); err != nil {
+		if err := write(stdout, *out, "compare-"+*set+"-"+stamp, compare(lines)); err != nil {
 			fmt.Fprintf(stderr, "compare: %v\n", err)
 			return 1
 		}
