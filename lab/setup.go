@@ -126,7 +126,7 @@ func MeasureSetup(cfg SetupConfig) (*SetupRun, error) {
 		run.Broken += c.Broken
 		run.TimedOut += c.TimedOut
 		run.Expired += c.Expired
-		run.Refused += refused(c)
+		run.Refused += Refused(c)
 	}
 	return run, nil
 }

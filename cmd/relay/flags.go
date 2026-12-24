@@ -44,6 +44,7 @@ func checkValues(cfg config) error {
 		{"-setup-cache", cfg.setupCache, relay.MaxSetupCache},
 		{"-source-link-burst", cfg.limits.SourceLinkBurst, math.MaxInt},
 		{"-source-setup-burst", cfg.limits.SourceSetupBurst, math.MaxInt},
+		{"-link-frame-burst", cfg.limits.LinkFrameBurst, math.MaxInt},
 	} {
 		if n.v < 0 || n.v > n.max {
 			return fmt.Errorf("%s %d: want 0, the default, to %d", n.name, n.v, n.max)
@@ -59,6 +60,9 @@ func checkValues(cfg config) error {
 		if math.IsNaN(r.v) || math.IsInf(r.v, 0) {
 			return fmt.Errorf("%s %v: want a number of events per second", r.name, r.v)
 		}
+	}
+	if err := relay.CheckFrameRate(cfg.limits.LinkFrameRate, cfg.period); err != nil {
+		return fmt.Errorf("-link-frame-rate %w", err)
 	}
 	return nil
 }

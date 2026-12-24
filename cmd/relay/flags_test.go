@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -59,6 +60,7 @@ func TestPeriodsAreValidated(t *testing.T) {
 		{"-queue=0", true}, {"-queue=-1", false}, {"-queue=4097", false},
 		{"-setup-cache=0", true}, {"-setup-cache=-1", false},
 		{"-source-link-burst=-1", false}, {"-source-setup-burst=-1", false}, {"-source-link-rate=NaN", false}, {"-source-setup-rate=+Inf", false},
+		{"-link-frame-burst=-1", false}, {"-link-frame-rate=NaN", false}, {"-link-frame-rate=0.1", true}, {"-link-frame-rate=-1", true}, {"-max-setup-frames=-1", true},
 		{"-idle-timeout=-1ns", true}, {"-max-links=-1", true}, {"-max-info-conns=-1", true}, {"-info-idle-timeout=-1s", true},
 	} {
 		_, cfg := parsed(t, tc.arg)
@@ -98,5 +100,45 @@ func TestBadCommandLineEndsTheBinary(t *testing.T) {
 		if code := cmd.ProcessState.ExitCode(); code != 2 || !strings.Contains(string(out), want) || strings.Contains(string(out), "listening") {
 			t.Errorf("%s: status %d, %q; want 2 and %q", args, code, out, want)
 		}
+	}
+}
+
+// one frame per 200 ms is 5 per second, and the margin over it 1.25 * 5 = 6.25
+func TestFrameRateNearThePeriodIsRefused(t *testing.T) {
+	for rate, ok := range map[string]bool{"6.25": true, "5": false, "0": true, "-1": true} {
+		_, cfg := parsed(t, "-period=200ms", "-link-frame-rate="+rate)
+		err := checkValues(cfg)
+		if (err == nil) != ok {
+			t.Errorf("-link-frame-rate %s: %v, want ok %v", rate, err, ok)
+		}
+		if err != nil && !strings.HasPrefix(err.Error(), "-link-frame-rate 5: ") {
+			t.Errorf("the refusal %q does not name the flag and its value", err)
+		}
+	}
+}
+
+// the least rate a refusal names has to be accepted when typed in: at 70 ms it
+// is 1.25/0.07 = 17.857142..., and any rounding down would be refused again
+func TestTheLeastFrameRateNamedIsAccepted(t *testing.T) {
+	for ms := 1; ms <= 1000; ms++ {
+		period := fmt.Sprintf("-period=%dms", ms)
+		_, cfg := parsed(t, period, "-link-frame-rate=0.1")
+		err := checkValues(cfg)
+		if err == nil {
+			t.Fatalf("%s: a rate of 0.1 per second passed", period)
+		}
+		_, least, _ := strings.Cut(err.Error(), "which is ")
+		least, _, _ = strings.Cut(least, " ")
+		if _, cfg = parsed(t, period, "-link-frame-rate="+least); checkValues(cfg) != nil {
+			t.Fatalf("%s: %q names a rate that is refused: %v", period, err, checkValues(cfg))
+		}
+	}
+}
+
+func TestFrameLimitsReachTheRelay(t *testing.T) {
+	_, cfg := parsed(t, "-max-setup-frames=3", "-link-frame-rate=20", "-link-frame-burst=40")
+	rc := relayConfig(nil, nil, nil, cfg, &node{}, nil)
+	if rc.MaxSetupFrames != 3 || rc.LinkFrameRate != 20 || rc.LinkFrameBurst != 40 {
+		t.Fatalf("setup frames %d, rate %v, burst %d; want 3, 20, 40", rc.MaxSetupFrames, rc.LinkFrameRate, rc.LinkFrameBurst)
 	}
 }

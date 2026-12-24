@@ -148,8 +148,8 @@ func TestChainsEndedByAnEndAreNotBroken(t *testing.T) {
 				if tc.idle > 0 && i == tc.nodes-1 {
 					expired = uint64(tc.circuits)
 				}
-				if st.Broken != 0 || st.TimedOut != 0 || st.Expired != expired {
-					t.Errorf("node %d: broken %d, timed out %d, expired %d; want 0, 0 and %d", i+1, st.Broken, st.TimedOut, st.Expired, expired)
+				if st.Broken != 0 || st.TimedOut != 0 || st.Expired != expired || st.SlowedFrames != 0 || st.RefusedNoCircuit != 0 {
+					t.Errorf("node %d: broken %d, timed out %d, expired %d, slowed %d, refused %d; want 0, 0, %d, 0 and 0", i+1, st.Broken, st.TimedOut, st.Expired, st.SlowedFrames, st.RefusedNoCircuit, expired)
 				}
 			}
 		})

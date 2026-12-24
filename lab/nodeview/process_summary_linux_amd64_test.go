@@ -8,6 +8,8 @@ import (
 	"math"
 	"os"
 	"testing"
+
+	"github.com/jimichi-org/jimichi/relay"
 )
 
 func testProcessSummary() processSummary {
@@ -162,6 +164,29 @@ func TestProcessSummaryMissingIsUnavailable(t *testing.T) {
 		}
 		if _, _, err := a.result(); err == nil {
 			t.Fatal("missing group or relay converted to measured zero")
+		}
+	}
+}
+
+// the relay had accepted 4 cells before the window, so a final count of 9
+// leaves 5 and one of 3 is a counter that went back
+func TestFrameLimitsFailTheCapture(t *testing.T) {
+	before := relay.Counters{Accepted: 4}
+	for _, tc := range []struct {
+		after    relay.Counters
+		want     Reason
+		mask     byte
+		accepted uint64
+	}{
+		{relay.Counters{Accepted: 9, Dropped: 1, TimedOut: 1, RefusedRate: 1}, ReasonNone, 7, 5},
+		{relay.Counters{Accepted: 9, RefusedNoCircuit: 1}, ReasonLimit, 7, 5},
+		{relay.Counters{Accepted: 9, SlowedFrames: 1}, ReasonLimit, 7, 5},
+		{relay.Counters{Accepted: 3}, ReasonContract, 6, 0},
+		{relay.Counters{Accepted: 3, SlowedFrames: 1}, ReasonContract, 6, 0},
+	} {
+		s, err := relaySummary(before, tc.after)
+		if got := reasonOf(err); got != tc.want || s.mask != tc.mask || s.values[0] != tc.accepted {
+			t.Fatalf("%+v: reason %q, mask %d, accepted %d; want %q, %d, %d", tc.after, got, s.mask, s.values[0], tc.want, tc.mask, tc.accepted)
 		}
 	}
 }

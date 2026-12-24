@@ -229,15 +229,16 @@ func TestCounterSkipsHandshakeAndCountsFrames(t *testing.T) {
 }
 
 // two relays with the same counters: dropped 1+1, closed circuits 4+4, timed out
-// 2+2, expired 3+3, refused (1+1+1+1+1)+(1+1+1+1+1)
+// 2+2, expired 3+3, refused (1+1+1+1+1) and links and frames over
+// their limits (2+3), so 10 twice
 func TestRelayLimitsReachTheRun(t *testing.T) {
 	var run Run
 	c := relay.Counters{Dropped: 1, Broken: 4, TimedOut: 2, Expired: 3,
-		RefusedLinks: 1, RefusedBusy: 1, RefusedSource: 1, RefusedRate: 1, RefusedSetups: 1}
+		RefusedLinks: 1, RefusedBusy: 1, RefusedSource: 1, RefusedRate: 1, RefusedSetups: 1, RefusedNoCircuit: 2, SlowedFrames: 3}
 	run.addRelay(c)
 	run.addRelay(c)
-	if run.RelayDropped != 2 || run.RelayBroken != 8 || run.RelayTimedOut != 4 || run.RelayExpired != 6 || run.RelayRefused != 10 {
-		t.Fatalf("dropped %d, closed %d, timed out %d, expired %d, refused %d; want 2, 8, 4, 6, 10",
+	if run.RelayDropped != 2 || run.RelayBroken != 8 || run.RelayTimedOut != 4 || run.RelayExpired != 6 || run.RelayRefused != 20 {
+		t.Fatalf("dropped %d, closed %d, timed out %d, expired %d, refused %d; want 2, 8, 4, 6, 20",
 			run.RelayDropped, run.RelayBroken, run.RelayTimedOut, run.RelayExpired, run.RelayRefused)
 	}
 }

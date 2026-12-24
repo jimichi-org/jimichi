@@ -356,7 +356,7 @@ func finish(raw net.Conn, p jcrypto.CryptoProvider, hs *noise.HandshakeState, in
 	if !initiator {
 		send, recv = r2i, i2r
 	}
-	return &Conn{raw: raw, send: send, recv: recv, frame: frame, buf: make([]byte, frame), confirmed: initiator}, nil
+	return &Conn{raw: raw, send: send, recv: recv, frame: frame, buf: make([]byte, frame), confirmed: initiator, closed: make(chan struct{})}, nil
 }
 
 func writeFull(w io.Writer, b []byte) error {

@@ -44,6 +44,8 @@ type limits struct {
 	links, perSource                        int
 	linkRate, setupRate                     float64
 	linkBurst, setupBurst                   float64
+	setupFrames                             int
+	frameRate, frameBurst                   float64
 }
 
 func pick[T ~int | ~int64 | ~float64](v, def T) T {
@@ -62,22 +64,27 @@ func resolveLimits(cfg Config) (limits, error) {
 			return limits{}, fmt.Errorf("relay: source rate %v is not a number of events per second", rate)
 		}
 	}
-	if cfg.SourceLinkBurst < 0 || cfg.SourceSetupBurst < 0 {
-		return limits{}, errors.New("relay: negative burst; a negative rate is what turns a source rate off")
+	if err := CheckFrameRate(cfg.LinkFrameRate, cfg.Period); err != nil {
+		return limits{}, fmt.Errorf("relay: link frame rate %w", err)
+	}
+	if cfg.SourceLinkBurst < 0 || cfg.SourceSetupBurst < 0 || cfg.LinkFrameBurst < 0 {
+		return limits{}, errors.New("relay: negative burst; a negative rate is what turns a rate off")
 	}
 	l := limits{
-		handshake:  pick(cfg.HandshakeTimeout, DefaultHandshakeTimeout),
-		setup:      pick(cfg.SetupTimeout, DefaultSetupTimeout),
-		idle:       pick(cfg.IdleTimeout, DefaultIdleTimeout),
-		lifetime:   pick(cfg.CircuitLifetime, DefaultCircuitLifetime),
-		handshakes: pick(cfg.MaxHandshakes, DefaultMaxHandshakes),
-		links:      pick(cfg.MaxLinks, DefaultMaxLinks),
-		perSource:  pick(cfg.MaxLinksPerSource, DefaultMaxLinksPerSource),
-		linkRate:   pick(cfg.SourceLinkRate, DefaultSourceLinkRate),
-		setupRate:  pick(cfg.SourceSetupRate, DefaultSourceSetupRate),
-		linkBurst:  float64(pick(cfg.SourceLinkBurst, DefaultSourceLinkBurst)),
-		setupBurst: float64(pick(cfg.SourceSetupBurst, DefaultSourceSetupBurst)),
+		handshake:   pick(cfg.HandshakeTimeout, DefaultHandshakeTimeout),
+		setup:       pick(cfg.SetupTimeout, DefaultSetupTimeout),
+		idle:        pick(cfg.IdleTimeout, DefaultIdleTimeout),
+		lifetime:    pick(cfg.CircuitLifetime, DefaultCircuitLifetime),
+		handshakes:  pick(cfg.MaxHandshakes, DefaultMaxHandshakes),
+		links:       pick(cfg.MaxLinks, DefaultMaxLinks),
+		perSource:   pick(cfg.MaxLinksPerSource, DefaultMaxLinksPerSource),
+		linkRate:    pick(cfg.SourceLinkRate, DefaultSourceLinkRate),
+		setupRate:   pick(cfg.SourceSetupRate, DefaultSourceSetupRate),
+		linkBurst:   float64(pick(cfg.SourceLinkBurst, DefaultSourceLinkBurst)),
+		setupBurst:  float64(pick(cfg.SourceSetupBurst, DefaultSourceSetupBurst)),
+		setupFrames: pick(cfg.MaxSetupFrames, DefaultMaxSetupFrames),
 	}
+	l.frameRate, l.frameBurst = frameLimits(cfg)
 	shared := l.handshakes
 	if shared == 0 {
 		shared = DefaultMaxHandshakes
@@ -122,6 +129,20 @@ func (b *bucket) take(now time.Time) bool {
 	}
 	b.tokens--
 	return true
+}
+
+// takes a token, on credit when none is left, and returns how long to wait for it
+func (b *bucket) spend(now time.Time) time.Duration {
+	if b.rate <= 0 {
+		return 0
+	}
+	b.refill(now)
+	b.tokens--
+	if b.tokens >= 0 {
+		return 0
+	}
+	// capped so that a tiny rate cannot overflow the duration
+	return time.Duration(min(-b.tokens/b.rate, time.Hour.Seconds()) * float64(time.Second))
 }
 
 func (b *bucket) full(now time.Time) bool {

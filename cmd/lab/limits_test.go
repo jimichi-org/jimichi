@@ -3,7 +3,36 @@ package main
 import (
 	"testing"
 	"time"
+
+	"github.com/jimichi-org/jimichi/lab"
+	"github.com/jimichi-org/jimichi/relay"
 )
+
+// a node run takes the counters of the child, 100 + 200 + 400 + 800 + 1600 +
+// 3200 + 6400 = 12700 of them refusals, frames that waited and links without a
+// circuit among them; a middle run adds those of the generator around it
+func TestPerfRowCountsTheLossesOfTheNode(t *testing.T) {
+	k := relay.Counters{Dropped: 1, Broken: 2, TimedOut: 3, Expired: 4,
+		RefusedLinks: 100, RefusedBusy: 200, RefusedSource: 400, RefusedRate: 800, RefusedSetups: 1600, RefusedNoCircuit: 3200, SlowedFrames: 6400}
+	run := &lab.Run{RelayDropped: 10, RelayBroken: 20, RelayTimedOut: 30, RelayExpired: 40, RelayRefused: 50}
+	for part, want := range map[string][5]uint64{
+		"node":   {1, 2, 3, 4, 12700},
+		"middle": {11, 22, 33, 44, 12750},
+	} {
+		// a row starts with the counters of the generator, whatever the part
+		r := perfRow{Part: part, RelayDroppedCells: 10, RelayBrokenCircuits: 20, RelayTimedOut: 30, RelayExpired: 40, RelayRefused: 50}
+		r.countNode(k, run)
+		if got := [5]uint64{r.RelayDroppedCells, r.RelayBrokenCircuits, r.RelayTimedOut, r.RelayExpired, r.RelayRefused}; got != want {
+			t.Errorf("%s: dropped, broken, timed out, expired, refused %v; want %v", part, got, want)
+		}
+	}
+	for _, k := range []relay.Counters{{SlowedFrames: 1}, {RefusedNoCircuit: 1}} {
+		r := perfRow{Part: "node"}
+		if r.countNode(k, run); !r.limited() || r.clean() {
+			t.Errorf("%+v left the run clean", k)
+		}
+	}
+}
 
 // a run that a node limit touched keeps its counts in the row and stays out of
 // the medians like a broken one: of the three runs only the clean one, with

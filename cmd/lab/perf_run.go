@@ -15,6 +15,7 @@ import (
 	"github.com/jimichi-org/jimichi/lab/cputime"
 	"github.com/jimichi-org/jimichi/lab/metrics"
 	"github.com/jimichi-org/jimichi/lab/perf"
+	"github.com/jimichi-org/jimichi/relay"
 )
 
 // one row per run of the perf set; the part decides which of the embedded
@@ -194,6 +195,20 @@ func (r perfRow) unchecked() bool { return r.SeriesEligible && !r.NoiseChecked }
 
 func (r perfRow) clean() bool {
 	return !r.Warmup && !r.broken() && !r.limited() && !r.Noisy && !r.unchecked() && !r.unpinned() && !r.Stalled && !r.NetMismatch
+}
+
+// the losses of the node in the child process; around a middle the entry and
+// exit of the generator lose circuits of the run too
+func (r *perfRow) countNode(k relay.Counters, run *lab.Run) {
+	r.RelayDroppedCells, r.RelayBrokenCircuits = k.Dropped, k.Broken
+	r.RelayTimedOut, r.RelayExpired, r.RelayRefused = k.TimedOut, k.Expired, lab.Refused(k)
+	if r.Part == "middle" {
+		r.RelayDroppedCells += run.RelayDropped
+		r.RelayBrokenCircuits += run.RelayBroken
+		r.RelayTimedOut += run.RelayTimedOut
+		r.RelayExpired += run.RelayExpired
+		r.RelayRefused += run.RelayRefused
+	}
 }
 
 type perfEnv struct {
@@ -762,18 +777,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		row.perfGoodput = &perfGoodput{Mean: opt(mean), Min: opt(low)}
 	case "node", "middle":
 		row.Inflight = intp(p.inflight)
-		k := final.Counters
-		row.RelayDroppedCells, row.RelayBrokenCircuits = k.Dropped, k.Broken
-		row.RelayTimedOut, row.RelayExpired = k.TimedOut, k.Expired
-		row.RelayRefused = k.RefusedLinks + k.RefusedBusy + k.RefusedSource + k.RefusedRate + k.RefusedSetups
-		if c.part == "middle" {
-			// the entry and exit of the generator lose circuits of the run too
-			row.RelayDroppedCells += run.RelayDropped
-			row.RelayBrokenCircuits += run.RelayBroken
-			row.RelayTimedOut += run.RelayTimedOut
-			row.RelayExpired += run.RelayExpired
-			row.RelayRefused += run.RelayRefused
-		}
+		row.countNode(final.Counters, run)
 		t := time.Duration(last.child.MonoNs - first.child.MonoNs)
 		childCPU := time.Duration(last.child.CPUNs - first.child.CPUNs)
 		cells := last.child.Counters.Delivered - first.child.Counters.Delivered

@@ -2973,9 +2973,17 @@ client-entry link of flows the harness hands no message differ from the gaps of 
   circuit ended by a relay or by the far side shows in flow_closed and not in broken_flows.
 - A row also carries relay_timed_out (handshake, setup and write deadlines that ran out),
   relay_expired (circuits closed for idleness or age) and relay_refused (connections and setups
-  the relays turned away), summed over the relays. A run is limited when any of them is non-zero:
-  what it lost, it lost to a node limit and not to the configuration under test. A write deadline
+  the relays turned away, links closed for opening no circuit and frames that waited for the rate
+  of their link), summed over the relays. A run is limited when any of them is non-zero:
+  what was lost or delayed in it is due to a node limit and not to the configuration under test. A
+  frame that waited is not lost, it shifts the latency and the timing of the cells. A write deadline
   that ran out closes its circuit, so it shows in relay_timed_out and in relay_broken_circuits.
+- relay_refused adds up events of different kinds (connections, setups, links, frames), so it is read
+  only as zero or non-zero. Reports made before the frame limits do not count its last two kinds:
+  those limits did not exist.
+- The `lab/nodeview` report has no field for links closed for opening no circuit nor for frames that
+  waited for the rate of their link: the set of relay counters it carries is fixed. A run in which a
+  relay counted either fails with capture_limit instead.
 - A run is broken when any of the closure fields is non-zero. In the summary, runs counts every
   run, broken_runs the broken ones, limited_runs the limited ones (a run can be both) and
   clean_runs those that are neither; medians, ranges and ci_degenerate_runs rest on the clean

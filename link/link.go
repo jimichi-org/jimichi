@@ -38,6 +38,7 @@ type Conn struct {
 	failed       direction
 	confirmed    bool
 	cleanup      sync.Once
+	closed       chan struct{}
 }
 
 func handshakeInfo(p jcrypto.CryptoProvider) (jcrypto.HandshakeInfo, error) {
@@ -87,6 +88,7 @@ func (c *Conn) fail(d direction, err error) error {
 	first := c.seenBy(d)
 	c.stateMu.Unlock()
 	if firstFailure {
+		close(c.closed)
 		_ = c.raw.Close()
 	}
 	return first
@@ -128,7 +130,7 @@ func (c *Conn) writeCell(cell *wire.Cell) error {
 // authenticated padding confirms the initiator but never reaches a circuit
 func (c *Conn) ReadCell(cell *wire.Cell) error {
 	for {
-		if err := c.readFrame(cell); err != nil {
+		if err := c.ReadFrame(cell); err != nil {
 			return err
 		}
 		if !cell.IsPadding() {
@@ -136,7 +138,9 @@ func (c *Conn) ReadCell(cell *wire.Cell) error {
 		}
 	}
 }
-func (c *Conn) readFrame(cell *wire.Cell) error {
+
+// ReadFrame returns link padding as well, for a reader that counts every frame
+func (c *Conn) ReadFrame(cell *wire.Cell) error {
 	c.rmu.Lock()
 	err := c.readFrameLocked(cell)
 	c.rmu.Unlock()
@@ -167,7 +171,10 @@ func (c *Conn) readFrameLocked(cell *wire.Cell) error {
 	return nil
 }
 func (c *Conn) FrameSize() int { return c.frame }
-func (c *Conn) Err() error     { err, _ := c.status(both); return err }
+
+// Closed is closed once this side has given the link up, on an error or by Close
+func (c *Conn) Closed() <-chan struct{} { return c.closed }
+func (c *Conn) Err() error              { err, _ := c.status(both); return err }
 func (c *Conn) Close() error {
 	c.fail(both, net.ErrClosed)
 	c.discard()

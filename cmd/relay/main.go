@@ -168,6 +168,9 @@ func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, linkKEM, peers *st
 	fs.IntVar(&cfg.limits.SourceLinkBurst, "source-link-burst", relay.DefaultSourceLinkBurst, "links one address may open at once before -source-link-rate applies; covers a client building several circuits; 0 for the default, a negative -source-link-rate turns the limit off")
 	fs.Float64Var(&cfg.limits.SourceSetupRate, "source-setup-rate", relay.DefaultSourceSetupRate, "circuit setups per second from one address, checked after the link handshake and before the agreement with the node key, each costing that agreement, twice while a replaced onion key is held, a dial onwards and a tag held as long as the onion key; at the default one address needs about 91 hours to fill -setup-cache; negative turns it off")
 	fs.IntVar(&cfg.limits.SourceSetupBurst, "source-setup-burst", relay.DefaultSourceSetupBurst, "setups one address may send at once before -source-setup-rate applies; 0 for the default, a negative -source-setup-rate turns the limit off")
+	fs.IntVar(&cfg.limits.MaxSetupFrames, "max-setup-frames", relay.DefaultMaxSetupFrames, "frames, padding and cells alike, a link may send before it carries a circuit, the setup among them; clients and relays send the setup first; the link is closed after the last; 0 for the default, negative turns it off")
+	fs.Float64Var(&cfg.limits.LinkFrameRate, "link-frame-rate", 0, "frames per second, padding and cells alike, read from one link in one direction; a frame over the rate waits and the link stays open; 0 picks two per -period and, without -period, no limit, since then no pace is set; not below 1.25 per -period, since closer to one per -period a link never catches up after a stall; negative turns it off")
+	fs.IntVar(&cfg.limits.LinkFrameBurst, "link-frame-burst", 0, "frames one link may deliver at once before -link-frame-rate applies; 0 picks the most of two full -queue, 30s of one frame per -period and 30s at half the rate, and 4 on top; below that default an honest link waits after a shorter stall, and with a few frames after any jitter that bunches them, which delays its cells and loses none; a negative -link-frame-rate turns the limit off")
 	fs.DurationVar(&cfg.infoLimits.timeout, "info-timeout", defaultInfoTimeout, "longest the info port waits for one request and then for its answer to be taken; clients and nodes give up after the same 5s; 0 for the default, negative turns it off; the header of a request has 5s at most whatever the value")
 	fs.DurationVar(&cfg.infoLimits.idle, "info-idle-timeout", defaultInfoIdle, "close a connection to the info port that brings no further request this long; 0 for the default, negative turns it off")
 	fs.IntVar(&cfg.infoLimits.conns, "max-info-conns", defaultInfoConns, "open connections to the info port, about 20 KiB each; a roster of 58 nodes needs at most 114; 0 for the default, negative turns it off")
@@ -383,6 +386,9 @@ func relayConfig(provider jcrypto.CryptoProvider, staticPriv *secmem.Buffer, sta
 		SourceLinkBurst:        cfg.limits.SourceLinkBurst,
 		SourceSetupRate:        cfg.limits.SourceSetupRate,
 		SourceSetupBurst:       cfg.limits.SourceSetupBurst,
+		MaxSetupFrames:         cfg.limits.MaxSetupFrames,
+		LinkFrameRate:          cfg.limits.LinkFrameRate,
+		LinkFrameBurst:         cfg.limits.LinkFrameBurst,
 	}
 	// both from the start: before a roster the node extends nowhere, and before
 	// a certificate it serves no descriptor that would name its keys
@@ -480,15 +486,18 @@ func logCounters(r *relay.Relay, n *node, every time.Duration, logger *log.Logge
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for range t.C {
-		s := r.Stats().Snapshot()
-		roster, held, refused := n.peerState()
-		logger.Printf("counters accepted=%d forwarded=%d delivered=%d dropped=%d padding=%d delayed=%d delay_held=%d broken=%d"+
-			" accept_retries=%d refused_links=%d refused_busy=%d refused_source=%d refused_rate=%d refused_setups=%d refused_extend=%d failed_extend=%d failed_local=%d timed_out=%d expired=%d"+
-			" cert=%s roster=%d peers=%d descriptor_requests=%d mirror_requests=%d peer_mirror_requests=%d refused_info=%d peers_refused=%d onion_epoch=%d onion_rotate_failed=%d",
-			s.Accepted, s.Forwarded, s.Delivered, s.Dropped, s.Padding, s.Delayed, s.DelayHeld, s.Broken,
-			s.AcceptRetries, s.RefusedLinks, s.RefusedBusy, s.RefusedSource, s.RefusedRate, s.RefusedSetups, s.RefusedExtend, s.FailedExtend, s.FailedLocal, s.TimedOut, s.Expired,
-			n.certState(), roster, held, n.descriptorRequests.Load(), n.mirrorRequests.Load(), n.peerMirrorRequests.Load(), n.infoRefused.Load(), refused, n.onionEpoch(), n.onionFailures())
+		logger.Print(countersLine(r.Stats().Snapshot(), n))
 	}
+}
+
+func countersLine(s relay.Counters, n *node) string {
+	roster, held, refused := n.peerState()
+	return fmt.Sprintf("counters accepted=%d forwarded=%d delivered=%d dropped=%d padding=%d delayed=%d delay_held=%d broken=%d"+
+		" accept_retries=%d refused_links=%d refused_busy=%d refused_source=%d refused_rate=%d refused_setups=%d refused_no_circuit=%d slowed_frames=%d refused_extend=%d failed_extend=%d failed_local=%d timed_out=%d expired=%d"+
+		" cert=%s roster=%d peers=%d descriptor_requests=%d mirror_requests=%d peer_mirror_requests=%d refused_info=%d peers_refused=%d onion_epoch=%d onion_rotate_failed=%d",
+		s.Accepted, s.Forwarded, s.Delivered, s.Dropped, s.Padding, s.Delayed, s.DelayHeld, s.Broken,
+		s.AcceptRetries, s.RefusedLinks, s.RefusedBusy, s.RefusedSource, s.RefusedRate, s.RefusedSetups, s.RefusedNoCircuit, s.SlowedFrames, s.RefusedExtend, s.FailedExtend, s.FailedLocal, s.TimedOut, s.Expired,
+		n.certState(), roster, held, n.descriptorRequests.Load(), n.mirrorRequests.Load(), n.peerMirrorRequests.Load(), n.infoRefused.Load(), refused, n.onionEpoch(), n.onionFailures())
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

@@ -574,7 +574,7 @@ func relayChild(c *childIO) (err error) {
 	if e = c.cancelledAt(initRelayNode); e != nil {
 		return e
 	}
-	baseline := relayStats(node.Stats().Snapshot())
+	baseline := node.Stats().Snapshot()
 	done := make(chan struct{})
 	go func() { _ = node.Serve(observedListener{ln, col}); close(done) }()
 	receipt.ServeStarted = true
@@ -644,13 +644,9 @@ func relayChild(c *childIO) (err error) {
 		}
 	}
 	col.mu.Unlock()
-	summary := processSummary{mask: 7}
-	delta, deltaErr := checkedStatsDelta(baseline, relayStats(node.Stats().Snapshot()))
-	if deltaErr != nil {
-		summary.mask &^= 1
-		err = mergeChildFailure(c, err, deltaErr)
-	} else {
-		copy(summary.values[:16], delta[:])
+	summary, e := relaySummary(baseline, node.Stats().Snapshot())
+	if e != nil {
+		err = mergeChildFailure(c, err, e)
 	}
 	if col.observerValid {
 		summary.values[16] = col.summary.Calls
@@ -725,6 +721,26 @@ func relayChild(c *childIO) (err error) {
 
 func relayStats(s relay.Counters) [16]uint64 {
 	return [16]uint64{s.Accepted, s.Forwarded, s.Delivered, s.Dropped, s.Padding, s.Broken, s.AcceptRetries, s.RefusedLinks, s.RefusedBusy, s.RefusedSource, s.RefusedRate, s.RefusedSetups, s.RefusedExtend, s.FailedExtend, s.TimedOut, s.Expired}
+}
+
+func relaySummary(before, after relay.Counters) (processSummary, error) {
+	summary := processSummary{mask: 7}
+	delta, err := checkedStatsDelta(relayStats(before), relayStats(after))
+	if err != nil {
+		summary.mask &^= 1
+	} else {
+		copy(summary.values[:16], delta[:])
+	}
+	return summary, mergeRuntimeFailure(err, frameLimitsMet(after))
+}
+
+// the summary has no place for these two counters, and a frame that waited
+// shifts the very timings the set measures, so such a capture fails
+func frameLimitsMet(s relay.Counters) error {
+	if s.RefusedNoCircuit != 0 || s.SlowedFrames != 0 {
+		return fail(ReasonLimit)
+	}
+	return nil
 }
 
 func waitUntil(ctx context.Context, ns int64) error {

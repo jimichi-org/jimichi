@@ -295,6 +295,8 @@ func (n *node) adminMux(counters func() relay.Counters, mailboxStats func() mail
 			"refused_source":       s.RefusedSource,
 			"refused_rate":         s.RefusedRate,
 			"refused_setups":       s.RefusedSetups,
+			"refused_no_circuit":   s.RefusedNoCircuit,
+			"slowed_frames":        s.SlowedFrames,
 			"refused_extend":       s.RefusedExtend,
 			"failed_extend":        s.FailedExtend,
 			"failed_local":         s.FailedLocal,

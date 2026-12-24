@@ -770,6 +770,21 @@ English | [Русский](../ru/LIMITATIONS.md)
   also tells whoever holds all places but one, by whether its next connection is accepted, that
   someone else is connected to the info port at that moment; a client asks its entry there before it
   sets up a circuit.
+- A held link costs processor time as well as its place, since a node decrypts every frame before it
+  can tell padding from a cell. A link without a circuit gets 8 frames and is closed. One with a
+  circuit is read at up to 2 frames per -period after its burst, so whoever floods it with padding
+  or cells of no circuit costs at most twice the frames of an honest circuit: 10.5 per second at
+  190 ms, 337 from the 32 links of one address and 5389 from all 512, and as many again from the
+  links onwards. That is for links held open: a new link has its 8 frames and full burst again.
+  One address may open 10 links and set up 0.2 circuits per second, so closing and reopening them
+  brings up to about 111 frames per second more at 190 ms: 0.2 x 162 on links with a circuit and
+  9.8 x 8 on links without one. A flooded link is slowed, not closed; it ends with the idle timeout,
+  which only a cell of its own circuit extends, or with the circuit lifetime. These are products of
+  the limits: the processor time of such a load and the delay it adds to other circuits are not
+  measured.
+- Without -period the frame rate of a link is off, because nothing in the configuration says how
+  often an honest neighbour sends. There one link with a circuit takes as much processor time as its
+  connection brings frames; -link-frame-rate sets a limit by hand.
 - KK authenticates a roster relay and NK leaves the client unauthenticated. Any node can be an
   entry, so every node keeps the per-address limits for both link types. At a
   middle or exit node every circuit that came through one relay arrives from that relay's one
