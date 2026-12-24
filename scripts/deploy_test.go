@@ -354,6 +354,14 @@ func TestHandStartedPodsFollowTheManifests(t *testing.T) {
 	if strings.Contains(text, "IfNotPresent") {
 		t.Error("e2e.sh lets a node pull an image")
 	}
+	// the control of check_confined resolves no name
+	checks, err := os.ReadFile(script(t, "checks.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(checks), "      image: ") != 1 || strings.Count(string(checks), "imagePullPolicy: Never") != 1 {
+		t.Error("checks.sh: want one pod, and no image a node would pull")
+	}
 }
 
 func TestUpOrdersBuildBeforeCommonDeploymentWithoutPreload(t *testing.T) {

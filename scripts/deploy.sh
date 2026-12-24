@@ -289,6 +289,9 @@ assert_suite_pods() {
     }
     if [ "$class" = relay ]; then
       logs=$(kubectl -n "$NAMESPACE" logs "pod/$pod" -c relay) || return 1
+      printf '%s\n' "$logs" | grep -E "relay listening on .* sandbox=strict, landlock=[1-9][0-9]*, seccomp=on," >/dev/null || {
+        echo "Pod/$pod startup log does not say sandbox=strict with both layers" >&2; return 1;
+      }
       printf '%s\n' "$logs" | grep -E "relay listening on .* suite=$SUITE, link_kem=$link_kem," >/dev/null || {
         echo "Pod/$pod startup log does not identify suite=$SUITE with link_kem=$link_kem" >&2; return 1;
       }
@@ -305,4 +308,23 @@ assert_suite_anchor() {
   anchor=$(kubectl -n "$NAMESPACE" get configmap jimichi-ca -o jsonpath='{.data.anchor}') || return 1
   [[ "$anchor" = "$SUITE:"* ]] || { echo "CA anchor does not identify suite=$SUITE" >&2; return 1; }
   echo "suite $SUITE: fresh CA and every enrollment-verified descriptor agree"
+}
+
+# the kubelet takes a Localhost profile from its own directory on the node, so
+# every node gets the profile of the relays before one of them starts
+install_seccomp() {
+  local node profile
+  profile="$(dirname "${BASH_SOURCE[0]}")/../deploy/seccomp/relay.json"
+  [ -s "$profile" ] || { echo "no seccomp profile of the relays at $profile" >&2; return 1; }
+  [ -n "${JIMICHI_HEALTHY_NODES:-}" ] || { echo "no nodes to put the seccomp profile of the relays on" >&2; return 1; }
+  for node in $JIMICHI_HEALTHY_NODES; do
+    MSYS_NO_PATHCONV=1 docker exec -i "$node" sh -ec '
+      dir=/var/lib/kubelet/seccomp/jimichi
+      mkdir -p "$dir"
+      cat >"$dir/relay.json.new"
+      test -s "$dir/relay.json.new"
+      mv "$dir/relay.json.new" "$dir/relay.json"' <"$profile" || {
+      echo "the seccomp profile of the relays could not be put on $node" >&2; return 1;
+    }
+  done
 }

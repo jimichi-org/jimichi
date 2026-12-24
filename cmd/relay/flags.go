@@ -6,6 +6,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/jimichi-org/jimichi/internal/sandbox"
 	"github.com/jimichi-org/jimichi/relay"
 )
 
@@ -63,6 +64,9 @@ func checkValues(cfg config) error {
 	}
 	if err := relay.CheckFrameRate(cfg.limits.LinkFrameRate, cfg.period); err != nil {
 		return fmt.Errorf("-link-frame-rate %w", err)
+	}
+	if _, err := sandbox.ParseLevel(cfg.sandboxFlag); err != nil {
+		return fmt.Errorf("-sandbox %w", err)
 	}
 	return nil
 }

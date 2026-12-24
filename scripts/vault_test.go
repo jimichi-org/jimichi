@@ -104,7 +104,7 @@ case "$args" in
     for c in a b; do [ -e "$STAND/$c.deployed" ] && echo "client-$c-$(st $c.gen 0)"; done; true ;;
   *"get pod relay-"*"-o go-template"*) printf '1|relay|-suite;$(JIMICHI_SUITE);-link-kem;$(JIMICHI_LINK_KEM);|jimichi-config/suite|jimichi-config/link_kem' ;;
   *"get pod client-"*"-o go-template"*) printf '1|client|-suite;$(JIMICHI_SUITE);-link-kem;$(JIMICHI_LINK_KEM);|jimichi-config/suite|jimichi-config/link_kem' ;;
-  *"logs pod/relay-"*) echo "2026/11/27 12:00:00 relay listening on 0.0.0.0:9000 suite=c25519, link_kem=mlkem1024, keymem=all,lockall, lockall=on, roster 5" ;;
+  *"logs pod/relay-"*) echo "2026/11/27 12:00:00 relay listening on 0.0.0.0:9000 suite=c25519, link_kem=mlkem1024, keymem=all,lockall, lockall=on, sandbox=strict, landlock=1, seccomp=on, roster 5" ;;
   *"get deployment client-"*)
     [ -e "$STAND/$which.deployed" ] || exit 1
     printf 'app=client,client=%s,' "$which" ;;

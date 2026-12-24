@@ -4,8 +4,8 @@
 # of relay-5 with a put in nearly every request, the mailbox is never an entry,
 # a client holding a foreign anchor refuses to build a chain, each client
 # asked one relay alone for descriptors, a client that pinned its contact
-# refuses another card and stays stopped until it is introduced again, and no
-# other pod reaches a cell port
+# refuses another card and stays stopped until it is introduced again, no
+# relay wrote a byte to a disk all the while, and no other pod reaches a cell port
 set -euo pipefail
 
 . "$(dirname "$0")/lib.sh"
@@ -35,6 +35,7 @@ docker image inspect --format '{{.RepoTags}} {{.Id}}' jimichi/relay:dev jimichi/
 kind load docker-image jimichi/relay:dev jimichi/client:dev --name "$CLUSTER" >/dev/null
 kubectl -n "$NAMESPACE" create configmap jimichi-config --from-literal=suite="$SUITE" --from-literal=link_kem="$LINK_KEM" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+install_seccomp || exit 1
 kubectl apply -f deploy/base/relay.yaml -f deploy/base/network.yaml
 relay_list=$(relays)
 relay_count=$(printf '%s\n' "$relay_list" | awk 'END { print NR }')
@@ -42,6 +43,7 @@ for relay in $relay_list; do
   kubectl -n "$NAMESPACE" rollout status "deployment/$relay" --timeout=180s
 done
 assert_suite_pods relay 5
+writes_0=$(relay_writes) || exit 1
 net_apply || exit 1
 if ! bash scripts/enroll.sh; then
   echo "enrollment failed" >&2
@@ -240,16 +242,14 @@ JIMICHI="$jimichi" bash scripts/introduce.sh || exit 1
 net_apply || exit 1
 await_round_trip || exit 1
 
+check_confined "$writes_0" || exit 1
+
 # a hardened pod that is neither a client nor a relay must not reach any cell
 # port; reaching every info port shows that a refusal comes from the policy and
 # not from a probe that cannot reach the relays at all
 isolation() {
   local script="" code="" relay host
-  # pulled by digest on the host and loaded like the testbed images, so the
-  # nodes need no registry access and run exactly this image
-  docker image inspect "busybox@$PROBE_DIGEST" >/dev/null 2>&1 || docker pull -q "busybox@$PROBE_DIGEST" >/dev/null
-  docker tag "busybox@$PROBE_DIGEST" "$PROBE_IMAGE"
-  kind load docker-image "$PROBE_IMAGE" --name "$CLUSTER" >/dev/null
+  load_probe_image
   for relay in $relay_list; do
     host="$relay.$NAMESPACE.svc.cluster.local"
     script="$script nc -z -w 3 $host 9100 || exit 2;"

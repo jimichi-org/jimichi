@@ -1666,12 +1666,50 @@ set to -1 itself.
 - Refusals and expired deadlines are added to the aggregated counters, without addresses or
   identifiers.
 - A node ends with status 2, before it makes a key, on a command line with an argument that is not
-  a flag, on a negative -period, -delay or -log-every, and on a -queue, -setup-cache, burst or rate
-  outside its range, for -link-frame-rate also below 1.25 frames per -period. The message names the
+  a flag, on a negative -period, -delay or -log-every, on a -sandbox level it does not know, and on a
+  -queue, -setup-cache, burst or rate outside its range, for -link-frame-rate also below 1.25 frames per -period. The message names the
   flag, or the place of the stray argument.
 - A temporary accept error, such as running out of file descriptors, is retried with a pause from
   5 ms doubling up to 1 s. If accepting stops for good, the node exits with an error and the
   orchestrator restarts it; the health check reports ready only while the node accepts.
+
+## Node sandbox
+
+Once its keys are made and its ports are open, and before it accepts the first connection, a node
+hands the kernel the rights it no longer needs (-sandbox, strict by default). The process cannot take
+them back.
+
+| Layer | What it refuses |
+|---|---|
+| Landlock | opening, creating, removing and renaming any file, but for reading /etc/resolv.conf, /etc/hosts and /etc/nsswitch.conf, and running programs from the file system |
+| seccomp | every system call outside a list; the list has no opening for writing, no new listening ports, no sockets but IPv4 and IPv6, no executable memory, no files in memory |
+
+- The measure holds for every thread of the process. The build of a node uses no cgo
+  (CGO_ENABLED=0): with it Landlock would not reach every thread, and such a node does not start; under
+  auto it starts with neither layer and warns.
+- execve, fork, ptrace, access to the memory of another process and calls of another ABI (32-bit, x32)
+  end the process. The other refused calls return an error. With -harden=false the process gets an
+  error instead of ending: its dump would write the keys to disk. The kernel logs such an end on the
+  host: program name, pid and call number.
+- Before the sandbox the node checks its open descriptors: output redirected to a file is a write to
+  disk, and the node does not start; under auto it only warns.
+- Whether the measure is available is checked before any key is made, under auto only when the measure
+  is applied. After applying it the node tries one refusal of each layer and only then prints its start
+  line with sandbox=, landlock= (the ABI version of the kernel) and seccomp=.
+
+| -sandbox | Effect |
+|---|---|
+| strict | both layers; if the kernel or the container withholds either, the node does not start |
+| auto | whatever is available, a warning about the rest |
+| landlock, seccomp | one layer, to measure what it is worth |
+| off | no sandbox, the baseline for measurements |
+
+Either layer alone leaves gaps, only strict closes both. Landlock lets through a change of mode, times
+and attributes of a file, truncation by path before ABI 3 and everything outside the file system, files
+in memory included; seccomp lets any file the user may read be read.
+
+strict needs Linux/amd64 5.13 or later with Landlock enabled and a container seccomp profile that lets
+the landlock_* and seccomp calls through.
 
 ## Node authentication
 
@@ -1991,8 +2029,8 @@ finds by the label of their deployments (app=relay).
   process and enroll discards the CA key, so no new bundle of that peer is expected to verify
   under the roster's anchor. An entry ends at the expires of its descriptor. A bundle that cannot
   be fetched or does not verify is not taken, and the entry held so far stays until it expires. The
-  log gets one line per kind of cause: no answer, the status code or the check that failed, and
-  nothing the peer sent. No request and no circuit setup triggers a fetch.
+  log gets one line per kind of cause: no answer, a name that did not resolve, the status code or the
+  check that failed, and nothing the peer sent. No request and no circuit setup triggers a fetch.
 - A circuit is extended from this cache alone: the next address must be a roster node with a
   valid entry, and the link to it is authenticated with the link key of that entry. A node with
   -auth extends nowhere until its roster arrives.
@@ -2429,6 +2467,7 @@ statistical conditions and model-release limits.
 | pki | certificate, descriptor and request of a node, roster and mirror formats, issuing and checking, descriptor consistency rules and the proof of inconsistency | crypto, crypto/secmem, wire |
 | internal/fetch | reading bundles and the mirror from an info port | pki |
 | internal/leaktest | what tests of teardown count: goroutines, key buffers, ciphers, memory the kernel holds locked; imported by tests only | crypto, crypto/secmem |
+| internal/sandbox | Landlock and the seccomp filter of a node, the levels of -sandbox | x/sys/unix |
 | internal/verify | node bundle checks over pki: the client reads every bundle of its entry's mirror on its own (one that fails counts as not served), applies the mirror rule and draws the other hops among those that pass; a node takes a peer's link key and identity only from a verified bundle; the record of a node's statements, mirrors carrying proofs, refused nodes counted apart from -missing. One implementation for cmd/client and cmd/relay, against which a lab test checks the chain sampler | client, crypto, pki, relay |
 | relay | relay node, sending on its own clock | crypto, crypto/secmem, link, pki, wire |
 | client | choice of the chain, send, receive, cover traffic; the mirror rule with refused nodes (JudgeMirrorAmong) | crypto, crypto/secmem, link, wire |
@@ -2696,13 +2735,27 @@ is indistinguishable from it.
   five, keep their queues on the mailbox of relay-5 and draw chains of three that end on it.
   client-a sends a message every 2 s, client-b answers each (-respond). The mailbox counters of
   the other relays stay at zero, which scripts/e2e.sh checks. There are no volumes, the root
-  filesystem is read-only, the user is 65532, seccomp is RuntimeDefault and every capability is
-  dropped. IPC_LOCK is not added: an added capability has no effect in a process whose uid is not
-  0, so a pod locks memory within its RLIMIT_MEMLOCK. The images have imagePullPolicy Never: a node
-  runs only what scripts/e2e.sh loaded into it. Relays and clients resolve full names with ndots:1.
+  filesystem is read-only, the user is 65532, seccomp is RuntimeDefault for the clients and
+  deploy/seccomp/relay.json for the relays, and every capability is dropped. IPC_LOCK is not
+  added: an added capability has no effect in a process whose uid is not 0, so a pod locks memory
+  within its RLIMIT_MEMLOCK. The images have imagePullPolicy Never: a node runs only what
+  scripts/e2e.sh loaded into it. Relays and clients resolve full names with ndots:1.
 - deploy/kind sets networking.dnsSearch to the empty list: the nodes and their pods take no search
   domain from the host. kind reads it when it creates a cluster, so on an earlier cluster it takes
   effect after make down and make up.
+- The images and the profile of the relays are for linux/amd64: the testbed needs a Docker host of
+  that architecture, elsewhere a relay under strict does not start.
+- deploy/seccomp/relay.json: the calls a node needs to start and to run, ENOSYS for the rest. It needs
+  no-new-privileges (allowPrivilegeEscalation: false), without it the container is not created.
+  scripts/deploy.sh puts it on every kind node under /var/lib/kubelet/seccomp before the relays start,
+  and without it the pod of a relay does not start. User namespaces (hostUsers: false) and AppArmor
+  are not used: the first need kernel 6.3 or later, the second is not built into the WSL2 kernel.
+- scripts/e2e.sh reads on the kind node how many bytes each relay has sent to a disk (write_bytes in
+  /proc/PID/io) after the rollout and after the conversation: the count must not grow. It is not
+  compared with zero: the runtime makes the mount points of the container in the same process before
+  the relay runs. Then a control pod that keeps writing is read the same way, and its count has to
+  grow. The same step checks the open descriptors and the threads: each has NoNewPrivs and one
+  seccomp filter more than the control pod, which has the filter of its container alone.
 - The Dockerfile has no cache mounts: modules and compiled packages stay in the layers of the
   build, and `go mod verify` holds the modules to their checksums in the step that compiles them.
 - Memory locking: a node by default and every pod of the manifests run with `-keymem all,lockall`
@@ -2840,8 +2893,8 @@ is indistinguishable from it.
   only where the cluster's network plugin enforces network policies: scripts/e2e.sh probes it
   from a pod that is neither a client nor a relay, fails without it in CI and only warns on a
   development host whose plugin does not enforce it, such as kindnet under WSL2. The pod of this
-  probe and the client with a foreign anchor run outside a Deployment; scripts/e2e.sh deletes them
-  however it ends short of SIGKILL.
+  probe, the client with a foreign anchor and the control pod of the write count run outside a
+  Deployment; scripts/e2e.sh deletes them however it ends short of SIGKILL.
 - The scripts (enroll, e2e, stats, redeploy) take the relays from the deployments labelled
   app=relay, so the manifest alone sets how many there are. The hop label only tells the relays
   apart: any relay takes any place in a chain, and the clients of the testbed pin their exit to

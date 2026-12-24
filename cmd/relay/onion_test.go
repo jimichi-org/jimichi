@@ -806,7 +806,7 @@ func TestNodeRotatesAndOpensSetupsWithItsNewKey(t *testing.T) {
 	if first.Epoch != 0 || bytes.Equal(first.OnionPub, first.LinkPub) {
 		t.Fatalf("a rotating node starts at epoch %d, want 0 with an onion key of its own", first.Epoch)
 	}
-	if strings.Contains(out.String(), "WARNING") {
+	if strings.Contains(out.String(), "WARNING: -onion-rotate") {
 		t.Fatalf("a rotating node warned at start: %q", out.String())
 	}
 	clk.advance(time.Hour)

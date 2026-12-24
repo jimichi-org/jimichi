@@ -339,6 +339,7 @@ func TestE2ERunsEveryCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	order := []string{
+		`writes_0=$(relay_writes) || exit 1`,
 		`check_none_refused "$stats" "before the clients started" || exit 1`,
 		`check_mailboxes "$stats" || exit 1`,
 		`check_mailbox_not_entry "$stats_0" "$stats" || exit 1`,
@@ -348,6 +349,7 @@ func TestE2ERunsEveryCheck(t *testing.T) {
 		`refuse_other_cards || exit 1`,
 		`JIMICHI="$jimichi" bash scripts/introduce.sh || exit 1`,
 		`await_round_trip || exit 1`,
+		`check_confined "$writes_0" || exit 1`,
 		`isolation`,
 	}
 	at := 0

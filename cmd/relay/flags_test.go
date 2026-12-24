@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,11 +78,48 @@ func TestPeriodsAreValidated(t *testing.T) {
 	}
 }
 
+// the node is confined unless its operator says otherwise, and a level nobody
+// knows is not taken for one
+func TestSandboxFlag(t *testing.T) {
+	if _, cfg := parsed(t); cfg.sandboxFlag != "strict" {
+		t.Errorf("the default is %q, want strict", cfg.sandboxFlag)
+	}
+	for arg, ok := range map[string]bool{
+		"-sandbox=auto": true, "-sandbox=landlock": true, "-sandbox=seccomp": true, "-sandbox=off": true, "-sandbox=": false, "-sandbox=none": false,
+	} {
+		_, cfg := parsed(t, arg)
+		if err := checkValues(cfg); (err == nil) != ok || err != nil && !strings.HasPrefix(err.Error(), "-sandbox ") {
+			t.Errorf("%s: %v, want ok %v", arg, err, ok)
+		}
+	}
+}
+
+// a profiler needs timers the sandbox refuses, and a node that ran programs
+// would be ended by it
+func TestRelayHasNoProfilerAndRunsNothing(t *testing.T) {
+	cmd := exec.Command("go", "list", "-deps", ".")
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	deps := strings.Fields(string(out))
+	if !slices.Contains(deps, "github.com/jimichi-org/jimichi/internal/sandbox") {
+		t.Fatalf("go list gave %d packages without internal/sandbox", len(deps))
+	}
+	for _, pkg := range []string{"net/http/pprof", "runtime/pprof", "runtime/trace", "os/exec"} {
+		if slices.Contains(deps, pkg) {
+			t.Errorf("the relay depends on %s", pkg)
+		}
+	}
+}
+
 // the binary itself: status 2 and no key, no listener
 func TestBadCommandLineEndsTheBinary(t *testing.T) {
 	for args, want := range map[string]string{
 		"-auth false -period 190ms":  "argument 2 ",
 		"-auth=false -period=-190ms": "-period ",
+		"-auth=false -sandbox=on":    "-sandbox ",
 	} {
 		cmd := exec.Command(os.Args[0], strings.Fields(args)...)
 		cmd.Env = append(os.Environ(), asRelay+"=1")

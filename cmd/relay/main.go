@@ -18,6 +18,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/internal/fetch"
+	"github.com/jimichi-org/jimichi/internal/sandbox"
 	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/pki"
@@ -48,6 +49,10 @@ type config struct {
 	harden  bool
 	// the KEM of its links, resolved against the suite
 	linkKEM link.KEM
+	// as typed, and parsed; the zero level is off, for the nodes the tests run
+	// in their own process
+	sandboxFlag string
+	sandbox     sandbox.Level
 	// only the limit fields are set, straight from the flags
 	limits     relay.Config
 	infoLimits infoLimits
@@ -91,6 +96,11 @@ func main() {
 		logger.Fatal(err)
 	}
 
+	level, err := sandbox.ParseLevel(cfg.sandboxFlag)
+	if err != nil {
+		logger.Fatalf("-sandbox %v", err)
+	}
+	cfg.sandbox = level
 	policy, err := secmem.ParsePolicy(cfg.keymem)
 	if err != nil {
 		logger.Fatalf("keymem: %v", err)
@@ -141,6 +151,7 @@ func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, linkKEM, peers *st
 	fs.StringVar(&cfg.stats, "stats", "127.0.0.1:9101", "loopback address for counters and enrollment")
 	fs.DurationVar(&cfg.logEvery, "log-every", time.Minute, "print aggregated counters to stdout this often; 0 disables")
 	fs.BoolVar(&cfg.harden, "harden", true, "disable core dumps and ptrace access for the process")
+	fs.StringVar(&cfg.sandboxFlag, "sandbox", sandbox.Strict.String(), "rights the running node gives up for good: strict refuses with Landlock to open, create or remove any file but for reading the resolver configuration, and with seccomp every system call outside a list, and does not start where either is missing; auto takes what the system has and warns about the rest; landlock or seccomp takes one layer; off is the baseline for measurements")
 	suiteName = fs.String("suite", suite.Default.String(), "primitive suite: gost or c25519")
 	linkKEM = fs.String("link-kem", link.KEMDefault.String(), "KEM of the link handshake: suite, mlkem1024 or none; suite is mlkem1024 on c25519 and none on gost, which has no KEM; it must be the same at every node and client, a side set otherwise is refused and nothing falls back; none leaves a recorded link of c25519 to X25519 alone")
 	fs.StringVar(&cfg.keymem, "keymem", "all,lockall", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero, lockall; all,lockall adds lockall to all: every page of the process stays out of swap, which needs an unlimited RLIMIT_MEMLOCK; secret is n/a")
@@ -204,6 +215,10 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 		if err := checkMemlock(); err != nil {
 			return err
 		}
+	}
+	// a node that could not start would otherwise print an identity first
+	if err := sandbox.Check(cfg.sandbox); err != nil {
+		return err
 	}
 	// before any key as well: once the relay is built the link key, the onion
 	// key and the identity exist and the pin is printed
@@ -324,6 +339,13 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 	}
 	cells, infoLn, adminLn := lns[0], lns[1], lns[2]
 
+	// after the listeners, since no port opens under it, and before the first
+	// connection: until then those wait in the queue of the kernel
+	box, err := sandbox.Apply(cfg.sandbox, func(line string) { logger.Print(line) })
+	if err != nil {
+		return err
+	}
+
 	served := make(chan error, 1)
 	go func() { served <- r.Serve(cells) }()
 	n.serving = r.Serving
@@ -350,8 +372,8 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 	}
 
 	// no work of a relay runs under Secret, so the measure is not applicable
-	logger.Printf("relay listening on %s, info on %s, suite=%s, link_kem=%s, keymem=%s, lockall=%s, secret=n/a, locked=%v, harden=%v, period=%v, delay=%v, auth=%v, onion_rotate=%v, consistency=%v, exit=%s",
-		cells.Addr(), infoLn.Addr(), provider.Suite(), cfg.linkKEM, cfg.keymem, onOff(cfg.lockAll), staticPriv.Locked(), cfg.harden, cfg.period, cfg.delay, cfg.auth, cfg.onionRotate, n.check, cfg.exit)
+	logger.Printf("relay listening on %s, info on %s, suite=%s, link_kem=%s, keymem=%s, lockall=%s, secret=n/a, locked=%v, harden=%v, sandbox=%v, %v, period=%v, delay=%v, auth=%v, onion_rotate=%v, consistency=%v, exit=%s",
+		cells.Addr(), infoLn.Addr(), provider.Suite(), cfg.linkKEM, cfg.keymem, onOff(cfg.lockAll), staticPriv.Locked(), cfg.harden, cfg.sandbox, box, cfg.period, cfg.delay, cfg.auth, cfg.onionRotate, n.check, cfg.exit)
 	return untilStopped(stop, served, logger)
 }
 
