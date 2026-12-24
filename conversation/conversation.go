@@ -319,6 +319,11 @@ func newConversation(cfg Config) (*Conversation, error) {
 		return nil, fmt.Errorf("conversation: a request period of %v, want at most %v for a stale bound of %v", cfg.Rate, most, cfg.StaleAfter)
 	}
 
+	timeout := pick(cfg.Session.HandshakeTimeout, e2e.DefaultHandshakeTimeout)
+	if least := MinHandshakeTimeout(own.KEM, cfg.Rate); timeout < least {
+		return nil, fmt.Errorf("conversation: a handshake timeout of %v, want at least %v for a request period of %v with a KEM", timeout, least, cfg.Rate)
+	}
+
 	opts := cfg.Session
 	if opts.StaleFetches <= 0 {
 		opts.StaleFetches = max(1, int(cfg.StaleAfter/cfg.Rate))
@@ -360,6 +365,18 @@ func MinRate(replyTimeout time.Duration) time.Duration {
 // default 90 s to build the next circuit. This holds for the default keepalive
 // and reply timeout only: a caller that sets its own checks the rule itself
 func MaxRate(staleAfter time.Duration) time.Duration { return staleAfter / 30 }
+
+// MinHandshakeTimeout is the shortest wait for kk2 a request period allows: 15
+// records ahead, a round trip of 16 periods and the five parts take 36, drain
+// slots up to two more, and with a shorter wait every handshake could start over
+// before its kk2 comes. The peer is taken to be no slower: its period is not known
+// here, and a slower one needs 40 of its own. A classical handshake has no bound
+func MinHandshakeTimeout(kem e2e.KEM, rate time.Duration) time.Duration {
+	if kem == e2e.KEMMLKEM1024 {
+		return 40 * rate
+	}
+	return 0
+}
 
 // a kk1 behind records the mailbox had when it was written is stored within the
 // TTL and a sweep, and the wait for kk2 still fits. The exit may run a longer TTL,

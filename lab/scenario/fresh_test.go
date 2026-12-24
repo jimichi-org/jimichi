@@ -25,7 +25,7 @@ func c25519(t *testing.T) jcrypto.CryptoProvider {
 func TestFreshIdentityFindsTheNarrowSide(t *testing.T) {
 	p := c25519(t)
 	sender := e2e.Card{Static: append([]byte{0x10}, make([]byte, 31)...)}
-	own := e2e.Card{Mailbox: Mailbox, Queue: recipientQueue, Static: make([]byte, 32)}
+	own := e2e.Card{KEM: e2e.KEMNone, Mailbox: Mailbox, Queue: recipientQueue, Static: make([]byte, 32)}
 	id, err := freshIdentity(p, own, sender)
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +45,7 @@ func TestFreshIdentityStopsWhenNoKeyFits(t *testing.T) {
 	spy := &counting{CryptoProvider: c25519(t)}
 	top := bytes.Repeat([]byte{0xff}, 32)
 	sender := e2e.Card{Static: top}
-	own := e2e.Card{Mailbox: Mailbox, Queue: recipientQueue, Static: top}
+	own := e2e.Card{KEM: e2e.KEMNone, Mailbox: Mailbox, Queue: recipientQueue, Static: top}
 	if id, err := freshIdentity(spy, own, sender); err == nil {
 		id.Close()
 		t.Fatal("a fresh key took a role no key can take")

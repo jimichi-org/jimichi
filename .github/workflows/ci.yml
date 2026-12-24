@@ -319,10 +319,10 @@ jobs:
         run: |
           sudo prlimit --pid "$$" --memlock=unlimited:unlimited
           log="$RUNNER_TEMP/lockall.log"
-          go test -count=1 -v -run '^(TestLockProcessCoversEveryPage|TestLockProcessLeavesUntouchedPagesOut|TestMlockallTakesTheThreeFlags|TestLockProcessComesBeforeEveryKey|TestRelayRefusesLockallUnderALimit|TestRelayStartsWithLockall|TestClientRefusesLockall|TestPeersTalkUnderLockall|TestLockallRefusedBeforeAnySecret)$' ./crypto/secmem ./cmd/relay ./cmd/client ./cmd/jimichi > "$log" || { cat "$log"; exit 1; }
+          go test -count=1 -v -run '^(TestLockProcessCoversEveryPage|TestLockProcessLeavesUntouchedPagesOut|TestMlockallTakesTheThreeFlags|TestLockProcessComesBeforeEveryKey|TestRelayRefusesLockallUnderALimit|TestRelayStartsWithLockall|TestClientRefusesLockall|TestPeersTalkUnderLockall|TestVaultPeerTalksUnderLockall|TestLockallRefusedBeforeAnySecret)$' ./crypto/secmem ./cmd/relay ./cmd/client ./cmd/jimichi > "$log" || { cat "$log"; exit 1; }
           cat "$log"
           if grep -Fq -- '--- SKIP' "$log"; then exit 1; fi
-          test "$(grep -c -- '--- PASS' "$log")" -eq 15
+          test "$(grep -c -- '--- PASS' "$log")" -eq 16
       - name: lockall against swap
         run: |
           if [ -z "$(swapon --show)" ]; then

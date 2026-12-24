@@ -714,12 +714,33 @@ lab and cmd/lab leave the KEM to the default of the suite.
 | perf, 7435107 | as far as the link goes, with runs at link_kem = none; the changes of the cell path after 7435107 are listed in block 6 |
 | the relay and wire benchmarks, 7435107 | the link is not in them: BenchmarkSetupAtNode measures a setup without the link handshake; the changes of the cell path after 7435107 are listed in block 6 |
 | block 5 (the container), the sampling of paths | there is no link |
-| block 3, node observations ee804c8 and 8a7b140 | the classical link only |
+| block 3, node observations ee804c8 and 8a7b140 | the classical link and the classical end-to-end handshake only. The record keys, the order of work on a tick and the rules of repeated puts changed after these revisions, so new -peer rows are neither pooled nor compared with the published ones without a new series |
 | block 4, key memory eddddb2 | cell keys and the classical link only; neither zero nor nonzero matches say anything about ML-KEM keys |
 | block 4, the stretch target cae1ad0 | there is no link |
 
 The cover (plans modes and clock), silent and conversation sets and the middle part of the perf set have
 no recorded series; their future rows carry link_kem as well.
+
+## The end-to-end layer of the testbed
+
+The -peer clients of the harness (the conversation set, `lab/nodeview`, the e2e target of keymem, the cards
+of the vault set) run the
+classical end-to-end handshake (KEM none) on both suites, although a client defaults to the hybrid one on
+c25519, for the same reason as the link. KEM none is necessary for comparing with the recorded -peer rows
+and not sufficient: the end-to-end layer changed under it as well (the table above). The choice is explicit in the code as well and held by the source
+test. There are no conversation runs with `e2e_kem=mlkem1024` yet: they come with the series over the
+conversation topology ([#23](https://github.com/jimichi-org/jimichi/issues/23)), a second line beside none,
+with the fields `tick_lag_p99_*` apart for the ticks of a handshake restart and the ticks after the last
+part.
+
+- The conversation report carries the field `e2e_kem` in its rows, lines and summary, always `none` now; an
+  earlier report without the field reads as `none`. Rows with different e2e_kem never share a line, and
+  with a KEM the print and the names of the summary's tests carry `e2e_kem=mlkem1024`.
+- The deny set is no measurement and runs both handshakes: four rows on c25519, `none` and `mlkem1024` with
+  the recipient in both roles, and two on GOST; `e2e_kem` is in every row.
+- The `lab/nodeview` report, the e2e target of keymem and the vault set have no such field: the plan of the
+  first is frozen, the second names the handshake in the limitations of its manifest, and in the third the
+  card lies encrypted in a region of constant size.
 
 ## Experiment blocks
 
@@ -977,8 +998,9 @@ In repeat r every level runs on the seed of repeat r in a random order from stre
 position of the level is written in the row. Before the first run comes a memlock preflight: under
 a policy that locks, a page that cannot be locked is an error of the call that wanted it, which may
 come mid-window from the ratchet, and a failed seal leaves the message in the queue without a
-counter. The estimate 2K x 196 KiB for the clients (the bound of cmd/client -peer, which covers the
-hybrid link; over the classical one it is an upper bound) plus Hops x 2K x 6 pages of circuit keys on
+counter. The estimate 2K x 212 KiB for the clients (the bound of cmd/client -peer, which covers the
+hybrid link and the hybrid end-to-end handshake; the contacts here run the classical one, so it is an
+upper bound) plus Hops x 2K x 6 pages of circuit keys on
 the relays is compared with RLIMIT_MEMLOCK, and a shortage gives code 2. Series run in the lab image
 through `scripts/sweep.sh`, whose container starts with `--ulimit memlock=-1`: echo runs that
 passed under a locking policy never exhausted that limit, so the lifted limit does not change their
@@ -991,7 +1013,7 @@ removal, the sums S and the K x K score matrix).
 
 | Row field group | Fields |
 |---|---|
-| configuration | topology, traffic, role (claim or control), bin, span_bins, span, period_bins_a, period_bins_b, repeat, position, seeds, suite, link_kem, hops, conversations, clients, duration, send_mean_gap, rate_a, rate_b, cover_puts, leak, relay_period, jitter, payload_bytes, claims, rev, host load, memlock_budget |
+| configuration | topology, traffic, role (claim or control), bin, span_bins, span, period_bins_a, period_bins_b, repeat, position, seeds, suite, link_kem, e2e_kem, hops, conversations, clients, duration, send_mean_gap, rate_a, rate_b, cover_puts, leak, relay_period, jitter, payload_bytes, claims, rev, host load, memlock_budget |
 | feature | direction, deseasoned |
 | score | auc and its BCa interval over the K groups of A, tpr_at_fpr_0.01, top1_accuracy, pairs, undefined_pairs, ci_degenerate, true_rank, rank_counts, null_auc_sd |
 | readiness | sessions_ready, ready_after, unready_conversations |
@@ -2031,7 +2053,7 @@ controls and the refusal without GOEXPERIMENT=runtimesecret are those of the str
 
 | Component | Method |
 |---|---|
-| Workload of the child | the path of `cmd/client -peer`: F is drawn straight into secmem, QueueIDSecret, NewIdentity, VerifyChain over CA-certified bundles, client.Dial through three real relays to a real mailbox.Store at the exit, conversation.Start with the client's defaults (request period 200 ms, a put in every request, no drain slots), Pair, Send, Messages. The link handshake is classical, `link_kem` = `none`: on c25519 this is not the client's default (mlkem1024 there); no key of the link is searched |
+| Workload of the child | the path of `cmd/client -peer`: F is drawn straight into secmem, QueueIDSecret, NewIdentity, VerifyChain over CA-certified bundles, client.Dial through three real relays to a real mailbox.Store at the exit, conversation.Start with the client's defaults (request period 200 ms, a put in every request, no drain slots), Pair, Send, Messages. The link handshake is classical, `link_kem` = `none`: on c25519 this is not the client's default (mlkem1024 there); no key of the link is searched. The end-to-end handshake is classical too, both cards are without a KEM: on c25519 the client's default is the hybrid one, and this target says nothing about its ML-KEM seed, its shared secret or the key of its tags |
 | The contact | a second conversation in the controller (Protected) over a circuit of its own through the same relays |
 | Order | the child sends a body; the contact checks it and only then answers with a body of its own; the child hands the received body to the controller for the check and clears it, as the client does |
 | Bodies | 368 bytes, the longest a record carries: 32 random bytes in the middle, offset 168, zeroes around them |
@@ -2374,9 +2396,8 @@ of a circuit, the latency of
 chains of one node and more, the throughput of a chain at saturation, a node on pinned CPUs and,
 by the explicit middle part, the middle of a three-node chain,
 both suites in one invocation, with memory locking and without; `cmd/lab -set bench` summarises
-go test -bench calls of the relay and wire packages, and with `-bench-packages link,crypto/suite` of
-link and crypto/suite. Numbers are published only from a recorded
-series.
+go test -bench calls of the relay and wire packages, and of link, crypto/suite and e2e when
+`-bench-packages` names them. Numbers are published only from a recorded series.
 
 The benchmark of the link handshake is `BenchmarkHandshake/<suite>/<nn|nk|kk>/kem=<none|mlkem1024>/side=<initiator|responder>/keymem=<level>`,
 over a socket in memory, from the call to an open link and its close. One first message recorded in
@@ -2405,13 +2426,17 @@ more than three layers into a setup cell, so the block has no level above three 
 | Key from a password | go test -bench (BenchmarkPasswordKey), wall and processor time per call, Argon2id against PBKDF2 with Streebog-512 |
 | Pair from a secret | go test -bench (BenchmarkDerivePair), wall and processor time per call, GOST against X25519 |
 
-The end-to-end layer has two benchmarks in e2e. BenchmarkKK times one handshake of both sides:
-two sessions with their card checks, kk1 and kk2. BenchmarkRatchetStep times one record with a
-368-byte body: a descent and a Seal at the sender, a descent and an Open at the receiver. The cost
-of a descent depends on the record number, so the mean over many records is taken; BenchmarkRecordSeal
-times the seal with its leaf prepared, BenchmarkPrepare the preparation apart. No
-measurement of either is recorded yet, and there is no earlier one to compare with: the layer is
-new. Their numbers are a planned measurement and will be published only from a recorded run.
+The end-to-end layer has six benchmarks in e2e. BenchmarkKK times one handshake of both sides: two
+sessions with their card checks, kk1 and kk2, five records each in the hybrid; on c25519 it is
+`BenchmarkKK/c25519/kem=<none|mlkem1024>`, on GOST `BenchmarkKK/gost/kem=none`, and the suites compare at
+none. `BenchmarkPart/c25519/<stranger|own|last>` times the receiving of one record of the hybrid
+handshake at the responder: a stranger's (`stranger`), one of its own first four (`own`) and the last one
+(`last`), which reads kk1 and writes kk2. BenchmarkRatchetStep times one record with a 368-byte body: a
+descent and a Seal at the sender, a descent and an Open at the receiver. The cost of a descent depends on
+the record number, so the mean over many records is taken; BenchmarkRecordSeal times the seal with its
+leaf prepared, BenchmarkPrepare the preparation apart, BenchmarkRecordOpen the descent and the Open. No
+measurement of any is recorded yet, and there is no earlier one to compare with: the layer is new. Their
+numbers are a planned measurement and will be published only from a recorded run.
 
 The binding of every derived key to the transcript, the suite and the scheme version has no
 switch, like the setup replay tag and the link confirmation frame: a build without it would be a

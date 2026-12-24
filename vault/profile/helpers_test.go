@@ -35,9 +35,25 @@ func eachSuite(t *testing.T, run func(t *testing.T, p *spy)) {
 	for _, s := range suites {
 		t.Run(s.String(), func(t *testing.T) {
 			t.Parallel()
-			run(t, newSpy(t, provider(t, s)))
+			run(t, newSpy(t, withoutKEM{provider(t, s)}))
 		})
 	}
+	t.Run("c25519-mlkem1024", func(t *testing.T) {
+		t.Parallel()
+		run(t, newSpy(t, provider(t, jcrypto.SuiteC25519)))
+	})
+}
+
+// a test under this one keeps cards without a KEM
+type withoutKEM struct{ jcrypto.CryptoProvider }
+
+func (withoutKEM) KEMInfo() jcrypto.KEMInfo { return jcrypto.KEMInfo{} }
+
+func kemOf(p jcrypto.CryptoProvider) e2e.KEM {
+	if p.KEMInfo().Valid() {
+		return e2e.KEMMLKEM1024
+	}
+	return e2e.KEMNone
 }
 
 func provider(t testing.TB, s jcrypto.Suite) jcrypto.CryptoProvider {
@@ -151,7 +167,7 @@ func queue(t testing.TB) [e2e.QueueSize]byte {
 // the card of another client of the suite on the mailbox
 func peerCard(t testing.TB, p jcrypto.CryptoProvider, addr string) e2e.Card {
 	t.Helper()
-	id, err := e2e.NewIdentity(p, addr, queue(t))
+	id, err := e2e.NewIdentity(p, kemOf(p), addr, queue(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +220,7 @@ func cardOf(t testing.TB, p jcrypto.CryptoProvider, id *vault.Identity, addr str
 	if err != nil {
 		t.Fatal(err)
 	}
-	return e2e.Card{Suite: p.Suite(), Mailbox: addr, Queue: q, Static: id.Public()}
+	return e2e.Card{Suite: p.Suite(), KEM: kemOf(p), Mailbox: addr, Queue: q, Static: id.Public()}
 }
 
 func wantErr(t testing.TB, what string, got, want error) {

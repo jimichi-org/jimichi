@@ -30,7 +30,7 @@ func (n *testNet) restart(pr *testPeer, peer *testPeer) *testPeer {
 // bound and handshake timeout: the conversation comes back within
 // restartBound and carries messages both ways
 func TestRestartWithTheSameIdentityRecovers(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshake(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		for _, restarted := range []e2e.Role{e2e.RoleInitiator, e2e.RoleResponder} {
 			t.Run(restarted.String(), func(t *testing.T) {
 				n := newNet(t, p, nil)

@@ -183,7 +183,7 @@ reply() { code="$1"; text="$2"; }
 opened() {
   echo "$1" >"$STAND/$which.vol"
   line "vault opened"
-  line "circuit of 3 hops among 5 listed nodes to the mailbox, request period 200ms, link_kem=mlkem1024"
+  line "circuit of 3 hops among 5 listed nodes to the mailbox, request period 200ms, link_kem=mlkem1024, e2e_kem=mlkem1024"
 }
 if [ -n "${INTERRUPT:-}" ] && [ "$method $path" = "PUT /vault/init" ]; then
   while [ ! -s "$STAND/main" ]; do sleep 0.1; done

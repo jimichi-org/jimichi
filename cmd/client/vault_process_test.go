@@ -324,7 +324,7 @@ func TestVaultClientStopsWhileOpening(t *testing.T) {
 	env := []string{cheapStretchVar + "=1"}
 	p := provider(t, jcrypto.SuiteC25519)
 	path := vaultPath(t)
-	mustCreate(t, cheapStretch{CryptoProvider: p}, path, volumeSpec{vaultPassword, profile.New(p, "127.0.0.1:3", cardOf(t, p, "127.0.0.1:3"))})
+	mustCreate(t, cheapStretch{CryptoProvider: p}, path, volumeSpec{vaultPassword, profile.New(p, suiteKEM(t, p), "127.0.0.1:3", cardOf(t, p, "127.0.0.1:3"))})
 
 	pr := startClient(t, "locked", env, args(path)...)
 	pr.locked(t)

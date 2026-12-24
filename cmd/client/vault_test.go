@@ -152,6 +152,7 @@ func newVaultBed(t *testing.T, p jcrypto.CryptoProvider, path, mailboxAddr strin
 	t.Cleanup(func() { checkVaultLines(t, b.out.String()) })
 	f := peerFlags{mailbox: mailboxAddr, vault: path, hops: 3, rate: 50 * time.Millisecond, coverPuts: true, handshakeTimeout: time.Minute}
 	b.va = newVaultAdmin(p, f, log.New(b.out, "", 0), exists)
+	b.va.e2eKEM = suiteKEM(t, p)
 	srv := httptest.NewServer(b.va.handler())
 	b.url = srv.URL
 	done := make(chan struct{})
@@ -334,7 +335,7 @@ func (b *vaultBed) expect(t *testing.T, method, path, body string, want int) str
 // of the session: every line is one of these or a line of the circuit
 var vaultLineKinds = []string{
 	"vault opened", "vault written", "contact pinned", "contact card changed, refusing", "shutting down", lineNoStart,
-	lineNoVolume, lineMailbox, lineContact, lineCorrupt, lineMemory, lineIO,
+	lineNoVolume, lineMailbox, lineKEM, lineContact, lineCorrupt, lineMemory, lineIO,
 	notWritten + "write", notWritten + "link", notWritten + "sync", notWritten + "memory",
 	notPinned + "memory", notPinned + "closed", notPinned + "io",
 }
@@ -407,7 +408,7 @@ func TestVaultLockedAnswers(t *testing.T) {
 	}
 	b.expect(t, http.MethodPut, "/vault/unlock", "pw\n", http.StatusConflict)
 
-	mustCreate(t, p, path, volumeSpec{"pw", profile.New(p, testMailbox, &peer.card)})
+	mustCreate(t, p, path, volumeSpec{"pw", profile.New(p, suiteKEM(t, p), testMailbox, &peer.card)})
 	withFile := newVaultBed(t, p, path, testMailbox, nil, nil)
 	withFile.expect(t, http.MethodPut, "/vault/init", "pw\n\n", http.StatusConflict)
 	withFile.expect(t, http.MethodGet, "/card", "", http.StatusServiceUnavailable)
@@ -453,6 +454,7 @@ func TestVaultInitBody(t *testing.T) {
 	sameQueue.Queue = one.Queue
 	otherMailbox := newPeerID(t, p, addrOf("relay-6")).card
 	otherSuite := newPeerID(t, gost, testMailbox).card
+	classical := newPeerIDOf(t, p, e2e.KEMNone, testMailbox).card
 	long := strings.Repeat("p", jcrypto.PasswordMax+1)
 
 	for _, c := range []struct{ name, body string }{
@@ -469,6 +471,8 @@ func TestVaultInitBody(t *testing.T) {
 		{"two CRs", "pw\r\r\n\n"},
 		{"not a card", "pw\nsomething\n"},
 		{"a card of another suite", "pw\n" + otherSuite.String() + "\n"},
+		{"a card of another KEM", "pw\n" + classical.String() + "\n"},
+		{"a card of another KEM in block 2", "pw\n" + one.String() + "\npw2\n" + classical.String() + "\n"},
 		{"a card of another mailbox", "pw\n\npw2\n" + otherMailbox.String() + "\n"},
 		{"two cards with one key", "pw\n" + one.String() + "\npw2\n" + sameKey.String() + "\n"},
 		{"two cards with one queue", "pw\n" + one.String() + "\npw2\n" + sameQueue.String() + "\n"},
@@ -482,8 +486,13 @@ func TestVaultInitBody(t *testing.T) {
 	if code, _ := b.call(t, http.MethodPut, "/vault/init", strings.Repeat("p", maxInitBody+1)); code != http.StatusRequestEntityTooLarge {
 		t.Errorf("a long body: %d", code)
 	}
-	if n := stretches.Load(); n != 0 {
-		t.Fatalf("%d stretches before a formal refusal", n)
+	if n := stretches.Load(); n != 0 || exists(path) {
+		t.Fatalf("%d stretches before a formal refusal, file %v", n, exists(path))
+	}
+	for block, body := range map[int]string{1: "pw\n" + classical.String() + "\n", 2: "pw\n\npw2\n" + classical.String() + "\n"} {
+		if _, text := b.call(t, http.MethodPut, "/vault/init", body); text != fmt.Sprintf("block %d: the card is of another KEM\n", block) {
+			t.Fatalf("a card of another KEM in block %d: %q", block, text)
+		}
 	}
 
 	bad := two
@@ -543,22 +552,26 @@ func TestVaultUnlockClasses(t *testing.T) {
 	badKey := peer.card
 	badKey.Static = make([]byte, len(peer.card.Static))
 
+	classical := newPeerIDOf(t, p, e2e.KEMNone, testMailbox).card
 	for _, c := range []struct {
 		name   string
 		fill   vault.Fill
 		bed    jcrypto.CryptoProvider
+		kem    e2e.KEM
 		remove bool
 		pw     string
 		code   int
 		line   string
 	}{
-		{name: "no volume", fill: profile.New(p, testMailbox, &peer.card), pw: "wrong", code: http.StatusForbidden, line: lineNoVolume},
-		{name: "another mailbox", fill: profile.New(p, other, &elsewhere), pw: "pw", code: http.StatusConflict, line: lineMailbox},
+		{name: "no volume", fill: profile.New(p, suiteKEM(t, p), testMailbox, &peer.card), pw: "wrong", code: http.StatusForbidden, line: lineNoVolume},
+		{name: "another mailbox", fill: profile.New(p, suiteKEM(t, p), other, &elsewhere), pw: "pw", code: http.StatusConflict, line: lineMailbox},
+		{name: "a contact without a KEM", fill: profile.New(p, e2e.KEMNone, testMailbox, &classical), pw: "pw", code: http.StatusConflict, line: lineKEM},
+		{name: "a contact with a KEM at a client without one", fill: profile.New(p, suiteKEM(t, p), testMailbox, &peer.card), kem: e2e.KEMNone, pw: "pw", code: http.StatusConflict, line: lineKEM},
 		{name: "a contact whose key does not pass", fill: rawContent(1, badKey.Bytes()), pw: "pw", code: http.StatusConflict, line: lineContact},
 		{name: "another version", fill: rawContent(2, peer.card.Bytes()), pw: "pw", code: http.StatusConflict, line: lineCorrupt},
 		{name: "a card cut short", fill: rawContent(1, peer.card.Bytes()[:20]), pw: "pw", code: http.StatusConflict, line: lineCorrupt},
-		{name: "memory", fill: profile.New(p, testMailbox, &peer.card), bed: unlockedPair{p}, pw: "pw", code: http.StatusInternalServerError, line: lineMemory},
-		{name: "the file gone", fill: profile.New(p, testMailbox, &peer.card), remove: true, pw: "pw", code: http.StatusInternalServerError, line: lineIO},
+		{name: "memory", fill: profile.New(p, suiteKEM(t, p), testMailbox, &peer.card), bed: unlockedPair{p}, pw: "pw", code: http.StatusInternalServerError, line: lineMemory},
+		{name: "the file gone", fill: profile.New(p, suiteKEM(t, p), testMailbox, &peer.card), remove: true, pw: "pw", code: http.StatusInternalServerError, line: lineIO},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := vaultPath(t)
@@ -568,6 +581,9 @@ func TestVaultUnlockClasses(t *testing.T) {
 				bp = p
 			}
 			b := newVaultBed(t, bp, path, testMailbox, nil, nil)
+			if c.kem != 0 {
+				b.va.e2eKEM = c.kem
+			}
 			if c.remove {
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
@@ -588,7 +604,7 @@ func TestVaultUnlockClasses(t *testing.T) {
 
 	t.Run("opens", func(t *testing.T) {
 		path := vaultPath(t)
-		mustCreate(t, p, path, volumeSpec{"pw", profile.New(p, testMailbox, &peer.card)})
+		mustCreate(t, p, path, volumeSpec{"pw", profile.New(p, suiteKEM(t, p), testMailbox, &peer.card)})
 		before := fileBytes(t, path)
 		b := newVaultBed(t, p, path, testMailbox, nil, nil)
 		for _, body := range []string{"", "pw", "pw\nmore\n", "p\x00w\n"} {
@@ -964,7 +980,7 @@ func TestVaultFixedContact(t *testing.T) {
 
 	t.Run("unlock, the pin fails", func(t *testing.T) {
 		path := vaultPath(t)
-		mustCreate(t, p, path, volumeSpec{"pw", profile.New(p, testMailbox, cardOf(t, p, testMailbox))})
+		mustCreate(t, p, path, volumeSpec{"pw", profile.New(p, suiteKEM(t, p), testMailbox, cardOf(t, p, testMailbox))})
 		b := newVaultBed(t, p, path, testMailbox, nil, nil)
 		b.va.pairs = refusePins
 		text := b.expect(t, http.MethodPut, "/vault/unlock", "pw\n", http.StatusServiceUnavailable)
@@ -1189,8 +1205,8 @@ func TestVaultUnlockPause(t *testing.T) {
 	p, stretches := cheap(t)
 	path := vaultPath(t)
 	elsewhere := addrOf("relay-6")
-	mustCreate(t, p, path, volumeSpec{"pw", profile.New(p, testMailbox, cardOf(t, p, testMailbox))},
-		volumeSpec{"pw2", profile.New(p, elsewhere, cardOf(t, p, elsewhere))})
+	mustCreate(t, p, path, volumeSpec{"pw", profile.New(p, suiteKEM(t, p), testMailbox, cardOf(t, p, testMailbox))},
+		volumeSpec{"pw2", profile.New(p, suiteKEM(t, p), elsewhere, cardOf(t, p, elsewhere))})
 	b := newVaultBed(t, p, path, testMailbox, nil, nil)
 	var mu sync.Mutex
 	now := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
@@ -1239,6 +1255,26 @@ func TestVaultUnlockPause(t *testing.T) {
 	b.expect(t, http.MethodPut, "/vault/unlock", "pw\n", http.StatusNoContent)
 	if lines := strings.Count(b.out.String(), lineNoVolume+"\n"); lines != 10 {
 		t.Fatalf("%d lines of a refusal, want one per 403", lines)
+	}
+}
+
+// a client runs one KEM: a card of the other one is refused in both directions
+func TestParseInitHoldsTheKEM(t *testing.T) {
+	p, _ := cheap(t)
+	for _, own := range []e2e.KEM{e2e.KEMNone, e2e.KEMMLKEM1024} {
+		for _, other := range []e2e.KEM{e2e.KEMNone, e2e.KEMMLKEM1024} {
+			line := newPeerIDOf(t, p, other, testMailbox).card.String() + "\n"
+			for block, body := range map[int]string{1: "pw\n" + line, 2: "pw\n\npw2\n" + line} {
+				want := ""
+				if own != other {
+					want = fmt.Sprintf("block %d: the card is of another KEM", block)
+				}
+				blocks, refusal := parseInit([]byte(body), p.Suite(), own, testMailbox)
+				if refusal != want || (blocks == nil) != (want != "") {
+					t.Errorf("a client with %s, a card with %s in block %d: %d blocks, %q", own, other, block, len(blocks), refusal)
+				}
+			}
+		}
 	}
 }
 
@@ -1532,4 +1568,22 @@ func cardOf(t *testing.T, p jcrypto.CryptoProvider, mailboxAddr string) *e2e.Car
 	t.Helper()
 	c := newPeerID(t, p, mailboxAddr).card
 	return &c
+}
+
+// a container made before the KEM opens for a client told to go without it, with
+// the identity and the card it always had
+func TestAVolumeWithoutAKEMOpensWithNone(t *testing.T) {
+	p, _ := cheap(t)
+	peer := newPeerIDOf(t, p, e2e.KEMNone, testMailbox)
+	path := vaultPath(t)
+	mustCreate(t, p, path, volumeSpec{"pw", profile.New(p, e2e.KEMNone, testMailbox, &peer.card)})
+	b := newVaultBed(t, p, path, testMailbox, nil, nil)
+	b.va.e2eKEM = e2e.KEMNone
+	b.expect(t, http.MethodPut, "/vault/unlock", "pw\n", http.StatusNoContent)
+	if c := b.card(t); c.KEM != e2e.KEMNone || c.Bytes()[0] != 1 {
+		t.Fatalf("the own card is of KEM %v, version %d", c.KEM, c.Bytes()[0])
+	}
+	if lines := b.lines(); !slices.ContainsFunc(lines, func(l string) bool { return strings.HasSuffix(l, ", e2e_kem=none") }) {
+		t.Fatalf("no circuit line names the KEM: %q", lines)
+	}
 }

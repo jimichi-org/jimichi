@@ -29,6 +29,10 @@ var purposes = []struct {
 	{"e2e/step/key", 32},
 	{"e2e/tree/left", 32},
 	{"e2e/tree/right", 32},
+	{"e2e/part/tag", 16},
+	{"vault/volume", 32},
+	{"vault/block", 32},
+	{"vault/fetch", 16},
 }
 
 func testAgreeMatches(t *testing.T, p jcrypto.CryptoProvider) {
@@ -446,6 +450,7 @@ var golden = map[jcrypto.Suite]goldenSuite{
 			{0, "e2e/step/key", 32, "d0c7990fea65435b8469344ec77b8d9797a31aafcfbcf83b26687870159b3e62"},
 			{0, "e2e/tree/left", 32, "16ea2193454d38a416b50ced15cbc5dbeb3f252972e32f359d7e378769e644e6"},
 			{0, "e2e/tree/right", 32, "df5a4ce630e059770483561509714ccd0e73c7cc61f8848ca0e0f0c783e76cf3"},
+			{0, "e2e/part/tag", 16, "e3de96085d6baa54f6a6941e95d1d098"},
 			{0, "vault/volume", 32, "2c88ac778d6ca442cc431aabfffa1af4b79a1a16bee9466c6574307bf7dd45e5"},
 			{0, "vault/block", 32, "5bea69eb3a4bfebfbbdf02e3be453a607c0f69f560dc429b8daaec8d7b746b27"},
 			{0, "vault/fetch", 16, "a14982a057a14f8540f95d11c9480ef0"},

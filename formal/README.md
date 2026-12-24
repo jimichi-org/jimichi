@@ -3,15 +3,21 @@
 English | [Русский](README.ru.md)
 
 Symbolic models in ProVerif 2.05 of two parts of the protocol: the one-cell circuit setup with
-its replay cache and onion key epochs, and the end-to-end KK handshake with the hash ratchet and
+its replay cache and onion key epochs, and the classical end-to-end KK handshake with the hash ratchet and
 the offline deniability claim. They check the design as docs/en/CRYPTO.md and
 docs/en/ARCHITECTURE.md describe it. The Go code is not extracted: a model follows wire, relay,
 noise and e2e by hand and changes before them.
 
-One part is behind the code. The models hold the earlier key schedule of the records, a hash chain per
-direction (ck_n+1 from ck_n), while the code derives the record keys from a key tree (CRYPTO, "Hash
-ratchet"). So the results about records are about the chain; the tokens, the prologue, Split and the
-confirmation are those of the code, except for the version byte of the prologue, which is left out.
+Two changes of the code went in before their models, as exceptions to that rule:
+
+- The handshake is the classical KK, which the code runs on GOST and on c25519 with `-e2e-kem none`. The
+  hybrid KKhfs with ML-KEM-1024 in five tagged records, the default on c25519, has no model.
+- The records are those of the earlier key schedule, a hash chain per direction (ck_n+1 from ck_n), while
+  the code derives the record keys from a key tree (CRYPTO, "Hash ratchet").
+
+So the results are about the classical handshake and the chain. The tokens, the prologue, Split and the
+confirmation are those of the classical handshake in the code, except for the version byte of the
+prologue, which is left out.
 
 | File | What it holds |
 |---|---|
@@ -131,6 +137,8 @@ nonces, zero handshake payloads, the same GenerateEphemeral and no other random 
 
 - Anything computational: the models assume perfect primitives and do not separate c25519 from
   GOST. The GOST profile (UKM, MixKey with the secret in the seed) has no proof (CRYPTO).
+- The hybrid end-to-end handshake: the KEM, the tags and the assembly of its parts, the secrecy of a
+  recorded conversation once the curve is broken.
 - The link layer and its hybrid handshake, data cells, counter offsets, the size and format of the
   cell.
 - A full cache: the model holds only that a cache takes one tag once, not the refusal of new setups

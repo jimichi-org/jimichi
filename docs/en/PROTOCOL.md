@@ -12,12 +12,10 @@ implementation against: "Test vectors" at the end.
 | link | neighbours | handshake message of 2112 or 528 bytes, frame of 528 | 5 hybrid, 4 classical |
 | cell | client and the nodes of a circuit | 512 bytes | 2 |
 | mailbox | client and the exit | request of 427 bytes, reply of 396 | 1 |
-| end-to-end | two clients | record of 392 bytes | card 1, prologue 2 |
+| end-to-end | two clients | record of 392 bytes | card 2 with a KEM, 1 without; prologue 2 |
 
 - Not here: how a client gets the keys of the nodes (certificates, descriptors, roster, mirror:
   ARCHITECTURE, "Formats") and the client container (ARCHITECTURE, "Client container").
-- The end-to-end section describes the layer as it is now. Its handshake is to become hybrid
-  ([#258](https://github.com/jimichi-org/jimichi/issues/258)), with a new version of the card.
 - No version is negotiated at any layer. A side that reads another version refuses.
 
 ## Conventions
@@ -47,7 +45,7 @@ A network uses one suite. Its name is not sent; it enters every key.
 | H | SHA-256 | Streebog-256 (RFC 6986) |
 | AEAD | XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03), nonce 24 | Kuznyechik in MGM (RFC 9058), nonce 16 with the top bit 0 |
 | tag | 16, after the ciphertext | 16, after the ciphertext |
-| KEM | ML-KEM-1024 (FIPS 203), in the link only | none |
+| KEM | ML-KEM-1024 (FIPS 203), in the link and the end-to-end handshake | none |
 
 ukm is 8 bytes read as a little endian number; zero counts as one. RFC 7836 writes the factor 4·ukm·d
 modulo q. For a point of the prime order subgroup it is the same; a point with a component of order 2
@@ -65,7 +63,7 @@ keys.
 
 ### Key derivation
 
-Everything but the link handshake derives keys this way.
+Everything but the link handshake and the messages of the hybrid end-to-end one derives keys this way.
 
 ```
 label(purpose)    = "jimichi/v2/" || suite || "/" || purpose           suite: "c25519" or "gost"
@@ -421,34 +419,45 @@ it, and the session checks it by itself.
 
 ## End-to-end records
 
-The layer as it is now; see the note at the top on what will change.
+Two handshakes lead to the same key tree and the same data records. The cards say which one a pair
+runs: the hybrid one with ML-KEM-1024, the default on c25519, or the classical one, on gost and on c25519
+with the KEM of the client off.
 
 ### Card
 
 What two people exchange before they talk, by means outside this protocol:
 
 ```
-01 | u8 suite | u8 n | address of the mailbox, n bytes | Q, 16 bytes | static key, P bytes
+01 | u8 suite | u8 n | address of the mailbox, n bytes | Q, 16 bytes | static key, P bytes        no KEM
+02 | u8 suite | 01 | u8 n | address of the mailbox, n bytes | Q, 16 bytes | static key, P bytes   ML-KEM-1024, c25519 only
 ```
 
 As text: `<suite>:<base64 with padding>`. Only this one spelling is taken: no bytes after the key, the
 address in its form (see "First message"), Q not all zeroes, the suite in the prefix and in the card the
 same. A static key the suite refuses is refused with its card.
 
+Both cards of a pair have one version. A contact with another one is refused: nobody falls back to the
+classical handshake.
+
+Both cards of a pair name one mailbox, by the same address: a client puts into the queue of its contact at
+the exit of its own circuit. A contact with another address is refused.
+
 The side whose static key is smaller, byte by byte, is the initiator. Equal keys or equal queues are
 refused.
 
 ### Record
 
-Every record has 392 bytes; the mailbox sees the first byte, and in a data record the number.
+Every record has 392 bytes; the mailbox sees the first byte, in a data record the number,
+in a handshake record E and, in the hybrid one, the number of the part.
 
 | Record | Bytes |
 |---|---|
-| kk1 | `01 \|\| E_I \|\| c1` |
-| kk2 | `02 \|\| E_R \|\| c2` |
+| kk1, classical | `01 \|\| E_I \|\| c1` |
+| kk2, classical | `02 \|\| E_R \|\| c2` |
+| part i of a hybrid kk1 or kk2, i from 0 to 4 | `u8 kind \|\| E \|\| u8(i) \|\| 342 bytes of the message \|\| tag, 16 bytes`; kind 01 or 02, E is E_I or E_R |
 | data | `03 \|\| u32be(n) \|\| AEAD(mk_n, 0^nonce, inner, associated data 03 u32be(n))` |
 
-### Handshake
+### Classical handshake
 
 KK of Noise over the derivation of this document and not that of the link. MixHash(d) is
 `h = H(T("noise/hash", h, d))`.
@@ -464,6 +473,47 @@ KK of Noise over the derivation of this document and not that of the link. MixHa
 
 The first byte of the prologue is the version of the session: 02 is the key tree below. A side of
 another version fails at kk1.
+
+### Hybrid handshake
+
+KKhfs exactly as in the link ("Handshake" there: the tokens, Enc, the KEM, Split), with other inputs:
+
+```
+name      = Noise_KKhfs_25519+MLKEM1024_JimichiXChaChaPoly_SHA256
+prologue  = T("e2e/kkhfs", 02, card of the initiator, card of the responder)     the transcript, not its hash
+payload   = 0^110 in both messages
+
+m1 = E_I || Enc(ek) || Enc(0^110)        32 + 1584 + 126 = 1742 bytes
+m2 = E_R || Enc(ct) || Enc(0^110)        1742 bytes
+SID = h after the second message;  i2r, r2i = Split
+```
+
+The static keys are those of the cards. There is no header. A message goes as five records, one per part:
+
+```
+fk      = Agree(own static, static of the peer, H(T("e2e/part/key", 02, card of the initiator, card of the responder)))
+part_i  = u8 kind || E || u8(i) || m[32 + 342·i : 374 + 342·i]          376 bytes
+kk1     = part_i || Derive(fk, "e2e/part/tag", H(T("e2e/part", part_i)), 16)
+kk2     = part_i || Derive(fk, "e2e/part/tag", H(T("e2e/part", E_I, part_i)), 16)
+```
+
+E in every part is the first 32 bytes of its message. The tag lets a receiver put together parts of its
+contact only; what a message holds is protected by the handshake.
+
+A receiver keeps one assembly. For a record of kind 01 at a responder or 02 at an initiator the first row
+that fits decides:
+
+| Condition | Outcome |
+|---|---|
+| i above 4 | refused |
+| E is that of the message the session came from | byte for byte one of its five records: a copy; else refused |
+| an initiator that waits for no kk2 | refused |
+| kk1 with an E_I among the last 64 that opened | refused, a replay |
+| the assembly has part i under this E | the same record: a copy; else refused |
+| the tag does not verify | refused, the assembly stays |
+| E is not that of the assembly | a new assembly that starts with this part |
+| fewer than five parts | waits for the others |
+| five parts | the assembly is emptied and the message read as a whole |
 
 ### Key tree
 
@@ -497,13 +547,14 @@ Numbers end at 2^32 - 2; after that the initiator starts a new handshake. No num
 
 | Side | State | Event | Next |
 |---|---|---|---|
-| initiator | handshaking | puts kk1 until it is stored | waits for kk2 for 60 s, then a new kk1 with a fresh E_I |
-| initiator | handshaking | 7.5 min since it wrote kk1, stored or not | a new kk1 with a fresh E_I; the old key pair is erased |
+| initiator | handshaking | puts kk1 until it is stored, all five parts of a hybrid one | waits for kk2 for 60 s, then a new kk1 with a fresh E_I |
+| initiator | handshaking | 7.5 min since it wrote kk1, stored or not | a new kk1 with a fresh E_I; the old key pair and the KEM seed are erased |
+| initiator | handshaking | the five parts of a hybrid kk2 are there, and the message does not open | a new kk1 at once: the KEM key serves one attempt |
 | initiator | handshaking | kk2 opened | established: puts a data record at once, a dummy if there is no message |
 | responder | none, unconfirmed or stale | a new kk1 opened | established, not confirmed: puts kk2 until it is stored or a data record came; may send dummies, each with flags 3 |
 | responder | not confirmed | a data record opened | confirmed: may send messages |
 | responder | confirmed | a new kk1 opened | refuses it and keeps the session |
-| both | established or confirmed | no record of the peer opened for 90 s of answered fetches | stale: seals nothing |
+| both | established or confirmed | no data record of the peer opened for 90 s of answered fetches; a part of a handshake does not count | stale: seals nothing |
 | initiator | stale, or out of numbers | | handshaking with a new kk1 |
 | both | stale | a record opened | as before it went stale |
 
@@ -514,11 +565,15 @@ the end of the circuit before the reply, leaves the outcome unknown. What the pe
 
 | Record | Is put |
 |---|---|
-| kk1, kk2 | before any other record, with the same bytes until stored, on the next circuits too; kk2 no longer once a data record of the initiator opened |
+| kk1, kk2 | before any other record, with the same bytes until stored, on the next circuits too; kk2 no longer once a data record of the initiator opened. The five parts of a hybrid message go in turn, one per request |
 | the first data record of the initiator, a message or a dummy | with the same bytes until stored |
 | a data record the mailbox had no room for | the message is sealed again under a new number; while the mailbox goes on refusing, one record is put with the same bytes until it is stored |
 | a data record of unknown outcome | by a client that puts a record in every request: the message is sealed again under a new number. By one that does not: with the same bytes until stored, at most 30 s from the last sealed record |
 
+- A part leaves the turn when it is stored. The message is stored when all five were within 60 s, the wait
+  for kk2; a part stored earlier than that goes again, as the mailbox may forget it before the rest arrive.
+- Five parts each way take time: with a hybrid handshake the wait for kk2 is at least 40 request periods of
+  the slower side, so with the 60 s above the period is 1.5 s at most.
 - 7.5 min is the lifetime of a record at the mailbox, 30 s until the mailbox has swept it out and two waits
   for kk2: a kk1 that found the queue full can still be stored and answered. It is counted by the wall clock
   and by the running time of the host, whichever comes first, so that the key pair does not outlive a host
@@ -546,13 +601,15 @@ the end of the circuit before the reply, leaves the outcome unknown. What the pe
 
 ### Refusals
 
-None of these changes the session, and the peer is told nothing.
+None of these changes the session, but for a whole hybrid kk2 that does not open ("States"). The peer is
+told nothing.
 
 | Record | Refused |
 |---|---|
 | any | a length other than 392; a first byte other than 1, 2 or 3; kk1 at an initiator, kk2 at a responder; a data record without a session |
-| kk1 | the bytes of the accepted one, as a copy; an E_I among those of the last 64 that opened, as a replay; a bad key; a tag; a payload that is not zeroes |
-| kk2 | after the session is up; a bad key; a tag; a payload that is not zeroes. The initiator goes on waiting for the genuine one |
+| part of a hybrid kk1 or kk2 | by the table in "Hybrid handshake" |
+| kk1, whole | the bytes of the accepted one, as a copy; an E_I among those of the last 64 that opened, as a replay; a bad key; an ek that fails the modulus check of FIPS 203, 7.2; a tag; a payload that is not zeroes |
+| kk2, whole | after the session is up; a bad key; a tag; a payload that is not zeroes. A classical initiator goes on waiting for the genuine one, a hybrid one starts over |
 | data | a number below the next expected: a copy or a late one, the keys are gone; the number 2^32 - 1; a tag |
 | inner | flags other than 0, 1 and 3; 3 from the initiator; a length above 368; a dummy with a length; bytes after the body that are not zeroes |
 
@@ -573,10 +630,11 @@ implementation in Python, and no published set is run.
 | [noise/testdata/hybrid.json](../../noise/testdata/hybrid.json) | the hybrid patterns step by step, with the ML-KEM values the link vectors use |
 | [wire/testdata/chain.json](../../wire/testdata/chain.json) | three circuits, the longest of each suite among them: the keys of every hop, the setup cell on every link, data and cover cells both ways on every link |
 | [e2e/vectors_test.go](../../e2e/vectors_test.go) | the card, the handshake and the first records with every value in between; the records as hashes |
+| [e2e/hybrid_vectors_test.go](../../e2e/hybrid_vectors_test.go) | the cards with a KEM, the hybrid handshake, fk, the tags and the first data records; the ten parts as hashes |
 | [e2e/tree_test.go](../../e2e/tree_test.go) | record keys of a tree from a fixed root and SID, the last number among them |
 | [mailbox/codec_test.go](../../mailbox/codec_test.go) | queue identifiers and the layout of requests and replies |
 | [crypto/c25519/testdata](../../crypto/c25519/testdata) | Wycheproof for X25519, Ed25519 and ML-KEM-1024; XChaCha20-Poly1305: the example of its draft and cases of a separate Python implementation, among them ones that must not open |
 | [crypto/providertest](../../crypto/providertest) | Agree, Mix and Derive on both suites; public keys that must be refused (points.go) |
 
 An implementation that reproduces link.json and chain.json talks to the nodes; with the values of
-vectors_test.go it talks to a client.
+vectors_test.go and hybrid_vectors_test.go it talks to a client.

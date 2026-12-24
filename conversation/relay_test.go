@@ -369,7 +369,8 @@ func conversationOverRelays(t *testing.T, p jcrypto.CryptoProvider, period time.
 	if err := resp.c.Pair(ini.party.id.Card()); err != nil {
 		t.Fatalf("the same card again: %v", err)
 	}
-	// kk1, kk2 and the initiator's first record after it go first
+	// kk1, kk2 and the initiator's first record after it go first; the eight ticks
+	// a hybrid handshake adds fit the slack
 	ini.expect(t, "ping", r.legs(4))
 	if got := ini.c.Stats().Session.DummiesSent; !cover && got != 1 {
 		t.Fatalf("the initiator sealed %d dummies by the time ping came, want the confirming record alone\n%s", got, r.report())
@@ -432,7 +433,7 @@ func conversationOverRelays(t *testing.T, p jcrypto.CryptoProvider, period time.
 // a contact card that changes after pinning ends the conversation in its own
 // loop: Pair answers ErrContactChanged and Done closes
 func TestAnotherCardEndsTheLoop(t *testing.T) {
-	p := c25519(t)
+	p := hybrid(t)
 	r := newRelayNet(t, p, 0)
 	pi, pr := parties(t, p)
 	a := r.join(t, "a", pi, nil)

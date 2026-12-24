@@ -146,7 +146,7 @@ func TestPeerReadyWaitPreservesDeadlineCancellationAndClosure(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	id, e := e2e.NewIdentity(p, "127.0.0.1:9000", queue)
+	id, e := e2e.NewIdentity(p, e2e.KEMNone, "127.0.0.1:9000", queue)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -198,7 +198,7 @@ func TestPeerReadyWaitPreservesDeadlineCancellationAndClosure(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	peerID, e := e2e.NewIdentity(p, "127.0.0.1:9000", peerQueue)
+	peerID, e := e2e.NewIdentity(p, e2e.KEMNone, "127.0.0.1:9000", peerQueue)
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -43,6 +43,16 @@ func (f *fakePairing) calls() int {
 	return len(f.cards)
 }
 
+// the choice of a client that leaves -e2e-kem alone
+func suiteKEM(t testing.TB, p jcrypto.CryptoProvider) e2e.KEM {
+	t.Helper()
+	k, err := noise.KEMDefault.Resolve(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
 type peerID struct {
 	f    *secmem.Buffer
 	id   *e2e.Identity
@@ -52,7 +62,12 @@ type peerID struct {
 
 func newPeerID(t *testing.T, p jcrypto.CryptoProvider, mailboxAddr string) peerID {
 	t.Helper()
-	f, id, err := newPeerIdentity(p, mailboxAddr)
+	return newPeerIDOf(t, p, suiteKEM(t, p), mailboxAddr)
+}
+
+func newPeerIDOf(t *testing.T, p jcrypto.CryptoProvider, kem e2e.KEM, mailboxAddr string) peerID {
+	t.Helper()
+	f, id, err := newPeerIdentity(p, kem, mailboxAddr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,6 +193,8 @@ func TestPinningChecksInOrder(t *testing.T) {
 	gost := newPeerID(t, provider(t, jcrypto.SuiteGOST), testMailbox)
 	elsewhere := newPeerID(t, p, "relay-4.jimichi.svc.cluster.local:9000")
 
+	classical := newPeerIDOf(t, p, e2e.KEMNone, testMailbox)
+
 	garbage := []struct {
 		body string
 		code int
@@ -201,6 +218,7 @@ func TestPinningChecksInOrder(t *testing.T) {
 		name, card, why string
 	}{
 		{"another suite", gost.card.String(), "the card is of another suite\n"},
+		{"another KEM", classical.card.String(), "the card is of another KEM\n"},
 		{"another mailbox", elsewhere.card.String(), "the card names another mailbox\n"},
 		{"its own card", b.own.card.String(), "the card is this client's own\n"},
 		{"its own key with another queue", ownStatic.String(), "the card is this client's own\n"},
@@ -436,7 +454,7 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 			jitter: 0, interval: 2 * time.Second, handshakeTimeout: time.Minute, coverPuts: true,
 		}
 	}
-	if _, exit, err := checkPeer(p, good()); err != nil || exit != 4 {
+	if _, exit, err := checkPeer(p, suiteKEM(t, p), good()); err != nil || exit != 4 {
 		t.Fatalf("good flags: exit %d, %v", exit, err)
 	}
 	for _, c := range []struct {
@@ -461,6 +479,8 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 		{"negative count", func(f *peerFlags) { f.count = -1 }},
 		{"negative interval", func(f *peerFlags) { f.interval = -time.Second }},
 		{"negative missing", func(f *peerFlags) { f.missing = -1 }},
+		{"a handshake timeout of 39 periods", func(f *peerFlags) { f.handshakeTimeout = 7800 * time.Millisecond }},
+		{"a rate past a 40th of the handshake timeout", func(f *peerFlags) { f.rate = 1501 * time.Millisecond }},
 		{"no handshake timeout", func(f *peerFlags) { f.handshakeTimeout = 0 }},
 		{"a drain slot every 2 requests", func(f *peerFlags) { f.drainEvery = 2 }},
 		{"a drain slot every 5 requests", func(f *peerFlags) { f.drainEvery = 5 }},
@@ -471,7 +491,7 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 	} {
 		f := good()
 		c.change(&f)
-		if _, _, err := checkPeer(p, f); err == nil {
+		if _, _, err := checkPeer(p, suiteKEM(t, p), f); err == nil {
 			t.Errorf("%s: taken", c.name)
 		} else if strings.Contains(err.Error(), "relay-") {
 			t.Errorf("%s: the refusal names a node: %v", c.name, err)
@@ -484,7 +504,9 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 		func(f *peerFlags) {
 			f.rate, f.jitter = conversation.MinRate(conversation.DefaultReplyTimeout), time.Millisecond
 		},
-		func(f *peerFlags) { f.rate = 3 * time.Second },
+		func(f *peerFlags) { f.rate, f.handshakeTimeout = 3*time.Second, 2*time.Minute },
+		func(f *peerFlags) { f.rate = 1500 * time.Millisecond },
+		func(f *peerFlags) { f.handshakeTimeout = 8 * time.Second },
 		func(f *peerFlags) { f.fixed, f.mailbox = true, nodes[2] },
 		func(f *peerFlags) { f.hops = 2 },
 		func(f *peerFlags) { f.hops = 4 },
@@ -494,41 +516,54 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 	} {
 		flags := good()
 		f(&flags)
-		if _, _, err := checkPeer(p, flags); err != nil {
+		if _, _, err := checkPeer(p, suiteKEM(t, p), flags); err != nil {
 			t.Errorf("%+v: %v", flags, err)
 		}
 	}
 	policy := secmem.CurrentPolicy()
 	t.Cleanup(func() { _ = secmem.SetPolicy(policy) })
 	long := good()
-	long.rate, long.suite, long.linkKEM, long.keymem = 3001*time.Millisecond, "c25519", "none", "none"
+	long.rate, long.suite, long.linkKEM, long.e2eKEM, long.keymem = 3001*time.Millisecond, "c25519", "none", "none", "none"
 	var out logBuffer
 	if set, code := prelude(long, log.New(&out, "", 0)); set != nil || code != 2 ||
 		!strings.Contains(out.String(), "-rate 3.001s: want at most 3s, a silent circuit must be replaced before the contact goes stale") {
 		t.Errorf("a rate of 3.001 s: code %d, %q", code, out.String())
 	}
 
+	// without a KEM the handshake timeout has no lower bound but zero
+	short := good()
+	short.handshakeTimeout = short.rate
+	if _, _, err := checkPeer(p, e2e.KEMNone, short); err != nil {
+		t.Errorf("a short handshake timeout without a KEM: %v", err)
+	}
+	long.rate, long.e2eKEM, long.handshakeTimeout = 200*time.Millisecond, "suite", 7*time.Second
+	out = logBuffer{}
+	if set, code := prelude(long, log.New(&out, "", 0)); set != nil || code != 2 ||
+		!strings.Contains(out.String(), "-handshake-timeout 7s: want at least 8s, 40 periods of -rate 200ms with -e2e-kem mlkem1024, and 40 periods of a slower peer") {
+		t.Errorf("a handshake timeout of 7 s: code %d, %q", code, out.String())
+	}
+
 	gost := provider(t, jcrypto.SuiteGOST)
 	f := good()
 	f.hops = 4
-	if _, _, err := checkPeer(gost, f); err == nil {
+	if _, _, err := checkPeer(gost, suiteKEM(t, gost), f); err == nil {
 		t.Error("four hops on gost taken")
 	}
 }
 
-// the design sets 196 KiB, 49 pages of 4 KiB: 23 of the outbox, 256 x 368 bytes,
-// and 26 of the keys. A client at its peak locks about 19 for keys, 20 on GOST;
-// with -vault 23 while its container waits for the write, 24 on GOST; on c25519
-// the hybrid link handshake of a rebuild adds 3 to its 23
-func TestPeerMemlockMinimumIs196KiB(t *testing.T) {
-	if minPeerMemlock != 200704 {
-		t.Fatalf("minPeerMemlock is %d bytes, want 196 KiB", minPeerMemlock)
+// the design sets 212 KiB, 53 pages of 4 KiB: 23 of the outbox, 256 x 368 bytes,
+// and 30 of the keys. A client at its peak locks about 22 for keys, 20 on GOST;
+// with -vault 26 while its container waits for the write, 24 on GOST; on c25519
+// the hybrid link handshake of a rebuild adds 3 to its 26, and one is left over
+func TestPeerMemlockMinimumIs212KiB(t *testing.T) {
+	if minPeerMemlock != 217088 {
+		t.Fatalf("minPeerMemlock is %d bytes, want 212 KiB", minPeerMemlock)
 	}
-	if err := memlockFits(200704, minPeerMemlock); err != nil {
-		t.Fatalf("a limit of 196 KiB refused: %v", err)
+	if err := memlockFits(217088, minPeerMemlock); err != nil {
+		t.Fatalf("a limit of 212 KiB refused: %v", err)
 	}
-	err := memlockFits(200703, minPeerMemlock)
-	if err == nil || err.Error() != "RLIMIT_MEMLOCK is 200703 bytes, need at least 200704 to lock key pages" {
+	err := memlockFits(217087, minPeerMemlock)
+	if err == nil || err.Error() != "RLIMIT_MEMLOCK is 217087 bytes, need at least 217088 to lock key pages" {
 		t.Fatalf("a limit one byte short: %v", err)
 	}
 }

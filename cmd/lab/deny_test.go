@@ -23,7 +23,40 @@ import (
 	"github.com/jimichi-org/jimichi/lab/scenario"
 )
 
-// the command runs both roles of the recipient on the suite, prints the
+// the handshakes and the roles of the rows, in their order
+func denyCases(s jcrypto.Suite) (out []denyCase) {
+	for _, kem := range denyKEMs(s) {
+		out = append(out, denyCase{kem, e2e.RoleInitiator}, denyCase{kem, e2e.RoleResponder})
+	}
+	return out
+}
+
+type denyCase struct {
+	kem  e2e.KEM
+	role e2e.Role
+}
+
+func TestDenyRunsBothHandshakesOfASuite(t *testing.T) {
+	if got := denyKEMs(jcrypto.SuiteC25519); !slices.Equal(got, []e2e.KEM{e2e.KEMNone, e2e.KEMMLKEM1024}) {
+		t.Errorf("c25519: %v", got)
+	}
+	if got := denyKEMs(jcrypto.SuiteGOST); !slices.Equal(got, []e2e.KEM{e2e.KEMNone}) {
+		t.Errorf("GOST: %v", got)
+	}
+}
+
+func sameCases(t *testing.T, rep denyReport) bool {
+	t.Helper()
+	s, err := suite.Parse(rep.Suite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.EqualFunc(rep.Roles, denyCases(s), func(r denyRow, c denyCase) bool {
+		return r.RecipientRole == c.role.String() && r.E2EKEM == c.kem.String()
+	})
+}
+
+// the command runs both roles of the recipient on every handshake of the suite, prints the
 // verdicts with the assumption and writes them to deny-<suite>-<time>.json
 // with the fields a reader needs to check the claim
 func TestDenySetWritesItsReport(t *testing.T) {
@@ -60,7 +93,7 @@ func TestDenySetWritesItsReport(t *testing.T) {
 				}
 			}
 			for _, row := range fields["roles"].([]any) {
-				for _, k := range []string{"recipient_role", "genuine_verified", "forged_verified", "structure_equal",
+				for _, k := range []string{"e2e_kem", "recipient_role", "genuine_verified", "forged_verified", "structure_equal",
 					"control_rejected", "control_refused_at_record", "sender_private_key_used", "sender_private_key_seen_in_genuine",
 					"recipient_private_key_seen_in_forgery", "genuine", "forged"} {
 					if _, ok := row.(map[string]any)[k]; !ok {
@@ -76,7 +109,7 @@ func TestDenySetWritesItsReport(t *testing.T) {
 			if rep.Set != "deny" || rep.Suite != name || rep.Rev != "abc" || rep.Claim != denyClaim || rep.Assumption != denyAssumption {
 				t.Fatalf("report head %+v", rep)
 			}
-			if len(rep.Roles) != 2 || rep.Roles[0].RecipientRole != "initiator" || rep.Roles[1].RecipientRole != "responder" {
+			if !sameCases(t, rep) {
 				t.Fatalf("roles %+v", rep.Roles)
 			}
 			for _, r := range rep.Roles {
@@ -92,8 +125,8 @@ func TestDenySetWritesItsReport(t *testing.T) {
 	}
 }
 
-// kk1 by the initiator, kk2 by the responder, the initiator's confirming dummy
-// when the script opens with the responder, then the script; every record 392
+// kk1 by the initiator, kk2 by the responder, five records each in the hybrid
+// handshake, the initiator's confirming dummy when the script opens with the responder, then the script; every record 392
 // bytes in hex, the forged ones as long as the genuine ones and not the same
 func checkDenyRecords(t *testing.T, r denyRow) {
 	t.Helper()
@@ -101,7 +134,11 @@ func checkDenyRecords(t *testing.T, r denyRow) {
 	if r.RecipientRole == "responder" {
 		ini, resp = resp, ini
 	}
-	want := []denyRecord{{From: ini, Kind: "kk1"}, {From: resp, Kind: "kk2"}}
+	handshake := 1
+	if r.E2EKEM == e2e.KEMMLKEM1024.String() {
+		handshake = 5
+	}
+	want := append(slices.Repeat([]denyRecord{{From: ini, Kind: "kk1"}}, handshake), slices.Repeat([]denyRecord{{From: resp, Kind: "kk2"}}, handshake)...)
 	if ini == "recipient" {
 		want = append(want, denyRecord{From: ini, Kind: "data", Dummy: true})
 	}
@@ -165,6 +202,37 @@ func (k *secretKeeper) Agree(priv *secmem.Buffer, pub []byte, ctx jcrypto.Contex
 	return b, err
 }
 
+func (k *secretKeeper) NoiseDH(priv *secmem.Buffer, pub []byte) (*secmem.Buffer, error) {
+	b, err := k.CryptoProvider.NoiseDH(priv, pub)
+	k.keep(b)
+	return b, err
+}
+
+func (k *secretKeeper) NoiseKDF2(ck, input *secmem.Buffer) (*secmem.Buffer, *secmem.Buffer, error) {
+	a, b, err := k.CryptoProvider.NoiseKDF2(ck, input)
+	k.keep(a)
+	k.keep(b)
+	return a, b, err
+}
+
+func (k *secretKeeper) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	b, pub, err := k.CryptoProvider.GenerateKEM()
+	k.keep(b)
+	return b, pub, err
+}
+
+func (k *secretKeeper) Encapsulate(pub []byte) (*secmem.Buffer, []byte, error) {
+	b, ct, err := k.CryptoProvider.Encapsulate(pub)
+	k.keep(b)
+	return b, ct, err
+}
+
+func (k *secretKeeper) Decapsulate(priv *secmem.Buffer, ct []byte) (*secmem.Buffer, error) {
+	b, err := k.CryptoProvider.Decapsulate(priv, ct)
+	k.keep(b)
+	return b, err
+}
+
 func (k *secretKeeper) MixKey(chain, secret *secmem.Buffer, ctx jcrypto.Context) (*secmem.Buffer, error) {
 	b, err := k.CryptoProvider.MixKey(chain, secret, ctx)
 	k.keep(b)
@@ -173,7 +241,10 @@ func (k *secretKeeper) MixKey(chain, secret *secmem.Buffer, ctx jcrypto.Context)
 
 func (k *secretKeeper) DeriveKey(secret *secmem.Buffer, purpose string, ctx jcrypto.Context, size int) (*secmem.Buffer, error) {
 	b, err := k.CryptoProvider.DeriveKey(secret, purpose, ctx, size)
-	k.keep(b)
+	// the tag of a part goes into its record in the clear
+	if purpose != "e2e/part/tag" {
+		k.keep(b)
+	}
 	return b, err
 }
 
@@ -187,8 +258,8 @@ type denyRun struct {
 
 func (r *denyRun) steps() denySteps {
 	return denySteps{
-		identities: func(p jcrypto.CryptoProvider, role e2e.Role) (*e2e.Identity, *e2e.Identity, error) {
-			s, rc, err := scenario.Identities(p, role)
+		identities: func(p jcrypto.CryptoProvider, kem e2e.KEM, role e2e.Role) (*e2e.Identity, *e2e.Identity, error) {
+			s, rc, err := scenario.Identities(p, kem, role)
 			if err == nil {
 				r.mu.Lock()
 				r.senders, r.recipient = append(r.senders, s.Card()), append(r.recipient, rc.Card())
@@ -218,7 +289,7 @@ func (r *denyRun) steps() denySteps {
 // can account for from the public cards and the transcripts of the run
 var (
 	denyHead      = []string{"set", "suite", "rev", "claim", "assumption", "roles"}
-	denyRowFields = []string{"recipient_role", "sender_card_hash", "recipient_card_hash", "genuine_verified", "forged_verified",
+	denyRowFields = []string{"e2e_kem", "recipient_role", "sender_card_hash", "recipient_card_hash", "genuine_verified", "forged_verified",
 		"structure_equal", "control_rejected", "control_refused_at_record", "sender_private_key_used",
 		"sender_private_key_seen_in_genuine", "recipient_private_key_seen_in_forgery", "genuine", "forged",
 		"sender_messages_read_from_genuine", "sender_messages_read_from_forged"}
@@ -263,15 +334,16 @@ func checkClosedReport(t *testing.T, raw []byte, p jcrypto.CryptoProvider, run *
 		}
 	}
 	rows, _ := top["roles"].([]any)
-	if len(rows) != 2 || len(run.genuine) != 2 || len(run.forged) != 2 || len(run.senders) != 2 {
+	cases := denyCases(p.Suite())
+	if n := len(cases); len(rows) != n || len(run.genuine) != n || len(run.forged) != n || len(run.senders) != n {
 		t.Fatalf("%d rows for %d runs", len(rows), len(run.genuine))
 	}
 	for i, x := range rows {
 		row, _ := x.(map[string]any)
 		what := fmt.Sprintf("row %d", i)
 		onlyFields(t, what, row, denyRowFields, denyRowFields...)
-		if row["recipient_role"] != []string{"initiator", "responder"}[i] {
-			t.Fatalf("%s: role %v", what, row["recipient_role"])
+		if row["recipient_role"] != cases[i].role.String() || row["e2e_kem"] != cases[i].kem.String() {
+			t.Fatalf("%s: role %v, e2e_kem %v", what, row["recipient_role"], row["e2e_kem"])
 		}
 		for k, card := range map[string]e2e.Card{"sender_card_hash": run.senders[i], "recipient_card_hash": run.recipient[i]} {
 			h, err := e2e.CardHash(p, card)
@@ -454,8 +526,8 @@ func TestDenyVerdictFollowsTheRun(t *testing.T) {
 			var mu sync.Mutex
 			var sender *e2e.Identity
 			identities := s.identities
-			s.identities = func(p jcrypto.CryptoProvider, role e2e.Role) (*e2e.Identity, *e2e.Identity, error) {
-				snd, rc, err := identities(p, role)
+			s.identities = func(p jcrypto.CryptoProvider, kem e2e.KEM, role e2e.Role) (*e2e.Identity, *e2e.Identity, error) {
+				snd, rc, err := identities(p, kem, role)
 				mu.Lock()
 				sender = snd
 				mu.Unlock()
@@ -470,8 +542,8 @@ func TestDenyVerdictFollowsTheRun(t *testing.T) {
 		}, "sender_private_key_used", true},
 		{"identities the spy never drew", func(s denySteps) denySteps {
 			identities := s.identities
-			s.identities = func(p jcrypto.CryptoProvider, role e2e.Role) (*e2e.Identity, *e2e.Identity, error) {
-				return identities(p.(*scenario.Spy).CryptoProvider, role)
+			s.identities = func(p jcrypto.CryptoProvider, kem e2e.KEM, role e2e.Role) (*e2e.Identity, *e2e.Identity, error) {
+				return identities(p.(*scenario.Spy).CryptoProvider, kem, role)
 			}
 			return s
 		}, "recipient_private_key_seen_in_forgery", false},
@@ -536,8 +608,10 @@ func TestDenyVerdictFollowsTheRun(t *testing.T) {
 			if status != 1 {
 				t.Fatalf("status %d, stderr %q", status, errOut.String())
 			}
-			if strings.Count(errOut.String(), "deny: recipient ") != 2 {
-				t.Fatalf("stderr %q, want both roles refused", errOut.String())
+			for _, dc := range denyCases(jcrypto.SuiteC25519) {
+				if strings.Count(errOut.String(), fmt.Sprintf("deny: e2e_kem %v, recipient %v: ", dc.kem, dc.role)) != 1 {
+					t.Fatalf("stderr %q, want both roles of both handshakes refused", errOut.String())
+				}
 			}
 			names := reports(t, dir)
 			if len(names) != 1 {
@@ -555,7 +629,7 @@ func TestDenyVerdictFollowsTheRun(t *testing.T) {
 			if err := dec.Decode(&top); err != nil {
 				t.Fatal(err)
 			}
-			if len(top.Roles) != 2 {
+			if len(top.Roles) != len(denyCases(jcrypto.SuiteC25519)) {
 				t.Fatalf("%d rows", len(top.Roles))
 			}
 			for _, row := range top.Roles {
@@ -566,6 +640,36 @@ func TestDenyVerdictFollowsTheRun(t *testing.T) {
 		})
 	}
 	exercisePreparedDenyControls(t)
+}
+
+// runs NoiseDH past the spy, which goes on seeing Agree
+type spyWithoutNoiseDH struct{ *scenario.Spy }
+
+func (s spyWithoutNoiseDH) NoiseDH(priv *secmem.Buffer, pub []byte) (*secmem.Buffer, error) {
+	return s.CryptoProvider.NoiseDH(priv, pub)
+}
+
+// Agree alone is the whole of the classical handshake and only the part tags of
+// the hybrid one, so a spy that misses NoiseDH fails the hybrid rows
+func TestDenyNoticesASpyWithoutNoiseDH(t *testing.T) {
+	p, err := suite.New(jcrypto.SuiteC25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := scenarioSteps
+	steps.identities = func(p jcrypto.CryptoProvider, kem e2e.KEM, role e2e.Role) (*e2e.Identity, *e2e.Identity, error) {
+		return scenario.Identities(spyWithoutNoiseDH{p.(*scenario.Spy)}, kem, role)
+	}
+	for _, dc := range denyCases(jcrypto.SuiteC25519) {
+		row, err := denyRole(steps, p, dc.kem, dc.role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := dc.kem == e2e.KEMNone
+		if row.SenderKeySeenInGenuine != seen || row.RecipientKeySeenInForgery != seen || (row.holds() == nil) != seen {
+			t.Errorf("KEM %v, recipient %v: seen %v and %v, want %v", dc.kem, dc.role, row.SenderKeySeenInGenuine, row.RecipientKeySeenInForgery, seen)
+		}
+	}
 }
 
 type denyFixturePair struct {
@@ -646,6 +750,7 @@ func (d *denyFixtureDraws) NewAEAD(key *secmem.Buffer) (jcrypto.AEAD, error) {
 }
 
 type denyFixtureRole struct {
+	kem               e2e.KEM
 	role              e2e.Role
 	sender, recipient e2e.Card
 	candidates        []*denyFixturePair
@@ -728,12 +833,12 @@ func (f *denyVerdictFixture) drawPairs(p jcrypto.CryptoProvider, count int) ([]*
 	return pairs, nil
 }
 
-func (f *denyVerdictFixture) identities(p jcrypto.CryptoProvider, role e2e.Role) (*e2e.Identity, *e2e.Identity, error) {
+func (f *denyVerdictFixture) identities(p jcrypto.CryptoProvider, kem e2e.KEM, role e2e.Role) (*e2e.Identity, *e2e.Identity, error) {
 	if f.done || p == nil || p.Suite() != jcrypto.SuiteC25519 && p.Suite() != jcrypto.SuiteGOST || role != e2e.RoleInitiator && role != e2e.RoleResponder {
 		return nil, nil, errors.New("deny fixture: unsupported identity request")
 	}
 	for _, previous := range f.roles {
-		if previous.role == role {
+		if previous.role == role && previous.kem == kem {
 			return nil, nil, errors.New("deny fixture: duplicate role request")
 		}
 	}
@@ -763,7 +868,7 @@ func (f *denyVerdictFixture) identities(p jcrypto.CryptoProvider, role e2e.Role)
 		}
 	}
 	draws := &denyFixtureDraws{CryptoProvider: p, pairs: []*denyFixturePair{sender, recipient}}
-	s, r, err := scenario.Identities(draws, role)
+	s, r, err := scenario.Identities(draws, kem, role)
 	if err != nil {
 		if s != nil {
 			s.Close()
@@ -785,13 +890,13 @@ func (f *denyVerdictFixture) identities(p jcrypto.CryptoProvider, role e2e.Role)
 		return nil, nil, errors.New("deny fixture: identities did not consume one actual pair")
 	}
 	senderCard, recipientCard := s.Card(), r.Card()
-	if !bytes.Equal(senderCard.Static, sender.public) || !bytes.Equal(recipientCard.Static, recipient.public) || senderCard.Suite != p.Suite() || recipientCard.Suite != p.Suite() || senderCard.Mailbox != scenario.Mailbox || recipientCard.Mailbox != scenario.Mailbox || senderCard.Queue != [e2e.QueueSize]byte{1} || recipientCard.Queue != [e2e.QueueSize]byte{2} || (bytes.Compare(recipientCard.Static, senderCard.Static) < 0) != (role == e2e.RoleInitiator) {
+	if !bytes.Equal(senderCard.Static, sender.public) || !bytes.Equal(recipientCard.Static, recipient.public) || senderCard.Suite != p.Suite() || recipientCard.Suite != p.Suite() || senderCard.KEM != kem || recipientCard.KEM != kem || senderCard.Mailbox != scenario.Mailbox || recipientCard.Mailbox != scenario.Mailbox || senderCard.Queue != [e2e.QueueSize]byte{1} || recipientCard.Queue != [e2e.QueueSize]byte{2} || (bytes.Compare(recipientCard.Static, senderCard.Static) < 0) != (role == e2e.RoleInitiator) {
 		s.Close()
 		r.Close()
 		f.releaseOwned()
 		return nil, nil, errors.New("deny fixture: identities changed their actual role or cards")
 	}
-	f.roles[r] = &denyFixtureRole{role: role, sender: senderCard, recipient: recipientCard, candidates: candidates}
+	f.roles[r] = &denyFixtureRole{kem: kem, role: role, sender: senderCard, recipient: recipientCard, candidates: candidates}
 	return s, r, nil
 }
 
@@ -853,7 +958,7 @@ func (f *denyVerdictFixture) control(p jcrypto.CryptoProvider, recipient *e2e.Id
 		return nil, errors.New("deny fixture: control did not use its single reserved pair")
 	}
 	stand, own := run.Stand.Card(), recipient.Card()
-	if !bytes.Equal(stand.Static, record.candidates[0].public) || stand.Suite != own.Suite || stand.Mailbox != own.Mailbox || stand.Queue != own.Queue || (bytes.Compare(stand.Static, sender.Static) < 0) != (record.role == e2e.RoleInitiator) || !bytes.Equal(run.Transcript.Sender.Bytes(), sender.Bytes()) || !bytes.Equal(run.Transcript.Recipient.Bytes(), stand.Bytes()) {
+	if !bytes.Equal(stand.Static, record.candidates[0].public) || stand.Suite != own.Suite || stand.KEM != own.KEM || stand.Mailbox != own.Mailbox || stand.Queue != own.Queue || (bytes.Compare(stand.Static, sender.Static) < 0) != (record.role == e2e.RoleInitiator) || !bytes.Equal(run.Transcript.Sender.Bytes(), sender.Bytes()) || !bytes.Equal(run.Transcript.Recipient.Bytes(), stand.Bytes()) {
 		run.Close()
 		return nil, errors.New("deny fixture: actual control stand or transcript changed")
 	}
@@ -893,7 +998,11 @@ func exercisePreparedDenyControls(t *testing.T) {
 		var out, errOut bytes.Buffer
 		status := deny(fixture.steps(), name, "abc", dir, &out, &errOut)
 		fixture.close()
-		if status != 0 || errOut.Len() != 0 || len(fixture.roles) != 2 {
+		chosen, err := suite.Parse(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status != 0 || errOut.Len() != 0 || len(fixture.roles) != len(denyCases(chosen)) {
 			t.Fatalf("prepared %s deny: status %d, stderr %q", name, status, errOut.String())
 		}
 		names := reports(t, dir)
@@ -908,7 +1017,7 @@ func exercisePreparedDenyControls(t *testing.T) {
 		if err := json.Unmarshal(raw, &report); err != nil {
 			t.Fatal(err)
 		}
-		if report.Set != "deny" || report.Suite != name || report.Rev != "abc" || report.Claim != denyClaim || report.Assumption != denyAssumption || len(report.Roles) != 2 || report.Roles[0].RecipientRole != "initiator" || report.Roles[1].RecipientRole != "responder" {
+		if report.Set != "deny" || report.Suite != name || report.Rev != "abc" || report.Claim != denyClaim || report.Assumption != denyAssumption || !sameCases(t, report) {
 			t.Fatal("prepared deny report lost its actual head or roles")
 		}
 		for _, row := range report.Roles {
@@ -921,10 +1030,6 @@ func exercisePreparedDenyControls(t *testing.T) {
 			exerciseDenyControlFailure(t, name, role, nil)
 		}
 		exerciseDenyControlFailure(t, name, e2e.RoleResponder, errors.New("deny fixture: candidate generation failed"))
-		chosen, err := suite.Parse(name)
-		if err != nil {
-			t.Fatal(err)
-		}
 		base, err := suite.New(chosen)
 		if err != nil {
 			t.Fatal(err)
@@ -932,7 +1037,7 @@ func exercisePreparedDenyControls(t *testing.T) {
 		bootstrap := newDenyVerdictFixture(t)
 		cause := errors.New("deny fixture: bootstrap generation failed")
 		failed := &denyFixtureGenerationFailure{CryptoProvider: base, cause: cause}
-		sender, recipient, err := bootstrap.identities(failed, e2e.RoleInitiator)
+		sender, recipient, err := bootstrap.identities(failed, e2e.KEMNone, e2e.RoleInitiator)
 		if sender != nil || recipient != nil || !errors.Is(err, cause) || failed.calls != 2 || len(bootstrap.observed) != 1 || bootstrap.observed[0].Bytes() != nil {
 			if sender != nil {
 				sender.Close()
@@ -944,7 +1049,7 @@ func exercisePreparedDenyControls(t *testing.T) {
 		}
 		bootstrap.close()
 		unused := newDenyVerdictFixture(t)
-		sender, recipient, err = unused.identities(base, e2e.RoleInitiator)
+		sender, recipient, err = unused.identities(base, e2e.KEMNone, e2e.RoleInitiator)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -977,7 +1082,7 @@ func exerciseDenyControlFailure(t *testing.T, name string, role e2e.Role, cause 
 	if role == e2e.RoleResponder {
 		wantRoles = 2
 	}
-	if status != 1 || out.Len() != 0 || errOut.String() != fmt.Sprintf("deny: recipient %s: %s\n", role.String(), wantError) || len(reports(t, dir)) != 0 || len(fixture.roles) != wantRoles {
+	if status != 1 || out.Len() != 0 || errOut.String() != fmt.Sprintf("deny: e2e_kem none, recipient %s: %s\n", role.String(), wantError) || len(reports(t, dir)) != 0 || len(fixture.roles) != wantRoles {
 		t.Fatalf("prepared %s/%s setup failure: status %d, stdout %q, stderr %q", name, role, status, out.String(), errOut.String())
 	}
 	for _, record := range fixture.roles {

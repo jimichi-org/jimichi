@@ -72,3 +72,11 @@ func kemTag(kem string) string {
 	}
 	return " kem=" + kem
 }
+
+// the same for the end-to-end handshake
+func e2eKEMTag(kem string) string {
+	if kemOf(kem) == link.KEMNone.String() {
+		return ""
+	}
+	return " e2e_kem=" + kem
+}

@@ -24,7 +24,10 @@ const (
 var (
 	errNoProvider = errors.New("profile: no provider or volume")
 	errTaken      = errors.New("profile: the identity is taken or closed")
-	errMailbox    = errors.New("profile: the volume names another mailbox")
+
+	// what Fit refuses: a volume that is whole but made for another client
+	ErrMailbox = errors.New("profile: the volume names another mailbox")
+	ErrKEM     = errors.New("profile: the contact of the volume has another KEM")
 )
 
 // owns the pair and F
@@ -37,12 +40,12 @@ type Profile struct {
 
 // builds the own card from the volume's identity; a contact given here is
 // checked as PUT /contact checks it, and without one nothing is written
-func New(p jcrypto.CryptoProvider, mailboxAddr string, contact *e2e.Card) vault.Fill {
+func New(p jcrypto.CryptoProvider, kem e2e.KEM, mailboxAddr string, contact *e2e.Card) vault.Fill {
 	return func(id *vault.Identity, buf []byte) (int, error) {
 		if p == nil || id == nil {
 			return 0, errNoProvider
 		}
-		own, err := ownCard(p, id.Public(), id.Fetch(), mailboxAddr)
+		own, err := ownCard(p, kem, id.Public(), id.Fetch(), mailboxAddr)
 		if err != nil {
 			return 0, err
 		}
@@ -77,7 +80,7 @@ func WithContact(p jcrypto.CryptoProvider, own, contact e2e.Card) vault.Fill {
 		if err := checkContact(p, own, contact); err != nil {
 			return 0, err
 		}
-		tmp, err := e2e.NewIdentity(p, own.Mailbox, own.Queue)
+		tmp, err := e2e.NewIdentity(p, own.KEM, own.Mailbox, own.Queue)
 		if err != nil {
 			return 0, err
 		}
@@ -104,7 +107,9 @@ func Parse(p jcrypto.CryptoProvider, v *vault.Volume) (*Profile, error) {
 		return nil, e2e.ErrCard
 	}
 	id := v.Identity()
-	own, err := ownCard(p, id.Public(), id.Fetch(), contact.Mailbox)
+	// the volume keeps no choice of its own: the pair runs one handshake, so the
+	// contact's KEM is this client's too, and Fit holds it against the flag
+	own, err := ownCard(p, contact.KEM, id.Public(), id.Fetch(), contact.Mailbox)
 	if errors.Is(err, e2e.ErrCard) {
 		return nil, e2e.ErrCard
 	}
@@ -127,10 +132,13 @@ func Parse(p jcrypto.CryptoProvider, v *vault.Volume) (*Profile, error) {
 	return &Profile{Pair: noise.NewKeyPair(p, priv, pub), Fetch: fetch, Card: own, Contact: contact}, nil
 }
 
-// the own card has the contact's address by construction
-func (pr *Profile) Fit(mailboxAddr string) error {
-	if pr.Contact.Mailbox != mailboxAddr {
-		return errMailbox
+// the own card has the contact's address and KEM by construction
+func (pr *Profile) Fit(mailboxAddr string, kem e2e.KEM) error {
+	switch {
+	case pr.Contact.Mailbox != mailboxAddr:
+		return ErrMailbox
+	case pr.Contact.KEM != kem:
+		return ErrKEM
 	}
 	return nil
 }
@@ -154,7 +162,7 @@ func (pr *Profile) Close() {
 
 // the round trip refuses a queue of zeroes too, which F gives with a chance
 // of about 2^-128
-func ownCard(p jcrypto.CryptoProvider, pub []byte, fetch *secmem.Buffer, addr string) (e2e.Card, error) {
+func ownCard(p jcrypto.CryptoProvider, kem e2e.KEM, pub []byte, fetch *secmem.Buffer, addr string) (e2e.Card, error) {
 	if fetch == nil {
 		return e2e.Card{}, errTaken
 	}
@@ -162,7 +170,7 @@ func ownCard(p jcrypto.CryptoProvider, pub []byte, fetch *secmem.Buffer, addr st
 	if err != nil {
 		return e2e.Card{}, err
 	}
-	c := e2e.Card{Suite: p.Suite(), Mailbox: addr, Queue: queue, Static: pub}
+	c := e2e.Card{Suite: p.Suite(), KEM: kem, Mailbox: addr, Queue: queue, Static: pub}
 	return e2e.DecodeCard(c.Bytes())
 }
 
@@ -173,6 +181,8 @@ func checkContact(p jcrypto.CryptoProvider, own, contact e2e.Card) error {
 	switch {
 	case contact.Suite != p.Suite() || contact.Suite != own.Suite:
 		return fmt.Errorf("%w: the card is of another suite", e2e.ErrCard)
+	case contact.KEM != own.KEM:
+		return e2e.ErrCardKEM
 	case contact.Mailbox != own.Mailbox:
 		return fmt.Errorf("%w: the card names another mailbox", e2e.ErrCard)
 	case bytes.Equal(contact.Static, own.Static) || contact.Queue == own.Queue:

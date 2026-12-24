@@ -22,7 +22,7 @@ func TestKeygenCardAndCardHash(t *testing.T) {
 		}
 		line := strings.TrimSuffix(stdout.String(), "\n")
 		card, err := e2e.ParseCard(line)
-		if err != nil || card.Suite != s || card.Mailbox != addrOf("relay-5") {
+		if err != nil || card.Suite != s || card.Mailbox != addrOf("relay-5") || (card.KEM == e2e.KEMMLKEM1024) != (s == jcrypto.SuiteC25519) {
 			t.Fatalf("keygen-card printed %q: %v", line, err)
 		}
 		if seen[line] {
@@ -59,6 +59,9 @@ func TestCardCommandLine(t *testing.T) {
 		{[]string{"keygen-card", "-mailbox", "relay-5"}, 1},
 		{[]string{"keygen-card", "-mailbox", addrOf("relay-5"), "-suite", "rsa"}, 1},
 		{[]string{"keygen-card", "-mailbox", addrOf("relay-5"), "extra"}, 1},
+		{[]string{"keygen-card", "-mailbox", addrOf("relay-5"), "-e2e-kem", "none"}, 0},
+		{[]string{"keygen-card", "-mailbox", addrOf("relay-5"), "-e2e-kem", "kyber"}, 1},
+		{[]string{"keygen-card", "-mailbox", addrOf("relay-5"), "-suite", "gost", "-e2e-kem", "mlkem1024"}, 1},
 	} {
 		if code := run(c.args, io.Discard, io.Discard); code != c.code {
 			t.Errorf("jimichi %v: exit %d, want %d", c.args, code, c.code)

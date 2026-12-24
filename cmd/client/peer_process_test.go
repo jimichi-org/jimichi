@@ -66,7 +66,8 @@ const (
 	// a message every this many ticks leaves the ticks between to the answers
 	// to the other client and the copies of sticky records
 	messageTicks = 4
-	// kk1, kk2 and the initiator's confirming record
+	// kk1, kk2 and the initiator's confirming record; the four more records each of
+	// the first two takes with a KEM fit the slack of a wait
 	handshakeLegs = 3
 	// how many times the ticks a wait needs the test gives it before it calls
 	// the clients stuck, and the wall time no wait goes past
@@ -701,6 +702,9 @@ func TestPeerFlagRefusalIsCodeTwoBeforeTheNetwork(t *testing.T) {
 		{"a bad keymem", []string{"-keymem", "everything"}},
 		{"an unknown link KEM", []string{"-link-kem", "mlkem768"}},
 		{"ML-KEM on GOST", []string{"-suite", "gost", "-link-kem", "mlkem1024"}},
+		{"an unknown end-to-end KEM", []string{"-e2e-kem", "mlkem768"}},
+		{"end-to-end ML-KEM on GOST", []string{"-suite", "gost", "-e2e-kem", "mlkem1024"}},
+		{"a handshake timeout below 40 periods", []string{"-handshake-timeout", (39 * bed.rate).String()}},
 	} {
 		extra := c.extra
 		t.Run(c.name, func(t *testing.T) {
@@ -774,10 +778,38 @@ func TestPeerWithAnotherLinkKEMBuildsNoCircuit(t *testing.T) {
 
 	pr = bed.start(t, "hybrid", nil, "-harden=false", "-keymem", "none")
 	pr.admin(t)
-	if out := pr.out.String(); !regexp.MustCompile(`(?m) circuit of 3 hops among 3 listed nodes to the mailbox, request period \S+, link_kem=mlkem1024$`).MatchString(out) || strings.Contains(out, "-link-kem") {
+	if out := pr.out.String(); !regexp.MustCompile(`(?m) circuit of 3 hops among 3 listed nodes to the mailbox, request period \S+, link_kem=mlkem1024, e2e_kem=mlkem1024$`).MatchString(out) || strings.Contains(out, "-link-kem") {
 		t.Fatalf("the start of a hybrid client:\n%s", out)
 	}
 	pr.stop(t)
+}
+
+// a client without the end-to-end KEM and one with it refuse each other's card
+// when it is pinned, and neither puts a record
+func TestPeersOfTwoKEMsDoNotPair(t *testing.T) {
+	bed := newPeerBed(t, jcrypto.SuiteC25519)
+	p := provider(t, jcrypto.SuiteC25519)
+	with := bed.start(t, "hybrid", nil, "-harden=false", "-keymem", "none")
+	without := bed.start(t, "classical", nil, "-harden=false", "-keymem", "none", "-e2e-kem", "none")
+	cards := map[*peerProc]string{}
+	for pr, version := range map[*peerProc]byte{with: 2, without: 1} {
+		cards[pr], _ = pr.card(t, p)
+		if c, err := e2e.ParseCard(strings.TrimSpace(cards[pr])); err != nil || c.Bytes()[0] != version {
+			t.Fatalf("%s: a card %q, %v", pr.name, cards[pr], err)
+		}
+	}
+	for pr, other := range map[*peerProc]*peerProc{with: without, without: with} {
+		code, text := httpCall(t, http.MethodPut, "http://"+pr.admin(t)+"/contact", cards[other])
+		if code != http.StatusBadRequest || !strings.Contains(text, "the card is of another KEM") {
+			t.Fatalf("%s takes the card of the other: %d %q", pr.name, code, text)
+		}
+	}
+	if out := without.out.String(); !strings.Contains(out, "WARNING: -e2e-kem none, ") || !strings.Contains(out, ", e2e_kem=none\n") {
+		t.Fatalf("the start of a client without the KEM:\n%s", out)
+	}
+	if st := bed.store.Stats(); st.Puts != 0 {
+		t.Fatalf("%d puts", st.Puts)
+	}
 }
 
 // a circuit that cannot be built again within the rebuild bound ends the

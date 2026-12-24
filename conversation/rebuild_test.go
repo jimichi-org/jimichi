@@ -18,7 +18,7 @@ var errRefusedReply = errors.New("client: reply refused: did not open")
 // and puts the same two records again on the new circuit, whose tags start
 // from zero
 func TestRebuildKeepsTheSessionAndPutsTheRecordsAgain(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshake(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		n := newNet(t, p, nil)
 		pi, pr := parties(t, p)
 		a := n.join("a", pi, 2, 2, coverPuts(false))

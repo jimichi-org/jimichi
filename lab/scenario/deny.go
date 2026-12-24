@@ -76,31 +76,40 @@ type Transcript struct {
 	Records           []Record
 }
 
-// the ephemeral key the recipient drew for its handshake record; the
-// provider derives no public key from a private one, so both halves travel
+// what the recipient drew for its handshake message; the provider derives no
+// public half from a secret one, so both travel
 type Evidence struct {
 	Ephemeral *secmem.Buffer
 	Public    []byte
+	// the hybrid handshake only. The initiator drew the seed of a KEM key and has
+	// its public key beside it, the responder a KEM secret and its ciphertext
+	KEMSecret *secmem.Buffer
+	KEMPublic []byte
 }
 
 func (ev *Evidence) Release() {
-	if ev != nil && ev.Ephemeral != nil {
-		ev.Ephemeral.Release()
+	if ev == nil {
+		return
+	}
+	for _, b := range []*secmem.Buffer{ev.Ephemeral, ev.KEMSecret} {
+		if b != nil {
+			b.Release()
+		}
 	}
 }
 
 // a sender and a recipient on one mailbox, drawn again until the recipient
 // takes role
-func Identities(p jcrypto.CryptoProvider, role e2e.Role) (sender, recipient *e2e.Identity, err error) {
+func Identities(p jcrypto.CryptoProvider, kem e2e.KEM, role e2e.Role) (sender, recipient *e2e.Identity, err error) {
 	if p == nil {
 		return nil, nil, errors.New("scenario: no provider")
 	}
 	for range 64 {
-		s, err := e2e.NewIdentity(p, Mailbox, senderQueue)
+		s, err := e2e.NewIdentity(p, kem, Mailbox, senderQueue)
 		if err != nil {
 			return nil, nil, err
 		}
-		r, err := e2e.NewIdentity(p, Mailbox, recipientQueue)
+		r, err := e2e.NewIdentity(p, kem, Mailbox, recipientQueue)
 		if err != nil {
 			s.Close()
 			return nil, nil, err
@@ -121,7 +130,7 @@ const FreshDraws = 1 << 10
 
 func freshIdentity(p jcrypto.CryptoProvider, own, sender e2e.Card) (*e2e.Identity, error) {
 	for range FreshDraws {
-		id, err := e2e.NewIdentity(p, own.Mailbox, own.Queue)
+		id, err := e2e.NewIdentity(p, own.KEM, own.Mailbox, own.Queue)
 		if err != nil {
 			return nil, err
 		}
@@ -184,11 +193,37 @@ func converse(p jcrypto.CryptoProvider, rec *recorder, sender, recipient *e2e.Id
 	if t.Records, err = play(ss, rs, script); err != nil {
 		return nil, nil, err
 	}
-	ev, err := rec.evidence(handshakeKey(t, rs.Role()))
+	ev, err := rec.evidence(handshakeKey(t, rs.Role()), t.hybrid())
 	if err != nil {
 		return nil, nil, err
 	}
 	return t, ev, nil
+}
+
+func (t *Transcript) hybrid() bool { return t.Recipient.KEM == e2e.KEMMLKEM1024 }
+
+// the whole handshake message of from goes to the other side: one record, or the
+// five parts of the hybrid handshake
+func shake(from, to *e2e.Session, kind byte, fromSender bool) ([]Record, error) {
+	var out []Record
+	for {
+		rec, ok := from.Handshake()
+		if !ok {
+			return nil, fmt.Errorf("scenario: no session after the %d handshake records of kind %d", len(out), kind)
+		}
+		from.Stored(rec)
+		out = append(out, Record{FromSender: fromSender, Kind: kind, Bytes: rec})
+		want := e2e.EventSession
+		if from.Offers(nil) {
+			want = e2e.EventPart
+		}
+		if err := expect(to, rec, want, nil); err != nil {
+			return nil, err
+		}
+		if want == e2e.EventSession {
+			return out, nil
+		}
+	}
 }
 
 func play(sender, recipient *e2e.Session, script []Line) ([]Record, error) {
@@ -197,26 +232,15 @@ func play(sender, recipient *e2e.Session, script []Line) ([]Record, error) {
 	if !byInitiator {
 		ini, resp = recipient, sender
 	}
-	kk1, ok := ini.Handshake()
-	if !ok {
-		return nil, errors.New("scenario: the initiator offers no kk1")
-	}
-	ini.Stored(kk1)
-	if err := expect(resp, kk1, e2e.EventSession, nil); err != nil {
+	out, err := shake(ini, resp, KindKK1, byInitiator)
+	if err != nil {
 		return nil, err
 	}
-	kk2, ok := resp.Handshake()
-	if !ok {
-		return nil, errors.New("scenario: the responder offers no kk2")
-	}
-	resp.Stored(kk2)
-	if err := expect(ini, kk2, e2e.EventSession, nil); err != nil {
+	kk2, err := shake(resp, ini, KindKK2, !byInitiator)
+	if err != nil {
 		return nil, err
 	}
-	out := []Record{
-		{FromSender: byInitiator, Kind: KindKK1, Bytes: kk1},
-		{FromSender: !byInitiator, Kind: KindKK2, Bytes: kk2},
-	}
+	out = append(out, kk2...)
 
 	// the responder seals a message only after the first record of the
 	// initiator; the conversation driver sends one at once, a dummy if nothing
@@ -266,7 +290,7 @@ func expect(s *e2e.Session, rec []byte, want e2e.EventKind, body []byte) error {
 	return nil
 }
 
-// the ephemeral key in the recipient's handshake record: kk1 when it
+// the ephemeral key in the recipient's handshake records: kk1 when it
 // initiates, kk2 when it responds
 func handshakeKey(t *Transcript, role e2e.Role) []byte {
 	kind := KindKK2
@@ -305,8 +329,11 @@ func Verify(p jcrypto.CryptoProvider, recipient *e2e.Identity, ev *Evidence, t *
 		}
 		if r.FromSender {
 			want := e2e.EventSession
-			if r.Kind == KindData {
+			switch {
+			case r.Kind == KindData:
 				want = dataEvent(r.Dummy)
+			case i+1 < len(t.Records) && t.Records[i+1].Kind == r.Kind:
+				want = e2e.EventPart
 			}
 			if err := expect(s, r.Bytes, want, r.Body); err != nil {
 				return nil, &Mismatch{Record: i, Reason: "the sender's record: " + err.Error()}
@@ -415,14 +442,21 @@ func Control(p jcrypto.CryptoProvider, recipient *e2e.Identity, sender e2e.Card,
 	return run, nil
 }
 
+// where a part of the hybrid handshake carries its number, after the kind and
+// the ephemeral key of c25519
+const partNumberAt = 33
+
 // the clear part of a record, the one part that is not pseudorandom: the kind,
-// and in a data record the ratchet number after it (e2e, the data header)
-func clearHeader(r Record) []byte {
-	n := 1
-	if r.Kind == KindData {
-		n = 5
+// in a data record the ratchet number after it (e2e, the data header), and in a
+// part of the hybrid handshake its number
+func (t *Transcript) clearHeader(r Record) []byte {
+	switch {
+	case r.Kind == KindData:
+		return r.Bytes[:min(5, len(r.Bytes))]
+	case t.hybrid() && len(r.Bytes) > partNumberAt:
+		return []byte{r.Bytes[0], r.Bytes[partNumberAt]}
 	}
-	return r.Bytes[:min(n, len(r.Bytes))]
+	return r.Bytes[:min(1, len(r.Bytes))]
 }
 
 // two transcripts of the same cards with the same records in the same order by
@@ -435,7 +469,7 @@ func SameShape(a, b *Transcript) bool {
 	for i, x := range a.Records {
 		y := b.Records[i]
 		if x.FromSender != y.FromSender || x.Dummy != y.Dummy || x.Kind != y.Kind ||
-			len(x.Bytes) != len(y.Bytes) || !bytes.Equal(clearHeader(x), clearHeader(y)) || !bytes.Equal(x.Body, y.Body) {
+			len(x.Bytes) != len(y.Bytes) || !bytes.Equal(a.clearHeader(x), b.clearHeader(y)) || !bytes.Equal(x.Body, y.Body) {
 			return false
 		}
 	}
@@ -447,6 +481,8 @@ type recorder struct {
 	jcrypto.CryptoProvider
 	mu    sync.Mutex
 	drawn []drawnKey
+	// the KEM keys and the KEM secrets, the latter with their ciphertext
+	kems []drawnKey
 }
 
 type drawnKey struct {
@@ -459,40 +495,85 @@ func (r *recorder) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	kept, err := priv.Clone()
-	if err != nil {
-		priv.Release()
+	if err := r.keep(&r.drawn, priv, pub); err != nil {
 		return nil, nil, err
 	}
-	r.mu.Lock()
-	r.drawn = append(r.drawn, drawnKey{priv: kept, pub: bytes.Clone(pub)})
-	r.mu.Unlock()
 	return priv, pub, nil
 }
 
-// the agreement of the drawn key whose public half is pub with remote
-func (r *recorder) agree(pub, remote []byte, ctx jcrypto.Context) (*secmem.Buffer, error) {
+func (r *recorder) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	seed, pub, err := r.CryptoProvider.GenerateKEM()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := r.keep(&r.kems, seed, pub); err != nil {
+		return nil, nil, err
+	}
+	return seed, pub, nil
+}
+
+func (r *recorder) Encapsulate(peerPub []byte) (*secmem.Buffer, []byte, error) {
+	secret, ct, err := r.CryptoProvider.Encapsulate(peerPub)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := r.keep(&r.kems, secret, ct); err != nil {
+		return nil, nil, err
+	}
+	return secret, ct, nil
+}
+
+// on a failure the secret is released, as the caller gets none
+func (r *recorder) keep(to *[]drawnKey, secret *secmem.Buffer, pub []byte) error {
+	kept, err := secret.Clone()
+	if err != nil {
+		secret.Release()
+		return err
+	}
+	r.mu.Lock()
+	*to = append(*to, drawnKey{priv: kept, pub: bytes.Clone(pub)})
+	r.mu.Unlock()
+	return nil
+}
+
+// runs agreement with the drawn key whose public half is pub
+func (r *recorder) with(pub []byte, agreement func(priv *secmem.Buffer) (*secmem.Buffer, error)) (*secmem.Buffer, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, d := range r.drawn {
 		if bytes.Equal(d.pub, pub) {
-			return r.CryptoProvider.Agree(d.priv, remote, ctx)
+			return agreement(d.priv)
 		}
 	}
 	return nil, errNoKey
 }
 
-func (r *recorder) evidence(pub []byte) (*Evidence, error) {
+func (r *recorder) evidence(pub []byte, hybrid bool) (*Evidence, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, d := range r.drawn {
-		if len(pub) != 0 && bytes.Equal(d.pub, pub) {
-			priv, err := d.priv.Clone()
-			if err != nil {
-				return nil, err
-			}
-			return &Evidence{Ephemeral: priv, Public: bytes.Clone(pub)}, nil
+		if len(pub) == 0 || !bytes.Equal(d.pub, pub) {
+			continue
 		}
+		priv, err := d.priv.Clone()
+		if err != nil {
+			return nil, err
+		}
+		ev := &Evidence{Ephemeral: priv, Public: bytes.Clone(pub)}
+		if !hybrid {
+			return ev, nil
+		}
+		// one handshake draws one KEM key or one KEM secret
+		if len(r.kems) != 1 {
+			ev.Release()
+			return nil, fmt.Errorf("scenario: the recipient used the KEM %d times in one handshake", len(r.kems))
+		}
+		if ev.KEMSecret, err = r.kems[0].priv.Clone(); err != nil {
+			ev.Release()
+			return nil, err
+		}
+		ev.KEMPublic = bytes.Clone(r.kems[0].pub)
+		return ev, nil
 	}
 	return nil, errors.New("scenario: the recipient drew no key for its handshake record")
 }
@@ -500,14 +581,14 @@ func (r *recorder) evidence(pub []byte) (*Evidence, error) {
 func (r *recorder) release() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, d := range r.drawn {
+	for _, d := range append(r.drawn, r.kems...) {
 		d.priv.Release()
 	}
-	r.drawn = nil
+	r.drawn, r.kems = nil, nil
 }
 
 // stands in for the sender's identity key with its public half. Agree is
-// symmetric under one context on both suites, so the agreement of the
+// symmetric under one context on both suites and NoiseDH has none, so the agreement of the
 // sender's key with the recipient's identity key, or with an ephemeral key
 // the recipient drew, is that key's own agreement with the sender's public key
 type forgedStatic struct {
@@ -522,7 +603,22 @@ func (f *forgedStatic) Agree(remote []byte, ctx jcrypto.Context) (*secmem.Buffer
 	if bytes.Equal(remote, f.recipient.Public()) {
 		return f.recipient.Agree(f.pub, ctx)
 	}
-	return f.drawn.agree(remote, f.pub, ctx)
+	return f.drawn.with(remote, func(priv *secmem.Buffer) (*secmem.Buffer, error) {
+		return f.drawn.CryptoProvider.Agree(priv, f.pub, ctx)
+	})
+}
+
+func (f *forgedStatic) NoiseDH(remote []byte) (*secmem.Buffer, error) {
+	if bytes.Equal(remote, f.recipient.Public()) {
+		raw, ok := f.recipient.(noise.DHStatic)
+		if !ok {
+			return nil, errNoKey
+		}
+		return raw.NoiseDH(f.pub)
+	}
+	return f.drawn.with(remote, func(priv *secmem.Buffer) (*secmem.Buffer, error) {
+		return f.drawn.CryptoProvider.NoiseDH(priv, f.pub)
+	})
 }
 
 // hands the evidence key to every draw of the recipient's session; the draw
@@ -541,18 +637,36 @@ func (i *injector) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
 	return priv, bytes.Clone(i.ev.Public), nil
 }
 
+func (i *injector) GenerateKEM() (*secmem.Buffer, []byte, error) { return i.ev.kem() }
+
+func (i *injector) Encapsulate([]byte) (*secmem.Buffer, []byte, error) { return i.ev.kem() }
+
+func (ev *Evidence) kem() (*secmem.Buffer, []byte, error) {
+	if ev.KEMSecret == nil {
+		return nil, nil, errNoKey
+	}
+	secret, err := ev.KEMSecret.Clone()
+	if err != nil {
+		return nil, nil, err
+	}
+	return secret, bytes.Clone(ev.KEMPublic), nil
+}
+
 // Spy passes every call on and keeps hashes, never keys: of each key pair it
-// draws and of each private key that reaches Agree, so a run can tell whether
-// a key took part in it
+// draws and of each private key that reaches an agreement, so a run can tell
+// whether a key took part in it. Agree and NoiseDH are told apart: in the hybrid
+// handshake the key of the part tags alone goes through Agree, so a spy with one
+// ledger would not notice that it missed es, ss and se
 type Spy struct {
 	jcrypto.CryptoProvider
 	mu     sync.Mutex
 	drawn  map[string]string
 	agreed map[string]bool
+	raw    map[string]bool
 }
 
 func NewSpy(p jcrypto.CryptoProvider) *Spy {
-	return &Spy{CryptoProvider: p, drawn: map[string]string{}, agreed: map[string]bool{}}
+	return &Spy{CryptoProvider: p, drawn: map[string]string{}, agreed: map[string]bool{}, raw: map[string]bool{}}
 }
 
 func (s *Spy) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
@@ -568,24 +682,48 @@ func (s *Spy) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
 }
 
 func (s *Spy) Agree(priv *secmem.Buffer, pub []byte, ctx jcrypto.Context) (*secmem.Buffer, error) {
-	if priv != nil {
-		if b := priv.Bytes(); b != nil {
-			h := s.Hash(b)
-			s.mu.Lock()
-			s.agreed[string(h)] = true
-			s.mu.Unlock()
-		}
-	}
+	s.note(priv, func(h string) { s.agreed[h] = true })
 	return s.CryptoProvider.Agree(priv, pub, ctx)
 }
 
-// whether the private key drawn with pub reached Agree since the last Forget
-func (s *Spy) Used(pub []byte) bool {
+func (s *Spy) NoiseDH(priv *secmem.Buffer, pub []byte) (*secmem.Buffer, error) {
+	s.note(priv, func(h string) { s.raw[h] = true })
+	return s.CryptoProvider.NoiseDH(priv, pub)
+}
+
+func (s *Spy) note(priv *secmem.Buffer, enter func(hash string)) {
+	if priv == nil {
+		return
+	}
+	if b := priv.Bytes(); b != nil {
+		h := s.Hash(b)
+		s.mu.Lock()
+		enter(string(h))
+		s.mu.Unlock()
+	}
+}
+
+// Took tells whether the private key drawn with pub reached Agree and whether it
+// reached NoiseDH since the last Forget
+func (s *Spy) Took(pub []byte) (agree, noiseDH bool) {
 	h := s.Hash(pub)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	priv, ok := s.drawn[string(h)]
-	return ok && s.agreed[priv]
+	return ok && s.agreed[priv], ok && s.raw[priv]
+}
+
+// Used is the negative control: the key reached some agreement
+func (s *Spy) Used(pub []byte) bool {
+	agree, noiseDH := s.Took(pub)
+	return agree || noiseDH
+}
+
+// Seen is the positive control: the key reached every operation a handshake with
+// kem runs an identity key through, and no other
+func (s *Spy) Seen(pub []byte, kem e2e.KEM) bool {
+	agree, noiseDH := s.Took(pub)
+	return agree && noiseDH == (kem == e2e.KEMMLKEM1024)
 }
 
 // whether the spy drew the key pair with the public half pub
@@ -599,6 +737,6 @@ func (s *Spy) Drew(pub []byte) bool {
 
 func (s *Spy) Forget() {
 	s.mu.Lock()
-	s.agreed = map[string]bool{}
+	s.agreed, s.raw = map[string]bool{}, map[string]bool{}
 	s.mu.Unlock()
 }

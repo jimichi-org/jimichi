@@ -13,6 +13,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/mailbox"
+	"github.com/jimichi-org/jimichi/noise"
 	"github.com/jimichi-org/jimichi/pki"
 )
 
@@ -25,6 +26,7 @@ func runKeygenCard(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("keygen-card", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	suiteName := fs.String("suite", suite.Default.String(), "primitive suite: gost or c25519")
+	kemName := kemFlag(fs)
 	mailboxAddr := fs.String("mailbox", "", "host:port of the mailbox the card names")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -43,6 +45,10 @@ func runKeygenCard(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	kem, err := chosenKEM(p, *kemName)
+	if err != nil {
+		return err
+	}
 	f, err := secmem.New(mailbox.CapSize)
 	if err != nil {
 		return err
@@ -57,7 +63,7 @@ func runKeygenCard(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	id, err := e2e.NewIdentity(p, *mailboxAddr, queue)
+	id, err := e2e.NewIdentity(p, kem, *mailboxAddr, queue)
 	if err != nil {
 		return err
 	}
@@ -65,6 +71,21 @@ func runKeygenCard(args []string, stdout, stderr io.Writer) error {
 	id.Close()
 	_, err = fmt.Fprintln(stdout, card.String())
 	return err
+}
+
+func kemFlag(fs *flag.FlagSet) *string {
+	return fs.String("e2e-kem", noise.KEMDefault.String(), "KEM of the end-to-end handshake the cards are for: suite, mlkem1024 or none, as -e2e-kem of the clients")
+}
+
+func chosenKEM(p jcrypto.CryptoProvider, name string) (e2e.KEM, error) {
+	k, err := noise.ParseKEM(name)
+	if err != nil {
+		return 0, fmt.Errorf("-e2e-kem %w", err)
+	}
+	if k, err = k.Resolve(p); err != nil {
+		return 0, fmt.Errorf("-e2e-kem %s on suite %s: %w", name, p.Suite(), err)
+	}
+	return k, nil
 }
 
 // the hash a client prints as card_hash= for the card it hands out; the card

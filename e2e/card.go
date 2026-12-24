@@ -4,18 +4,26 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/noise"
 	"github.com/jimichi-org/jimichi/pki"
 )
 
 const (
-	cardVersion  = 1
-	exchangeCard = "e2e/card"
+	cardClassical = 1
+	cardWithKEM   = 2
+	// the byte of ML-KEM-1024 on the wire, apart from the numbers of noise.KEM
+	cardMLKEM1024 = 1
+	exchangeCard  = "e2e/card"
 )
 
-var ErrCard = errors.New("e2e: bad contact card")
+var (
+	ErrCard    = errors.New("e2e: bad contact card")
+	ErrCardKEM = fmt.Errorf("%w: the contact has another KEM choice", ErrCard)
+)
 
 // the agreement key length is a part of the card format, so a card decodes
 // without a provider; a test holds it equal to wire.PublicKeySize
@@ -24,17 +32,37 @@ var staticSize = map[jcrypto.Suite]int{
 	jcrypto.SuiteC25519: 32,
 }
 
+// the KEM of the handshake a card asks for
+type KEM = noise.KEM
+
+const (
+	KEMNone      = noise.KEMNone
+	KEMMLKEM1024 = noise.KEMMLKEM1024
+)
+
 type Card struct {
-	Suite   jcrypto.Suite
+	Suite jcrypto.Suite
+	// KEMNone or KEMMLKEM1024; the zero value is no card
+	KEM     KEM
 	Mailbox string
 	Queue   [QueueSize]byte
 	Static  []byte
 }
 
-// u8 version | u8 suite | u8 len(mailbox) | mailbox | queue | static key
+// u8 version | u8 suite | u8 KEM in version 2 only | u8 len(mailbox) | mailbox |
+// queue | static key. Without a choice of the KEM the version is 0, which no
+// parser takes
 func (c Card) Bytes() []byte {
-	b := make([]byte, 0, 3+len(c.Mailbox)+QueueSize+len(c.Static))
-	b = append(b, cardVersion, byte(c.Suite), byte(len(c.Mailbox)))
+	b := make([]byte, 0, 4+len(c.Mailbox)+QueueSize+len(c.Static))
+	switch c.KEM {
+	case KEMNone:
+		b = append(b, cardClassical, byte(c.Suite))
+	case KEMMLKEM1024:
+		b = append(b, cardWithKEM, byte(c.Suite), cardMLKEM1024)
+	default:
+		b = append(b, 0, byte(c.Suite))
+	}
+	b = append(b, byte(len(c.Mailbox)))
 	b = append(b, c.Mailbox...)
 	b = append(b, c.Queue[:]...)
 	return append(b, c.Static...)
@@ -46,23 +74,33 @@ func (c Card) String() string {
 
 func (c Card) valid() bool {
 	size, ok := staticSize[c.Suite]
+	ok = ok && (c.KEM == KEMNone || c.KEM == KEMMLKEM1024 && c.Suite == jcrypto.SuiteC25519)
 	return ok && pki.ValidAddr(c.Mailbox) && c.Queue != [QueueSize]byte{} && len(c.Static) == size
 }
 
 // only the canonical encoding decodes: no trailing bytes, a known suite, a
 // mailbox address as pki spells it and a queue that is not all zeroes
 func DecodeCard(b []byte) (Card, error) {
-	if len(b) < 3 || b[0] != cardVersion {
+	if len(b) < 4 {
 		return Card{}, ErrCard
 	}
-	suite, n := jcrypto.Suite(b[1]), int(b[2])
-	size, ok := staticSize[suite]
-	if !ok || len(b) != 3+n+QueueSize+size {
+	c, rest := Card{Suite: jcrypto.Suite(b[1])}, b[2:]
+	switch {
+	case b[0] == cardClassical:
+		c.KEM = KEMNone
+	case b[0] == cardWithKEM && b[2] == cardMLKEM1024:
+		c.KEM, rest = KEMMLKEM1024, b[3:]
+	default:
 		return Card{}, ErrCard
 	}
-	c := Card{Suite: suite, Mailbox: string(b[3 : 3+n])}
-	copy(c.Queue[:], b[3+n:])
-	c.Static = bytes.Clone(b[3+n+QueueSize:])
+	n, rest := int(rest[0]), rest[1:]
+	size, ok := staticSize[c.Suite]
+	if !ok || len(rest) != n+QueueSize+size {
+		return Card{}, ErrCard
+	}
+	c.Mailbox = string(rest[:n])
+	copy(c.Queue[:], rest[n:])
+	c.Static = bytes.Clone(rest[n+QueueSize:])
 	if !c.valid() {
 		return Card{}, ErrCard
 	}

@@ -1,5 +1,5 @@
 // Package noise shares transactional NN, NK and KK token processing between link and E2E profiles;
-// the link has hybrid variants of the three.
+// the link also runs the hybrid variants of the three, E2E the hybrid KK.
 package noise
 
 import (

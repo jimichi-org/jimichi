@@ -3,6 +3,7 @@ package conversation
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -33,6 +34,9 @@ type hub struct {
 	next         atomic.Uint64
 	made, closed atomic.Int64
 	dialling     atomic.Int64
+	// the kind of the handshake message that comes with its first two parts only,
+	// zero for none; set before the first circuit
+	cut byte
 }
 
 func newHub(t *testing.T, p jcrypto.CryptoProvider) *hub {
@@ -65,7 +69,11 @@ func (c *hubCircuit) Send(b []byte) error {
 	if c.ended {
 		return errors.New("hub circuit: ended")
 	}
-	c.replies <- c.h.store.Deliver(c.id, b)
+	reply := c.h.store.Deliver(c.id, b)
+	if c.h.cut != 0 && partIn(reply, c.h.cut) >= 2 {
+		reply = withoutRecord(reply)
+	}
+	c.replies <- reply
 	return nil
 }
 
@@ -145,6 +153,21 @@ func (c *Conversation) sharedSession() *e2e.Session {
 	return c.shared
 }
 
+// how many parts of the peer's handshake message the session has taken
+func partsTaken(s *e2e.Session) int {
+	v := reflect.ValueOf(s).Elem()
+	mu := (*sync.Mutex)(v.FieldByName("mu").Addr().UnsafePointer())
+	mu.Lock()
+	defer mu.Unlock()
+	hashes, n := v.FieldByName("parts").FieldByName("hashes"), 0
+	for i := range hashes.Len() {
+		if hashes.Index(i).Len() > 0 {
+			n++
+		}
+	}
+	return n
+}
+
 // watchTrees gives how many key trees a running conversation holds and the check,
 // for after Close, that neither those nor any the loop made since are left
 func watchTrees(t *testing.T, c *Conversation) (int, func(when string)) {
@@ -178,6 +201,8 @@ func TestCloseInEveryPhase(t *testing.T) {
 		keys *leaktest.Keys
 		// a is the initiator, the side with a handshake record to put
 		a, b party
+		// the contact of the conversation a phase gives, b unless it says otherwise
+		contact party
 		// what a phase has to let go once Close has begun
 		during func()
 	}
@@ -185,14 +210,16 @@ func TestCloseInEveryPhase(t *testing.T) {
 		name string
 		// the key trees the session holds in this phase
 		trees int
+		// the phase is of the handshake in parts
+		parts bool
 		reach func(t *testing.T, s *stand) *Conversation
 	}{
-		{"without a contact", 0, func(t *testing.T, s *stand) *Conversation {
+		{"without a contact", 0, false, func(t *testing.T, s *stand) *Conversation {
 			c := s.h.join(t, s.keys, s.a, s.h.circuit(), nil)
 			eventually(t, "requests", func() bool { return c.Stats().Requests > 2 })
 			return c
 		}},
-		{"waiting for the contact", 0, func(t *testing.T, s *stand) *Conversation {
+		{"waiting for the contact", 0, false, func(t *testing.T, s *stand) *Conversation {
 			c := s.h.join(t, s.keys, s.a, s.h.circuit(), nil)
 			if err := c.Pair(s.b.id.Card()); err != nil {
 				t.Fatal(err)
@@ -203,7 +230,7 @@ func TestCloseInEveryPhase(t *testing.T) {
 			eventually(t, "a handshake record put", func() bool { return c.Stats().Puts > 0 })
 			return c
 		}},
-		{"in the middle of a talk", 2, func(t *testing.T, s *stand) *Conversation {
+		{"in the middle of a talk", 2, false, func(t *testing.T, s *stand) *Conversation {
 			c := s.h.join(t, s.keys, s.a, s.h.circuit(), nil)
 			peer := s.h.join(t, s.keys, s.b, s.h.circuit(), nil)
 			if err := errors.Join(c.Pair(s.b.id.Card()), peer.Pair(s.a.id.Card()), c.Send([]byte("hello")), peer.Send([]byte("hello"))); err != nil {
@@ -219,7 +246,7 @@ func TestCloseInEveryPhase(t *testing.T) {
 			gone("as the peer closed")
 			return c
 		}},
-		{"between dials that fail", 0, func(t *testing.T, s *stand) *Conversation {
+		{"between dials that fail", 0, false, func(t *testing.T, s *stand) *Conversation {
 			var dials atomic.Int64
 			first := s.h.circuit()
 			c := s.h.join(t, s.keys, s.a, first, func() (Circuit, error) {
@@ -233,7 +260,7 @@ func TestCloseInEveryPhase(t *testing.T) {
 			eventually(t, "two dials", func() bool { return dials.Load() > 1 })
 			return c
 		}},
-		{"during a dial that succeeds too late", 0, func(t *testing.T, s *stand) *Conversation {
+		{"during a dial that succeeds too late", 0, false, func(t *testing.T, s *stand) *Conversation {
 			dialling, release := make(chan struct{}), make(chan struct{})
 			s.during = sync.OnceFunc(func() { close(release) })
 			t.Cleanup(s.during)
@@ -254,7 +281,7 @@ func TestCloseInEveryPhase(t *testing.T) {
 			}
 			return c
 		}},
-		{"after it ended by itself", 0, func(t *testing.T, s *stand) *Conversation {
+		{"after it ended by itself", 0, false, func(t *testing.T, s *stand) *Conversation {
 			c := s.h.join(t, s.keys, s.a, s.h.circuit(), nil)
 			if err := c.Pair(s.b.id.Card()); err != nil {
 				t.Fatal(err)
@@ -264,14 +291,45 @@ func TestCloseInEveryPhase(t *testing.T) {
 			}
 			return c
 		}},
+		{"between the parts of kk1", 0, true, func(t *testing.T, s *stand) *Conversation {
+			s.h.cut, s.contact = 0x01, s.a
+			peer := s.h.join(t, s.keys, s.a, s.h.circuit(), nil)
+			c := s.h.join(t, s.keys, s.b, s.h.circuit(), nil)
+			if err := errors.Join(peer.Pair(s.b.id.Card()), c.Pair(s.a.id.Card())); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "two parts of kk1", func() bool { return partsTaken(c.sharedSession()) == 2 })
+			peer.Close()
+			return c
+		}},
+		{"between the parts of kk2", 0, true, func(t *testing.T, s *stand) *Conversation {
+			s.h.cut = 0x02
+			c := s.h.join(t, s.keys, s.a, s.h.circuit(), nil)
+			peer := s.h.join(t, s.keys, s.b, s.h.circuit(), nil)
+			if err := errors.Join(c.Pair(s.b.id.Card()), peer.Pair(s.a.id.Card())); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "two parts of kk2", func() bool { return partsTaken(c.sharedSession()) == 2 })
+			held, gone := watchTrees(t, peer)
+			if held != 2 {
+				t.Fatalf("the responder holds %d key trees, want 2", held)
+			}
+			peer.Close()
+			gone("as the responder closed")
+			return c
+		}},
 	}
-	eachSuiteInTurn(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshakeInTurn(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		for _, ph := range phases {
+			if ph.parts && !p.KEMInfo().Valid() {
+				continue
+			}
 			t.Run(ph.name, func(t *testing.T) {
 				leaktest.Goroutines(t)
 				s := &stand{keys: leaktest.Track(p)}
 				s.h = newHub(t, s.keys)
 				s.a, s.b = parties(t, s.keys)
+				s.contact = s.b
 				own, locked := s.keys.Held(), leaktest.Locked(t)
 				c := ph.reach(t, s)
 				held, gone := watchTrees(t, c)
@@ -286,7 +344,7 @@ func TestCloseInEveryPhase(t *testing.T) {
 				stop := make(chan struct{})
 				for _, call := range []func(){
 					func() { _ = c.Send([]byte("more")) },
-					func() { _ = c.Pair(s.b.id.Card()) },
+					func() { _ = c.Pair(s.contact.id.Card()) },
 					func() { _ = c.Stats() },
 				} {
 					callers.Go(func() {
@@ -346,7 +404,7 @@ func TestConversationsStartAndStopUnderOneIdentity(t *testing.T) {
 	if testing.Short() {
 		rounds = 3
 	}
-	eachSuiteInTurn(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshakeInTurn(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		leaktest.Goroutines(t)
 		keys := leaktest.Track(p)
 		a, b := newParty(t, keys), newParty(t, keys)

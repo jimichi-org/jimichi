@@ -69,13 +69,22 @@ type contactOf struct {
 
 func newContact(t *testing.T, s jcrypto.Suite, addr string) contactOf {
 	t.Helper()
+	kem, err := chosenKEM(provider(t, s), "suite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newContactOf(t, s, kem, addr)
+}
+
+func newContactOf(t *testing.T, s jcrypto.Suite, kem e2e.KEM, addr string) contactOf {
+	t.Helper()
 	p := provider(t, s)
 	var q [e2e.QueueSize]byte
 	if _, err := rand.Read(q[:]); err != nil {
 		t.Fatal(err)
 	}
 	q[0] |= 1
-	id, err := e2e.NewIdentity(p, addr, q)
+	id, err := e2e.NewIdentity(p, kem, addr, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,6 +257,7 @@ func TestVaultInitRefusesBeforeStretch(t *testing.T) {
 	good := newContact(t, s, addrOf("relay-5"))
 	other := newContact(t, jcrypto.SuiteGOST, addrOf("relay-5"))
 	elsewhere := newContact(t, s, addrOf("relay-4"))
+	classical := newContactOf(t, s, e2e.KEMNone, addrOf("relay-5"))
 	base := func(more ...string) []string {
 		args := append([]string{"init", "-suite", s.String(), "-mailbox", addrOf("relay-5")}, unprotected...)
 		return append(args, more...)
@@ -262,6 +272,17 @@ func TestVaultInitRefusesBeforeStretch(t *testing.T) {
 		}},
 		{"a card that does not parse", func(path string) []string { return base("-contact", "c25519:not base64", path) }},
 		{"a card of another suite", func(path string) []string { return base("-contact", other.card.String(), path) }},
+		{"a card without a KEM", func(path string) []string { return base("-contact", classical.card.String(), path) }},
+		{"a good card, then one without a KEM", func(path string) []string {
+			return base("-contact", good.card.String(), "-contact", classical.card.String(), path)
+		}},
+		{"a card with a KEM for clients without one", func(path string) []string {
+			return base("-e2e-kem", "none", "-contact", good.card.String(), path)
+		}},
+		{"an unknown KEM", func(path string) []string { return base("-e2e-kem", "mlkem768", "-contact", good.card.String(), path) }},
+		{"a KEM on GOST", func(path string) []string {
+			return append([]string{"init", "-suite", "gost", "-e2e-kem", "mlkem1024", "-mailbox", addrOf("relay-5"), "-contact", other.card.String()}, append(unprotected, path)...)
+		}},
 		{"a card of another mailbox", func(path string) []string { return base("-contact", elsewhere.card.String(), path) }},
 		{"a good card, then one of another mailbox", func(path string) []string {
 			return base("-contact", good.card.String(), "-contact", elsewhere.card.String(), path)
@@ -503,6 +524,30 @@ func TestVaultInitHoldsTheCardLineAsAPassword(t *testing.T) {
 		}
 	}
 	noVault(t, path)
+}
+
+// a flag that cannot stand is refused before the card is asked for
+func TestVaultInitChecksTheFlagsBeforeStdin(t *testing.T) {
+	stretches := useCheap(t)
+	good := newContact(t, jcrypto.SuiteC25519, addrOf("relay-5"))
+	for name, flags := range map[string][]string{
+		"an unknown suite":           {"-suite", "rsa", "-mailbox", addrOf("relay-5")},
+		"a mailbox with no port":     {"-mailbox", "relay-5"},
+		"an unknown KEM":             {"-mailbox", addrOf("relay-5"), "-e2e-kem", "mlkem768"},
+		"a KEM the suite is without": {"-suite", "gost", "-mailbox", addrOf("relay-5"), "-e2e-kem", "mlkem1024"},
+	} {
+		path := vaultAt(t)
+		stdin := &watched{Reader: strings.NewReader(good.card.String() + "\n")}
+		var out, errOut bytes.Buffer
+		args := append(append([]string{"init"}, flags...), unprotected...)
+		if err := runVault(append(args, "-contact", "-", path), stdin, &out, &errOut); err == nil {
+			t.Fatalf("%s: init passed", name)
+		}
+		if len(stdin.reads) != 0 || stretches.Load() != 0 {
+			t.Fatalf("%s: %d reads of stdin and %d stretches before the refusal", name, len(stdin.reads), stretches.Load())
+		}
+		noVault(t, path)
+	}
 }
 
 // a key the agreement refuses passes the formal checks; the volume refuses it
@@ -769,5 +814,26 @@ func TestVaultProduction(t *testing.T) {
 				t.Fatal("the generated password does not open its contact")
 			}
 		})
+	}
+}
+
+// contacts without a KEM go into a container made for clients without one, and
+// the own card has none either
+func TestVaultInitWithoutAKEM(t *testing.T) {
+	useCheap(t)
+	s := jcrypto.SuiteC25519
+	path := vaultAt(t)
+	contact := newContactOf(t, s, e2e.KEMNone, addrOf("relay-5"))
+	pw, _, err := vaultCmd("", initArgs(s, path, []string{"-e2e-kem", "none"}, contact))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := vaultCmd(pw, append(append([]string{"show", "-suite", s.String()}, unprotected...), path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err := e2e.ParseCard(strings.TrimPrefix(strings.SplitN(out, "\n", 2)[0], "card="))
+	if err != nil || card.KEM != e2e.KEMNone {
+		t.Fatalf("show gives the card %+v, %v", card, err)
 	}
 }

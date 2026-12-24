@@ -14,6 +14,7 @@ import (
 	"time"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/perf"
 	"github.com/jimichi-org/jimichi/link"
 )
@@ -89,6 +90,17 @@ func TestReportsCarryTheKEMOfTheRun(t *testing.T) {
 			if got != c.want {
 				t.Errorf("%s over %v says %q, want %q", name, c.kem, got, c.want)
 			}
+		}
+	}
+}
+
+func TestReportsNameTheEndToEndKEM(t *testing.T) {
+	if lab.E2EKEM.String() != "none" {
+		t.Fatalf("the contacts of the harness run %v: its rows no longer compare with the recorded series", lab.E2EKEM)
+	}
+	for _, v := range []any{conversationRow{}, conversationLine{}, conversationSummary{}, denyRow{}} {
+		if !slices.Contains(jsonKeys(v), "e2e_kem") {
+			t.Errorf("%T names no KEM of the end-to-end handshake", v)
 		}
 	}
 }
@@ -178,6 +190,14 @@ func TestLinesDoNotMixLinkKEMs(t *testing.T) {
 	sum := summariseConversation(talk, 0.2, 1, 0.001)
 	if len(sum.Lines) != 2 || sum.LinkKEM != "none" || sum.Lines[0].LinkKEM != "mlkem1024" || *sum.Lines[0].AUC.Median != 0.9 || sum.Lines[1].LinkKEM != "none" || *sum.Lines[1].AUC.Median != 0.6 {
 		t.Errorf("conversation: %s", encode(t, sum.Lines))
+	}
+	for i := range talk {
+		talk[i].LinkKEM, talk[i].E2EKEM = "none", kems[i]
+	}
+	sum = summariseConversation(talk, 0.2, 1, 0.001)
+	if len(sum.Lines) != 2 || sum.E2EKEM != "none" || sum.Lines[0].E2EKEM != "mlkem1024" || *sum.Lines[0].AUC.Median != 0.9 || sum.Lines[1].E2EKEM != "none" || *sum.Lines[1].AUC.Median != 0.6 ||
+		sum.Lines[0].Unflagged.E2EKEM != "mlkem1024" || sum.Lines[0].Unflagged.Runs != 1 {
+		t.Errorf("conversation over two handshakes: %s", encode(t, sum.Lines))
 	}
 
 	var timed []perfRow
@@ -306,6 +326,27 @@ func TestNamesCarryTheKEM(t *testing.T) {
 		if n := strings.Count(b.String(), " kem=mlkem1024"); n != x.n {
 			t.Errorf("%s: the link named %d times, want %d:\n%s", name, n, x.n, b.String())
 		}
+	}
+}
+
+// the KEM of the end-to-end handshake has a name of its own beside that of the
+// link: in the header, on each of the six lines and in the three tests
+func TestNamesCarryTheE2EKEM(t *testing.T) {
+	var talk []conversationRow
+	for _, r := range goldenConversationRows() {
+		r.E2EKEM = "mlkem1024"
+		talk = append(talk, r)
+	}
+	sum := summariseConversation(talk, 0.2, 3, 0.001)
+	if !slices.ContainsFunc(sum.Tests, func(ts coverTest) bool {
+		return ts.Name == "leak-cover against cover e2e_kem=mlkem1024 at 10ms"
+	}) {
+		t.Errorf("no test names the handshake: %s", encode(t, sum.Tests))
+	}
+	var b bytes.Buffer
+	printConversationSummary(&b, sum)
+	if n := strings.Count(b.String(), " e2e_kem=mlkem1024"); n != 1+6+3 || strings.Contains(b.String(), " kem=") {
+		t.Errorf("the handshake named %d times, want 10, and the link never:\n%s", n, b.String())
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/noise"
 )
 
 const testMailbox = "relay-5.jimichi.svc.cluster.local:9000"
@@ -24,13 +25,41 @@ const testMailbox = "relay-5.jimichi.svc.cluster.local:9000"
 // of the layer, refused and forged inputs included, can sign or verify
 func eachSuite(t *testing.T, run func(t *testing.T, p jcrypto.CryptoProvider)) {
 	t.Helper()
+	eachClassical(t, run)
+	t.Run("c25519-mlkem1024", func(t *testing.T) { run(t, hybrid(t)) })
+}
+
+func eachClassical(t *testing.T, run func(t *testing.T, p jcrypto.CryptoProvider)) {
+	t.Helper()
 	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
-		p, err := suite.New(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Run(s.String(), func(t *testing.T) { run(t, noSigning{CryptoProvider: p, t: t}) })
+		t.Run(s.String(), func(t *testing.T) { run(t, noSigning{CryptoProvider: withoutKEM{mustSuite(t, s)}, t: t}) })
 	}
+}
+
+func hybrid(t testing.TB) jcrypto.CryptoProvider {
+	return noSigning{CryptoProvider: mustSuite(t, jcrypto.SuiteC25519), t: t}
+}
+
+func mustSuite(t testing.TB, s jcrypto.Suite) jcrypto.CryptoProvider {
+	t.Helper()
+	p, err := suite.New(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// newIdentity makes the card of the provider it is given, so a test under this
+// one runs the classical handshake
+type withoutKEM struct{ jcrypto.CryptoProvider }
+
+func (withoutKEM) KEMInfo() jcrypto.KEMInfo { return jcrypto.KEMInfo{} }
+
+func kemOf(p jcrypto.CryptoProvider) noise.KEM {
+	if p.KEMInfo().Valid() {
+		return noise.KEMMLKEM1024
+	}
+	return noise.KEMNone
 }
 
 type tracked struct {
@@ -49,6 +78,8 @@ type trackingProvider struct {
 	hashes map[string]bool
 	keys   map[string]bool
 	plain  [][]byte
+	// the most buffers held at once
+	peak int
 }
 
 func track(p jcrypto.CryptoProvider) *trackingProvider {
@@ -63,6 +94,13 @@ func (p *trackingProvider) keep(b *secmem.Buffer, what string) *secmem.Buffer {
 		p.bufs = append(p.bufs, tracked{b, what})
 		p.keys[hex.EncodeToString(b.Bytes())] = true
 	}
+	n := 0
+	for _, t := range p.bufs {
+		if t.b.Bytes() != nil {
+			n++
+		}
+	}
+	p.peak = max(p.peak, n)
 	return b
 }
 
@@ -90,6 +128,32 @@ func (p *trackingProvider) MixKey(chain, secret *secmem.Buffer, ctx jcrypto.Cont
 func (p *trackingProvider) DeriveKey(secret *secmem.Buffer, purpose string, ctx jcrypto.Context, size int) (*secmem.Buffer, error) {
 	b, err := p.CryptoProvider.DeriveKey(secret, purpose, ctx, size)
 	return p.keep(b, purpose), err
+}
+
+func (p *trackingProvider) NoiseDH(priv *secmem.Buffer, pub []byte) (*secmem.Buffer, error) {
+	b, err := p.CryptoProvider.NoiseDH(priv, pub)
+	return p.keep(b, "dh"), err
+}
+
+func (p *trackingProvider) NoiseKDF2(chain, secret *secmem.Buffer) (*secmem.Buffer, *secmem.Buffer, error) {
+	a, b, err := p.CryptoProvider.NoiseKDF2(chain, secret)
+	p.count("kdf2")
+	return p.keep(a, "chain"), p.keep(b, "key"), err
+}
+
+func (p *trackingProvider) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	seed, pub, err := p.CryptoProvider.GenerateKEM()
+	return p.keep(seed, "seed"), pub, err
+}
+
+func (p *trackingProvider) Encapsulate(pub []byte) (*secmem.Buffer, []byte, error) {
+	k, ct, err := p.CryptoProvider.Encapsulate(pub)
+	return p.keep(k, "encapsulate"), ct, err
+}
+
+func (p *trackingProvider) Decapsulate(priv *secmem.Buffer, ct []byte) (*secmem.Buffer, error) {
+	k, err := p.CryptoProvider.Decapsulate(priv, ct)
+	return p.keep(k, "decapsulate"), err
 }
 
 func (p *trackingProvider) Hash(data ...[]byte) []byte {
@@ -329,7 +393,7 @@ func randomQueue(t testing.TB) [QueueSize]byte {
 
 func newIdentity(t testing.TB, p jcrypto.CryptoProvider) *Identity {
 	t.Helper()
-	id, err := NewIdentity(p, testMailbox, randomQueue(t))
+	id, err := NewIdentity(p, kemOf(p), testMailbox, randomQueue(t))
 	if err != nil {
 		t.Fatalf("NewIdentity: %v", err)
 	}
@@ -413,12 +477,78 @@ func wantErr(t testing.TB, what string, err, want error) {
 // kk1 stored and taken, kk2 stored and taken: both sides hold the session
 func (pr *pair) handshake(t testing.TB) {
 	t.Helper()
-	kk1 := mustHandshake(t, pr.ini)
-	pr.ini.Stored(kk1)
-	mustReceive(t, pr.resp, kk1, EventSession)
-	kk2 := mustHandshake(t, pr.resp)
-	pr.resp.Stored(kk2)
-	mustReceive(t, pr.ini, kk2, EventSession)
+	deliver(t, pr.resp, storeAll(t, pr.ini))
+	deliver(t, pr.ini, storeAll(t, pr.resp))
+}
+
+// the records of the whole handshake message s offers, each stored at once
+func storeAll(t testing.TB, s *Session) [][]byte {
+	t.Helper()
+	var recs [][]byte
+	for {
+		rec, ok := s.Handshake()
+		if !ok {
+			break
+		}
+		s.Stored(rec)
+		recs = append(recs, rec)
+	}
+	if want := s.handshakeRecords(); len(recs) != want {
+		t.Fatalf("a handshake message in %d records, want %d", len(recs), want)
+	}
+	return recs
+}
+
+func (s *Session) handshakeRecords() int {
+	if s.dh != nil {
+		return partCount
+	}
+	return 1
+}
+
+// the records of one handshake message, the last of which gives the session
+func deliver(t testing.TB, s *Session, recs [][]byte) {
+	t.Helper()
+	for i, rec := range recs {
+		want := EventPart
+		if i == len(recs)-1 {
+			want = EventSession
+		}
+		mustReceive(t, s, rec, want)
+	}
+}
+
+// the whole handshake message s offers, none of its records stored
+func message(t testing.TB, s *Session) [][]byte {
+	t.Helper()
+	recs := make([][]byte, s.handshakeRecords())
+	for i := range recs {
+		recs[i] = mustHandshake(t, s)
+	}
+	return recs
+}
+
+// the records of a handshake message up to the first refused one
+func feed(t testing.TB, s *Session, recs [][]byte) error {
+	t.Helper()
+	for i, rec := range recs {
+		ev, err := s.Receive(rec)
+		if err != nil {
+			return err
+		}
+		if last := i == len(recs)-1; last != (ev.Kind == EventSession) {
+			t.Fatalf("record %d of %d gave event %d", i, len(recs), ev.Kind)
+		}
+	}
+	return nil
+}
+
+// the buffers of an initiator that waits for kk2, the identity key included
+func (s *Session) waitingBuffers() int {
+	if s.dh != nil {
+		return 5
+	}
+	return 3
 }
 
 // the initiator's first record confirms the session at the responder
@@ -466,7 +596,10 @@ type view struct {
 	Asked                          bool
 	StoredAt                       time.Time
 	Fetches                        int
-	Offer, Accepted, SID           []byte
+	Accepted, SID                  []byte
+	Offer                          offer
+	EI                             []byte
+	Parts, Taken                   assembly
 	SendSlots, RecvSlots           []byte
 	SendReady                      bool
 	SendN, RecvN, RecvOpened       uint64
@@ -476,13 +609,16 @@ type view struct {
 
 func (s *Session) view() view {
 	v := view{State: s.State(), Epoch: s.Epoch()}
-	v.Offer, _ = s.Handshake()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v.Established, v.Confirmed, v.Stale = s.established, s.confirmed, s.stale
-	v.NeedsRecord, v.HSStored, v.Pending = s.needsRecord, s.hsStored, s.hs != nil
+	v.NeedsRecord, v.HSStored, v.Pending = s.needsRecord, s.offer.done, s.hs != nil
+	v.Offer, v.EI = s.offer, bytes.Clone(s.eI)
+	v.Offer.recs = slices.Clone(s.offer.recs)
+	v.Parts, v.Taken = s.parts, s.taken
+	v.Parts.msg = bytes.Clone(s.parts.msg)
 	v.Asked = s.asked
-	v.StoredAt, v.Fetches = s.storedAt, s.fetches
+	v.StoredAt, v.Fetches = s.offer.storedAt, s.fetches
 	v.Accepted, v.SID = bytes.Clone(s.accepted), bytes.Clone(s.sid)
 	if s.send.slots != nil {
 		v.SendSlots = bytes.Clone(s.send.slots.Bytes())

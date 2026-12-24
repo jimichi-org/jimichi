@@ -89,7 +89,7 @@ func newPeer(p jcrypto.CryptoProvider, anchor string, relays []relayPublic) (pr 
 	if err != nil {
 		return pr, err
 	}
-	if pr.id, err = e2e.NewIdentity(p, relays[len(relays)-1].Address, queue); err != nil {
+	if pr.id, err = e2e.NewIdentity(p, e2e.KEMNone, relays[len(relays)-1].Address, queue); err != nil {
 		return pr, err
 	}
 	chain, err := verifiedChain(p, anchor, relays)

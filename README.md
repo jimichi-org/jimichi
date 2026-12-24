@@ -104,7 +104,7 @@ An observer counts frames where a flow enters the chain and on the last link bet
 
 Neighbours agree on a link key with X25519 and ML-KEM-1024 together. Whoever records the link today has to break both to open it later, under the assumptions of [CRYPTO](docs/en/CRYPTO.md). This is about the recording alone: a memory image of a node taken soon after can open it, and there is no ready proof of these exact patterns.
 
-This covers the link handshake of the default suite only. Circuit setup, the end-to-end layer and signatures are still classical, and the cost of the hybrid handshake is not measured.
+The end-to-end handshake of two `-peer` clients is hybrid in the same way: it covers the content of a recorded conversation, not the fact of it. All this is the default suite only. Circuit setup, signatures and the GOST suite are still classical, and the cost of the hybrid handshakes is not measured.
 
 <a id="running-the-testbed"></a><a id="requirements"></a>
 

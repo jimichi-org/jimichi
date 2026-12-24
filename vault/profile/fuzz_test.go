@@ -36,12 +36,16 @@ func FuzzParse(f *testing.F) {
 		if s == jcrypto.SuiteGOST {
 			size = 64
 		}
-		card := e2e.Card{Suite: s, Mailbox: testMailbox, Queue: [e2e.QueueSize]byte{1}, Static: bytes.Repeat([]byte{9}, size)}
+		card := e2e.Card{Suite: s, KEM: kemOf(p), Mailbox: testMailbox, Queue: [e2e.QueueSize]byte{1}, Static: bytes.Repeat([]byte{9}, size)}
 		good := versioned(card)
 		f.Add(i == 1, good)
 		f.Add(i == 0, good)
 		f.Add(i == 1, append(bytes.Clone(good), 0))
 		f.Add(i == 1, append([]byte{version + 1}, good[1:]...))
+		if card.KEM != e2e.KEMNone {
+			card.KEM = e2e.KEMNone
+			f.Add(i == 1, versioned(card))
+		}
 	}
 	pw := password(f, "fuzz")
 	dir, made := memoryDir(f), 0
@@ -75,7 +79,7 @@ func FuzzParse(f *testing.F) {
 			return
 		}
 		defer pr.Close()
-		if !bytes.Equal(versioned(pr.Contact), content) || pr.Contact.Suite != p.Suite() || pr.Card.Mailbox != pr.Contact.Mailbox {
+		if !bytes.Equal(versioned(pr.Contact), content) || pr.Contact.Suite != p.Suite() || pr.Card.KEM != pr.Contact.KEM || pr.Card.Mailbox != pr.Contact.Mailbox {
 			t.Fatalf("%x is read as %+v", content, pr.Contact)
 		}
 	})

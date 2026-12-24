@@ -137,9 +137,10 @@ func lockedPages(t *testing.T) int {
 	return 0
 }
 
-// the share of a session in minPeerMemlock is 8 pages, the identity apart: the
-// two trees it holds and 5 of the handshake that replaces it, 6 on GOST. A
-// descent adds 3 to the trees, so it is never the peak
+// the share of a session in minPeerMemlock, the identity apart: the two trees it
+// holds and 5 of the handshake that replaces it, 6 on GOST and 8 in the hybrid
+// one. The initiator of that one takes 9, but has no trees by then. A descent
+// adds 3 to the trees, so it is never the peak
 func TestSessionPeakOfLockedPages(t *testing.T) {
 	if !lockingIsBounded(t) {
 		t.Skip("locked memory is not bounded by RLIMIT_MEMLOCK here")
@@ -155,10 +156,20 @@ func TestSessionPeakOfLockedPages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
-		t.Run(s.String(), func(t *testing.T) {
-			p := provider(t, s)
-			a, b := newPeerID(t, p, testMailbox), newPeerID(t, p, testMailbox)
+	for _, c := range []struct {
+		suite jcrypto.Suite
+		kem   e2e.KEM
+		// what the initiator holds while it waits for kk2: e_I and ck, with a KEM
+		// a message key and the seed as well
+		waiting, want int
+	}{
+		{jcrypto.SuiteC25519, e2e.KEMNone, 2, 7},
+		{jcrypto.SuiteC25519, e2e.KEMMLKEM1024, 4, 10},
+		{jcrypto.SuiteGOST, e2e.KEMNone, 2, 8},
+	} {
+		t.Run(c.suite.String()+"/"+c.kem.String(), func(t *testing.T) {
+			p := provider(t, c.suite)
+			a, b := newPeerIDOf(t, p, c.kem, testMailbox), newPeerIDOf(t, p, c.kem, testMailbox)
 			if bytes.Compare(a.card.Static, b.card.Static) > 0 {
 				a, b = b, a
 			}
@@ -181,12 +192,25 @@ func TestSessionPeakOfLockedPages(t *testing.T) {
 				must(err)
 				return ini, resp
 			}
+			// the message of from goes to the other side up to its last record
+			message := func(from, to *e2e.Session) (last []byte) {
+				records := 1
+				if c.kem != e2e.KEMNone {
+					records = 5
+				}
+				for i := range records {
+					rec, _ := from.Handshake()
+					if last = rec; i < records-1 {
+						_, err := to.Receive(rec)
+						must(err)
+					}
+				}
+				return last
+			}
 			shake := func(ini, resp *e2e.Session) {
-				kk1, _ := ini.Handshake()
-				_, err := resp.Receive(kk1)
+				_, err := resp.Receive(message(ini, resp))
 				must(err)
-				kk2, _ := resp.Handshake()
-				_, err = ini.Receive(kk2)
+				_, err = ini.Receive(message(resp, ini))
 				must(err)
 			}
 			receive := func(s *e2e.Session, rec []byte) func() error {
@@ -210,8 +234,7 @@ func TestSessionPeakOfLockedPages(t *testing.T) {
 				}},
 				{"kk1 taken", 0, func() func() error {
 					ini, resp := fresh()
-					kk1, _ := ini.Handshake()
-					return receive(resp, kk1)
+					return receive(resp, message(ini, resp))
 				}},
 				{"kk1 taken over a stale session", 2, func() func() error {
 					ini, resp := fresh()
@@ -219,17 +242,13 @@ func TestSessionPeakOfLockedPages(t *testing.T) {
 					resp.Fetched()
 					again, err := session(a, b)
 					must(err)
-					kk1, _ := again.Handshake()
-					return receive(resp, kk1)
+					return receive(resp, message(again, resp))
 				}},
-				// e_I and ck
-				{"kk2 taken", 2, func() func() error {
+				{"kk2 taken", c.waiting, func() func() error {
 					ini, resp := fresh()
-					kk1, _ := ini.Handshake()
-					_, err := resp.Receive(kk1)
+					_, err := resp.Receive(message(ini, resp))
 					must(err)
-					kk2, _ := resp.Handshake()
-					return receive(ini, kk2)
+					return receive(ini, message(resp, ini))
 				}},
 				{"the first seal, its leaf not prepared", 2, func() func() error {
 					ini, resp := fresh()
@@ -252,8 +271,8 @@ func TestSessionPeakOfLockedPages(t *testing.T) {
 			for _, s := range open {
 				s.Close()
 			}
-			if want := map[jcrypto.Suite]int{jcrypto.SuiteC25519: 7, jcrypto.SuiteGOST: 8}[s]; peak != want {
-				t.Fatalf("a session peaks at %d pages, want %d", peak, want)
+			if peak != c.want {
+				t.Fatalf("a session peaks at %d pages, want %d", peak, c.want)
 			}
 		})
 	}

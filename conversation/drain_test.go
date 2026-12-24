@@ -9,13 +9,15 @@ import (
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
+	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/mailbox"
 )
 
 func drain(d int) func(*Config) { return func(c *Config) { c.DrainEvery = d } }
 
 // what the mailbox sees of one request: the side, the tick, the tag, whether
-// it puts, the kind of the record, the number in the header of a data record,
+// it puts, the kind of the record, the number in the header of a data record or
+// of a part of a handshake,
 // and the status of the reply; the rest is ciphertext or an ephemeral key
 type seen struct {
 	side   string
@@ -59,8 +61,11 @@ func watch(n *testNet, a, b *testPeer) (*[]seen, *int) {
 			s := seen{side: side, tick: n.tick, tag: req.Tag, put: req.Puts(), status: rep.Status}
 			if s.put {
 				s.kind = req.Record[0]
-				if s.kind == 0x03 {
+				switch {
+				case s.kind == 0x03:
 					copy(s.number[:], req.Record[1:5])
+				case kemOf(n.p) != e2e.KEMNone:
+					s.number[0] = req.Record[partNumberAt]
 				}
 			}
 			log = append(log, s)
@@ -204,7 +209,7 @@ func sameView(t *testing.T, quiet, talk []seen) {
 // messages or not, the record numbers in the headers included; with the
 // schedule a request puts exactly when its tag is not 3 modulo 4
 func TestTheMailboxSeesTheSameWithAndWithoutMessages(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshake(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		quiet, talk := mailboxView(t, p, false, false), mailboxView(t, p, true, false)
 		sameView(t, quiet, talk)
 		// from the first data record of a side on, its requests put exactly
@@ -229,7 +234,7 @@ func TestTheMailboxSeesTheSameWithAndWithoutMessages(t *testing.T) {
 // the same with b away for 40 ticks: its queue fills, a's puts are refused
 // and a puts its probe as copies, and the view is the same with messages
 func TestTheMailboxSeesTheSameInStallMode(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshake(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		sameView(t, mailboxView(t, p, false, true), mailboxView(t, p, true, true))
 	})
 }
@@ -492,7 +497,7 @@ func TestASilentCircuitWithABacklogKeepsTheSession(t *testing.T) {
 // kk1 offered on a slot waits out the slot and goes on the next request,
 // and the slot seals nothing before the session
 func TestAHandshakeRecordWaitsOutASlot(t *testing.T) {
-	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+	eachHandshake(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		n := newNet(t, p, nil)
 		pi, pr := parties(t, p)
 		a := n.join("a", pi, 1, 1, drain(4))

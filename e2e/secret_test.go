@@ -23,6 +23,33 @@ func (w *secretWatch) DeriveKey(secret *secmem.Buffer, purpose string, ctx jcryp
 	return w.CryptoProvider.DeriveKey(secret, purpose, ctx, size)
 }
 
+// the KDF and the KEM of the hybrid handshake count as derivations
+func (w *secretWatch) note() {
+	w.mu.Lock()
+	w.derive = append(w.derive, secmem.SecretActive())
+	w.mu.Unlock()
+}
+
+func (w *secretWatch) NoiseKDF2(chain, secret *secmem.Buffer) (*secmem.Buffer, *secmem.Buffer, error) {
+	w.note()
+	return w.CryptoProvider.NoiseKDF2(chain, secret)
+}
+
+func (w *secretWatch) GenerateKEM() (*secmem.Buffer, []byte, error) {
+	w.note()
+	return w.CryptoProvider.GenerateKEM()
+}
+
+func (w *secretWatch) Encapsulate(pub []byte) (*secmem.Buffer, []byte, error) {
+	w.note()
+	return w.CryptoProvider.Encapsulate(pub)
+}
+
+func (w *secretWatch) Decapsulate(priv *secmem.Buffer, ct []byte) (*secmem.Buffer, error) {
+	w.note()
+	return w.CryptoProvider.Decapsulate(priv, ct)
+}
+
 func (w *secretWatch) NewAEAD(key *secmem.Buffer) (jcrypto.AEAD, error) {
 	w.mu.Lock()
 	w.aead = append(w.aead, secmem.SecretActive())
@@ -128,6 +155,19 @@ func TestHandshakeUnderSecret(t *testing.T) {
 		}
 		if _, ok := ini.Handshake(); !ok {
 			t.Fatal("no handshake record after Tick")
+		}
+
+		resp := newSession(t, w, idR, idI.Card(), Options{})
+		kk1 := message(t, ini)
+		w.take()
+		deliver(t, resp, kk1)
+		kk2 := message(t, resp)
+		if derive, _ = w.take(); len(derive) == 0 || !allEqual(derive, want) {
+			t.Fatalf("kk1 at the responder: %v, want some, all under Secret %v", derive, want)
+		}
+		deliver(t, ini, kk2)
+		if derive, _ = w.take(); len(derive) == 0 || !allEqual(derive, want) {
+			t.Fatalf("kk2 at the initiator: %v, want some, all under Secret %v", derive, want)
 		}
 	})
 }
