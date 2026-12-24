@@ -603,9 +603,11 @@ Handling one request:
 - A queue lives as long as its owner fetches. It is held while its last fetch, or its creation
   for a queue not fetched yet, is within the TTL, whether or not the circuit that did it is still
   open. Nobody evicts a held queue.
-- A circuit is bound to one fetch queue and one put queue for its whole life, so it holds at most
-  two. A put does not extend the hold. The cost of holding N queues depends on how long the
-  circuits stay open:
+- A circuit is bound to one fetch queue and one put queue for as long as it sends a request at least
+  once per TTL; a cover cell is not a request. After a TTL without one the sweep removes the binding,
+  and the next request may name other queues. Neither of the earlier two is held by then, so a circuit
+  holds at most two at a time. A put does not extend the hold. The cost of holding N queues depends on
+  how long the circuits stay open:
   - A circuit that closes after its requests holds the queue its put created for a TTL from the
     creation and the queue it fetched for a TTL from its last fetch, after it closes as well. N
     queues take about N/2 circuit setups per TTL. Every node limits setups per source address, the
@@ -615,12 +617,16 @@ Handling one request:
   - A circuit that stays open holds its fetch queue as long as it lives: every fetch restarts the
     TTL and every request restarts the idle timeout of the circuit (-idle-timeout, 5 min; padding
     does not count), so one request per 5 min keeps both until -circuit-lifetime, 24 h. A queue
-    its put created is held for a TTL from the creation and after that only by fetches. N queues
-    take N open circuits with one request per TTL each, that is N setups per 24 h. At the mailbox
+    its put created is held for a TTL from the creation and after that only by fetches; the next
+    sweep removes it, and one more put of the same circuit creates it again. So a circuit holds two
+    queues, one of them with a gap of up to 30 s per TTL in which it can be evicted, and N queues
+    take about N/2 open circuits with about two requests per TTL each, that is N/2 setups per 24 h.
+    At the mailbox
     every open circuit is one inbound link: at most 32 from one preceding relay and 512 in all
     (-max-links-per-source, -max-links), shared with the honest circuits.
 - The binding table is bounded; when it is full, the binding seen least recently is evicted. An
-  evicted honest circuit binds again to the same identifiers.
+  evicted honest circuit binds again to the same identifiers; another one may name two more queues
+  while the first two are still held.
 - Every 30 s the expired records, the empty queues not fetched within the TTL and the bindings
   not seen for longer than the TTL are removed.
 - Removal on fetch is the acknowledgement: there is no second delivery. A node restart loses
@@ -646,6 +652,14 @@ Handling one request:
 | queues | -mailbox-queues | 1024 |
 | records in all | -mailbox-records | 16384, 6.1 MiB of records |
 | circuit bindings | none | 4096 |
+
+-mailbox-records is at least -mailbox-queues x -mailbox-depth, or the node does not start: with less,
+full queues of others would use up the records, and a put into a queue its owner fetches from would
+be refused with 10. Whoever raises the depth or the number of queues raises the records with it, and
+the memory limit of the node too: it has to cover the records at 392 bytes each with room for the
+collector, which by default lets the heap grow to about twice the live data. A node killed for memory
+loses every queue and comes back with a new identity. The other way to satisfy the rule is a lower
+-mailbox-queues: a depth of 256 with 64 queues fits the default 16384 records.
 
 The mailbox sees both queues of every circuit, the time of each request and the outcome of each
 put, so it links the two circuits of one conversation. It cannot read the records.
@@ -899,6 +913,14 @@ Rebuild:
 - The end of a circuit: the far side closed it, the client refused a reply, a send failed, or the
   oldest request has waited for its reply longer than 10 s (then the driver closes the circuit
   itself).
+- The driver closes over the reply timeout only when the same request is late on a second tick, at least half
+  a period after the first. A process that stood still for 10 s (SIGSTOP, a frozen container) finds its
+  requests late while the replies wait in the socket, and the mailbox no longer has the records in them.
+- After a failed send the replies that came before the end of the circuit are taken first, for at most half a
+  period.
+- A send waits at most 5 s for an entry that does not read (client.DefaultWriteTimeout); then it fails. The
+  loop of the conversation stands in the send meanwhile, so the wait is half the reply timeout. The end of
+  the conversation does not wait for it: Close closes the circuit from the goroutine of its caller.
 - Unanswered requests get the outcome "unknown". The session goes on offering its handshake record: the
   bytes cannot be made again without a new epoch. Data records stay too when nothing shows but a close,
   and go on as copies until the keepalive (Unknown outcome). Otherwise, that is with CoverPuts whatever
@@ -942,7 +964,9 @@ Rebuild:
   mirror from it, first the same chain, and new middle hops to the same mailbox only when that
   chain cannot be dialled, at most 2 times per process (section "Choice of the chain"). The
   session, the identity, the fetch capability, the pin and the outbox live for the whole
-  conversation, and a rebuild leaves them alone.
+  conversation, and a rebuild leaves them alone. Dial takes a context that ends with the conversation: a
+  request to the mirror, a connection or a link handshake under way stops at once, so the end of the
+  conversation waits for none of their timeouts.
 - A pause of 1 s before the first attempt, and the pause doubles after each failure, up to 60 s.
   A circuit whose cell cannot carry a request is a failure.
 - The conversation ends when the rebuild fails for 10 min, when three circuits ended in a reply
@@ -959,31 +983,32 @@ Parameter rule:
   1.33 s for 4; on average 2.5-2.8 periods, about 0.5 s.
 - The window must cover the maximum: W x rate > (2h - 1) x node period. At W = 16 and a rate of
   200 ms that is 3.2 s.
-- The reply timeout of 10 s is 7 times the maximum. Within it fewer than 256 requests are in
-  flight, and that many replies fit the queue in front of the driver, so no reply is lost before
-  it is matched.
+- The reply timeout of 10 s is 7 times the maximum. At most 256 requests are in flight, the one of the
+  tick that finds the oldest late included. That many replies fit the queue in front of the driver, so no
+  reply is lost before it is matched; with 256 in flight the circuit ends on the first tick that finds the
+  oldest late and does not wait for a second one.
 - A silent circuit loses up to one record per request until the reply timeout. No backlog is needed:
-  with cover puts the peer adds a record on almost every tick. The gap is up to 10 s / rate records,
-  50 at 200 ms and 255 at 39.22 ms, plus those refused since the last record that opened. It does
+  with cover puts the peer adds a record on almost every tick. The gap is up to 10 s / rate + 1 records,
+  51 at 200 ms and 256 at 39.22 ms, plus those refused since the last record that opened. It does
   not break the session, whatever earlier circuits lost; the records handed out are gone.
 - A silent circuit must be replaced before the peer goes stale. The longest pause in the records of one
   side around one such circuit, B being the mirror, the connection and the setup of the new one:
 
 ```
-G = keepalive + reply timeout + first pause + B + 4 rate        4 rate: rounding up to a tick
+G = keepalive + reply timeout + first pause + B + 5 rate        5 rate: rounding up to a tick, the second late tick
 G + 2 rate <= staleness                                         2 rate: rounding of the fetch count, the phase of a fetch
-30 + 10 + 1 + B + 6 rate <= 90                                  rate = 3 s: B <= 31 s
+30 + 10 + 1 + B + 7 rate <= 90                                  rate = 3 s: B <= 28 s
 ```
 
 - Without CoverPuts copies add no term to the rule, however many records wait and however long the round trip
   is: they end at the keepalive. The first tick after it finds a place in the window, but there may be no
   circuit; that lasts the pause and B, and G has both.
 - The rule takes the requests to pass at once. A node that holds back the request with the new record adds
-  less than the reply timeout, since the circuit ends by then: at a rate of 3 s that leaves B <= 21 s.
+  less than the reply timeout, since the circuit ends by then: at a rate of 3 s that leaves B <= 18 s.
 - Hence the upper bound of the rate: staleness / 30, which is 3 s. The connection and the link handshake
   take up to 10 + 10 s and the mirror comes on top, so 5 s would leave nothing to spare. Failed rebuilds
   with their pauses are outside the rule. So is -jitter: it holds back the puts of one side and the
-  fetches of the other, each by less than a period, so with a jitter close to 3 s B <= 25 s. The
+  fetches of the other, each by less than a period, so with a jitter close to 3 s B <= 22 s. The
   driver checks this bound only: a caller that sets another keepalive or reply timeout checks the whole
   rule itself.
 - A drain slot takes no record number, so the drain adds nothing to the gap.
@@ -1045,13 +1070,13 @@ circuits. One contact, one circuit and one queue per process.
 | -vault | empty | the container file the identity comes from (subsection "The -peer client with a container") |
 
 Refused with code 2 before any network request and before the identity is made: no -mailbox or a mailbox not
-among -nodes; -hops below 2; -mode other than fixed; -cover above 0; -rate below 39.22 ms (at most 255
-requests, one fewer than the reply buffer of 256, may be in flight during the 10 s wait for a reply) or
-above 3 s (a silent circuit must be replaced before the contact goes stale); -jitter not below -rate; -admin
-not a loopback IP literal; -message longer than 363 bytes; -drain-every other than 0, 4, 8 or 16, or not 0
-with -cover-puts=false; -e2e-kem mlkem1024 on GOST; -handshake-timeout below 40 x -rate with a KEM; with
--fixed-chain a node at place -hops that is not the mailbox; any other error of the flags, the node list and
-the anchor.
+among -nodes; -hops below 2; -mode other than fixed; -cover other than 0; -rate below 39.22 ms (at most
+255 requests, one fewer than the reply buffer of 256, may be in flight during the 10 s wait for a reply)
+or above 3 s (a silent circuit must be replaced before the contact goes stale); -jitter not below -rate;
+-admin not a loopback IP literal; -message longer than 363 bytes; -drain-every other than 0, 4, 8 or 16,
+or not 0 with -cover-puts=false; -e2e-kem mlkem1024 on GOST; -handshake-timeout below 40 x -rate with a
+KEM; with -fixed-chain a node at place -hops that is not the mailbox; an argument that is not a flag,
+named by its place and not repeated; any other error of the flags, the node list and the anchor.
 
 Start order:
 
@@ -1071,9 +1096,11 @@ Start order:
 4. Exactly one line `card_hash=<64 hex>`, before any network request. The card itself never goes
    to the log: stdout reaches the kubelet logs on the disk of the node, and whoever holds the card
    can put into the owner's queue and push out the contact's puts.
-5. The first circuit to the mailbox. A refusal: the line `refusing to build the circuit: <class>`
-   and code 1. Success: the line `circuit of N hops among M listed nodes to the mailbox, request
-   period R, link_kem=K, e2e_kem=K`.
+5. The first circuit to the mailbox, built in a goroutine of its own while the client waits for it or for
+   SIGTERM: up to 30 attempts at the mirror, about 200 s in all over an entry that does not answer. SIGTERM:
+   the line `shutting down`, the build stops at once and leaves no circuit, and code 0. A
+   refusal: the line `refusing to build the circuit: <class>` and code 1. Success: the line
+   `circuit of N hops among M listed nodes to the mailbox, request period R, link_kem=K, e2e_kem=K`.
 6. The conversation, then the admin listener and the line `admin listening on <address>`.
 
 The contact card, binary form version 1 (no KEM) and version 2 (with a KEM, c25519 only):
@@ -1101,6 +1128,9 @@ The admin port (a body of at most 1 KiB, headers within 5 s):
 |---|---|
 | GET /card | the text of the own card and a newline |
 | PUT /contact | pins the contact's card, the body is its text |
+
+A request is served only when its Host is a loopback IP literal or localhost, with any port, and it
+carries no Origin header. Any other gets 403 before every check below, in the stopped state too.
 
 The order of the checks of PUT /contact:
 
@@ -1154,9 +1184,9 @@ The log:
 Card hashes appear only in the lines with card_hash. No line holds a key, a card, F, the text of a
 message or a node address.
 
-Exit codes: 0 on SIGTERM; 1 when the rebuild has failed for 10 min or on another failure; 2 when
-the flags do not pass the check; 3 when three circuits within 10 min ended in a refused reply. A
-changed card gives no exit.
+Exit codes: 0 on SIGTERM, before the first circuit and during a rebuild too; 1 when the rebuild has
+failed for 10 min or on another failure; 2 when the flags do not pass the check; 3 when three circuits
+within 10 min ended in a refused reply. A changed card gives no exit.
 
 ### The -peer client with a container
 
@@ -1211,9 +1241,10 @@ States:
 | PUT /contact | 503 | 503 | 503 `the volume is opening` | the write below | the pinned card 204, another one 409 and the stop | the pinned card 500 `vault: not written: sync`, another one 409 and the stop |
 | GET /status | 503 | 503 | 503 `the volume is opening` | JSON below | JSON below | JSON below |
 
-In the stopped state every request gets 409, while leaving 503 `shutting down`. The texts
-of the 4xx and 5xx answers are fixed classes and never the text of an error: the vault errors name
-the path. A body over the bound gets 413.
+The rule on Host and Origin of the admin port (subsection "The -peer client") comes first here too. In
+the stopped state every request gets 409, while leaving 503 `shutting down`. The texts of the 4xx and
+5xx answers are fixed classes and never the text of an error: the vault errors name the path. A body
+over the bound gets 413.
 
 The body of PUT /vault/init, at most 2 KiB:
 
@@ -1281,8 +1312,8 @@ flight gets 429.
 
 SIGTERM in the stretch of an init with a card writes no container after it: the init answers
 `shutdown, no container`. A stretch longer than the 2 s of Shutdown loses that answer, since the
-listener closes before it; the next start is locked without a file. A first circuit that is built
-within 2 s after SIGTERM is closed before the exit; a later one is left to the end of the process.
+listener closes before it; the next start is locked without a file. SIGTERM stops the build of the
+first circuit at once, and one that is ready by then is closed before the exit.
 
 The time of an open: the answer waits for the first circuit, and the mirror of the entry takes up
 to 30 attempts of 5 s each with a pause of 1 s, about 180 s, plus the dial and the link handshakes,
@@ -1577,6 +1608,29 @@ Circuit teardown:
   replies, the later reply passes every node and only the client refuses it, as `out of turn`,
   with code 3.
 
+A client without -peer:
+
+- A message is a 4-byte number and the text of -message, so three hops leave 440 bytes for the text.
+  An echo exit sends both back, and a reply counts for the message whose number and text it carries:
+  a late one gives the time of its own message and is not taken for the answer to a later one.
+- A message waits for its reply for 5 s and one -jitter, with -mode fixed for 5 s, one -rate and two
+  -jitter, since it leaves in a slot of the schedule. After that comes the line
+  `no reply within <time>` and the next message.
+- With -count 0 it sends until the circuit ends. Any other exit than -exit echo sends nothing back
+  that answers a message, so a run of -count messages through it ends with code 1.
+
+| Code | When |
+|---|---|
+| 0 | all -count messages were sent and each got its reply |
+| 1 | some message got no reply, with the line `N of M messages got no reply`; the circuit was not built or ended, except as in code 3; any other failure |
+| 2 | the command line does not pass the checks, before any network request |
+| 3 | the client closed the circuit itself over a reply or a frame |
+
+Code 2 is for an argument that is not a flag, named by its place and not repeated; -mode other than
+immediate or fixed; -mode fixed with a -rate not above 0 or with a -cover, since the schedule sends no
+cells but its own; a negative -cover, -jitter, -count, -interval or -missing; a -message that does
+not fit the chain; -vault without -peer; any other error of the flags, the node list and the anchor.
+
 ## Node limits
 
 Every limit in the table below is a node parameter with a default, except the fixed 5 s towards
@@ -1663,6 +1717,10 @@ set to -1 itself.
   counted (refused_info). A request header over 8 KiB, a fixed 4 KiB and the 4 KiB net/http reads
   past it, gets status 431 and its connection is closed. The admin port listens on loopback only and
   has no such limits.
+- The admin port serves a request only when its Host is a loopback IP literal or localhost, with any
+  port, and it carries no Origin header; any other gets 403. A request through a port-forward has to
+  name the loopback address the forward listens on. The info port takes any Host, and so does -stats
+  of a node without -auth on an address off the loopback.
 - Refusals and expired deadlines are added to the aggregated counters, without addresses or
   identifiers.
 - A node ends with status 2, before it makes a key, on a command line with an argument that is not
@@ -2465,8 +2523,10 @@ statistical conditions and model-release limits.
 | wire | cell format, layers, counter order | crypto, crypto/secmem |
 | link | link encryption between neighbours, the KEM of the link, frames of one size | crypto, crypto/secmem, noise, pki, wire |
 | pki | certificate, descriptor and request of a node, roster and mirror formats, issuing and checking, descriptor consistency rules and the proof of inconsistency | crypto, crypto/secmem, wire |
+| internal/cmdline | the check of cmd/relay and cmd/client for an argument that is not a flag | standard library |
 | internal/fetch | reading bundles and the mirror from an info port | pki |
 | internal/leaktest | what tests of teardown count: goroutines, key buffers, ciphers, memory the kernel holds locked; imported by tests only | crypto, crypto/secmem |
+| internal/loopback | the rule on Host and Origin of the admin ports | standard library |
 | internal/sandbox | Landlock and the seccomp filter of a node, the levels of -sandbox | x/sys/unix |
 | internal/verify | node bundle checks over pki: the client reads every bundle of its entry's mirror on its own (one that fails counts as not served), applies the mirror rule and draws the other hops among those that pass; a node takes a peer's link key and identity only from a verified bundle; the record of a node's statements, mirrors carrying proofs, refused nodes counted apart from -missing. One implementation for cmd/client and cmd/relay, against which a lab test checks the chain sampler | client, crypto, pki, relay |
 | relay | relay node, sending on its own clock | crypto, crypto/secmem, link, pki, wire |

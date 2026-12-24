@@ -375,8 +375,8 @@ func executeConversation(cfg Config) (*Run, error) {
 	for pos, i := range cr.DialOrder {
 		s := sides[i]
 		time.Sleep(time.Duration(phases.Int63n(int64(s.rate))))
-		dial := func() (conversation.Circuit, error) {
-			cl, err := client.Dial(client.Config{
+		dial := func(ctx context.Context) (conversation.Circuit, error) {
+			cl, err := client.DialContext(ctx, client.Config{
 				Provider: provider,
 				Chain:    chain,
 				Jitter:   cfg.Jitter,
@@ -404,7 +404,7 @@ func executeConversation(cfg Config) (*Run, error) {
 				return nil, fmt.Errorf("client %d: %w", i, err)
 			}
 		}
-		first, err := dial()
+		first, err := dial(context.Background())
 		if err != nil {
 			return nil, fmt.Errorf("client %d: %w", i, err)
 		}

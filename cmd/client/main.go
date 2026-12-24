@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/e2e"
+	"github.com/jimichi-org/jimichi/internal/cmdline"
 	"github.com/jimichi-org/jimichi/internal/fetch"
 	"github.com/jimichi-org/jimichi/internal/verify"
 	"github.com/jimichi-org/jimichi/link"
@@ -34,7 +37,8 @@ const (
 	fetchPause    = time.Second
 )
 
-// 1 is any other failure and 2 is what the flag package exits with
+// 1 is any other failure and exitFlags, what the flag package exits with, a
+// command line that does not pass the checks
 const exitRefused = 3
 
 var errTooFew = errors.New("too many listed nodes left out by the entry or not passing the check")
@@ -47,8 +51,8 @@ func main() {
 	message := flag.String("message", "hello from the chain", "payload to send")
 	count := flag.Int("count", 1, "how many messages to send, 0 for endless; with -peer the process goes on fetching and answering after the last")
 	interval := flag.Duration("interval", time.Second, "pause between messages; with -peer 0 sends none")
-	cover := flag.Duration("cover", 0, "cover traffic added on top of payload, 0 disables it")
-	mode := flag.String("mode", "immediate", "immediate or fixed: fixed sends one cell per tick and a payload takes a cover slot")
+	cover := flag.Duration("cover", 0, "with -mode immediate: cover traffic added on top of payload, 0 disables it")
+	mode := flag.String("mode", modeImmediate, "immediate or fixed: fixed sends one cell per tick and a payload takes a cover slot")
 	rate := flag.Duration("rate", 200*time.Millisecond, "cell period in fixed mode, the request period with -peer")
 	jitter := flag.Duration("jitter", 0, "random delay added before each cell")
 	suiteName := flag.String("suite", suite.Default.String(), "primitive suite: gost or c25519, must match the nodes")
@@ -72,27 +76,38 @@ func main() {
 	flag.Parse()
 
 	logger := log.New(os.Stdout, "", log.LstdFlags|log.LUTC)
+	refuse := func(err error) {
+		logger.Print(err)
+		os.Exit(exitFlags)
+	}
+	if err := cmdline.Stray(flag.CommandLine, os.Args[1:]); err != nil {
+		refuse(err)
+	}
 
 	if *vaultPath != "" && !*peer {
 		logger.Print("-vault: only a -peer client holds a container")
 		os.Exit(exitFlags)
 	}
+	flags := peerFlags{
+		nodes: *nodes, mailbox: *mailboxAddr, admin: *admin, infoPort: *infoPort,
+		suite: *suiteName, linkKEM: *linkKEM, e2eKEM: *e2eKEM, keymem: *keymem, ca: *ca, mode: *mode, message: *message,
+		hops: *hops, count: *count, missing: *missing, drainEvery: *drainEvery,
+		fixed: *fixed, auth: *auth, consistency: *consistency, harden: *harden, coverPuts: *coverPuts, respond: *respond,
+		rate: *rate, jitter: *jitter, cover: *cover, interval: *interval,
+		skew: *skew, handshakeTimeout: *handshakeTimeout, vault: *vaultPath,
+	}
 	if *peer {
 		stop := make(chan os.Signal, 1)
 		signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-		os.Exit(runPeer(peerFlags{
-			nodes: *nodes, mailbox: *mailboxAddr, admin: *admin, infoPort: *infoPort,
-			suite: *suiteName, linkKEM: *linkKEM, e2eKEM: *e2eKEM, keymem: *keymem, ca: *ca, mode: *mode, message: *message,
-			hops: *hops, count: *count, missing: *missing, drainEvery: *drainEvery,
-			fixed: *fixed, auth: *auth, consistency: *consistency, harden: *harden, coverPuts: *coverPuts, respond: *respond,
-			rate: *rate, jitter: *jitter, cover: *cover, interval: *interval,
-			skew: *skew, handshakeTimeout: *handshakeTimeout, vault: *vaultPath,
-		}, logger, stop))
+		os.Exit(runPeer(flags, logger, stop))
+	}
+	if err := checkValues(flags); err != nil {
+		refuse(err)
 	}
 
 	policy, err := secmem.ParsePolicy(*keymem)
 	if err != nil {
-		logger.Fatalf("keymem: %v", err)
+		refuse(fmt.Errorf("keymem: %w", err))
 	}
 	if err := secmem.SetPolicy(policy); err != nil {
 		logger.Fatalf("keymem: %v", err)
@@ -127,7 +142,7 @@ func main() {
 
 	chosen, err := suite.Parse(*suiteName)
 	if err != nil {
-		logger.Fatal(err)
+		refuse(err)
 	}
 	provider, err := suite.New(chosen)
 	if err != nil {
@@ -135,21 +150,21 @@ func main() {
 	}
 	kem, code := chooseLinkKEM(provider, *linkKEM, logger)
 	if code != 0 {
-		os.Exit(1)
+		os.Exit(code)
 	}
 	addrs := splitList(*nodes)
 	if err := checkNodes(provider, addrs, *hops, *infoPort); err != nil {
-		logger.Fatal(err)
+		refuse(err)
+	}
+	if err := checkMessage(provider, *hops, *message); err != nil {
+		refuse(err)
 	}
 	trust, err := trustPolicy(*auth, *ca, chosen, *skew, *consistency)
 	if err != nil {
-		logger.Fatal(err)
+		refuse(err)
 	}
 	if !*auth {
 		logger.Print("WARNING: -auth=false, node keys are taken unverified from whoever answers the descriptor request")
-	}
-	if *missing < 0 {
-		logger.Fatalf("-missing %d: must not be negative", *missing)
 	}
 	if *hops == 1 {
 		logger.Print("WARNING: -hops 1, a single node sees both the sender and what it sends on")
@@ -173,7 +188,7 @@ func main() {
 		Jitter:    *jitter,
 		LinkKEM:   kem,
 	}
-	if *mode == "fixed" {
+	if *mode == modeFixed {
 		cfg.Mode = client.ConstantRate
 		cfg.Rate = *rate
 	}
@@ -190,9 +205,9 @@ func main() {
 	}
 	defer c.Close()
 
-	logger.Printf("circuit of %d hops among %d listed nodes, payload limit %d bytes, mode %s, link_kem=%s", len(chain), len(addrs), c.MaxPayload(), *mode, kem)
+	logger.Printf("circuit of %d hops among %d listed nodes, message limit %d bytes, mode %s, link_kem=%s", len(chain), len(addrs), c.MaxPayload()-numberSize, *mode, kem)
 
-	if code, line := exchange(c, logger, []byte(*message), *count, *interval, sel.cause); code != 0 {
+	if code, line := newExchange(c, logger, flags, sel.cause).run(); code != 0 {
 		exit(code, line)
 	}
 }
@@ -240,36 +255,119 @@ type circuit interface {
 	Refused() error
 }
 
-// sends count messages, endlessly for 0, and waits for the reply to each. A
-// code other than 0 is the end of the circuit and comes with its line
-func exchange(c circuit, logger *log.Logger, message []byte, count int, interval time.Duration, cause func(error) string) (code int, line string) {
-	for i := 0; count == 0 || i < count; i++ {
-		start := time.Now()
-		if err := c.Send(message); err != nil {
+const (
+	// ahead of the text, so that a reply which comes late is not taken for the
+	// answer to a later message
+	numberSize = 4
+	replyWait  = 5 * time.Second
+)
+
+// messages to an exit that sends every payload back
+type exchange struct {
+	c       circuit
+	logger  *log.Logger
+	message []byte
+	// 0 is endless
+	count    int
+	interval time.Duration
+	// how long one message waits for its reply before the next is sent
+	wait  time.Duration
+	cause func(error) string
+
+	// when each message without a reply was sent
+	sent     map[uint32]time.Time
+	answered int
+}
+
+func newExchange(c circuit, logger *log.Logger, f peerFlags, cause func(error) string) *exchange {
+	return &exchange{
+		c: c, logger: logger, message: []byte(f.message), count: f.count, interval: f.interval,
+		wait: waitFor(f.mode == modeFixed, f.rate, f.jitter), cause: cause,
+	}
+}
+
+// a message waits for its slot up to one rate and, behind a cell under way,
+// up to two jitters before it leaves
+func waitFor(fixed bool, rate, jitter time.Duration) time.Duration {
+	if fixed {
+		return replyWait + rate + 2*jitter
+	}
+	return replyWait + jitter
+}
+
+// a code other than 0 comes with its line: the end of the circuit, or a
+// bounded run in which some message got no reply
+func (x *exchange) run() (code int, line string) {
+	x.sent = make(map[uint32]time.Time)
+	for i := 0; x.count == 0 || i < x.count; i++ {
+		seq := uint32(i)
+		delete(x.sent, seq-maxWaiting)
+		x.sent[seq] = time.Now()
+		if err := x.c.Send(append(binary.BigEndian.AppendUint32(nil, seq), x.message...)); err != nil {
 			// the class is set before the link closes, so a send that failed on
 			// that close is reported as the refusal it follows, and a send refused
 			// after the link ended as that end
-			if refused := c.Refused(); refused != nil || errors.Is(err, client.ErrCircuitClosed) {
+			if refused := x.c.Refused(); refused != nil || errors.Is(err, client.ErrCircuitClosed) {
 				return ending(refused)
 			}
-			return 1, "send: " + cause(err)
+			return 1, "send: " + x.cause(err)
 		}
-		select {
-		case reply, open := <-c.Replies():
-			if !open {
-				// a dead circuit would otherwise swallow every message silently;
-				// exiting lets the orchestrator restart the client on a fresh one
-				return ending(c.Refused())
+		replied := func() bool {
+			_, waiting := x.sent[seq]
+			return !waiting
+		}
+		// a dead circuit would otherwise swallow every message silently;
+		// exiting lets the orchestrator restart the client on a fresh one
+		if !x.read(x.wait, replied) {
+			return ending(x.c.Refused())
+		}
+		if !replied() {
+			x.logger.Printf("no reply within %s", x.wait)
+		}
+		if x.count == 0 || i+1 < x.count {
+			if !x.read(x.interval, func() bool { return false }) {
+				return ending(x.c.Refused())
 			}
-			logger.Printf("round trip %d bytes in %s", len(reply), time.Since(start).Round(time.Microsecond))
-		case <-time.After(5 * time.Second):
-			logger.Print("no reply within 5s")
-		}
-		if count == 0 || i+1 < count {
-			time.Sleep(interval)
 		}
 	}
+	if x.answered < x.count {
+		return 1, fmt.Sprintf("%d of %d messages got no reply", x.count-x.answered, x.count)
+	}
 	return 0, ""
+}
+
+// takes replies for d or until done; false once the circuit has ended
+func (x *exchange) read(d time.Duration, done func() bool) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	for !done() {
+		select {
+		case reply, open := <-x.c.Replies():
+			if !open {
+				return false
+			}
+			x.take(reply)
+		case <-timer.C:
+			return true
+		}
+	}
+	return true
+}
+
+// a reply that answers no message is dropped without a line: an exit can send
+// one for every cell
+func (x *exchange) take(reply []byte) {
+	if len(reply) < numberSize || !bytes.Equal(reply[numberSize:], x.message) {
+		return
+	}
+	seq := binary.BigEndian.Uint32(reply)
+	at, waiting := x.sent[seq]
+	if !waiting {
+		return
+	}
+	delete(x.sent, seq)
+	x.answered++
+	x.logger.Printf("round trip %d bytes in %s", len(x.message), time.Since(at).Round(time.Microsecond))
 }
 
 // the line of a refusal names the check the reply failed and nothing of the
@@ -289,6 +387,47 @@ func splitList(s string) []string {
 		}
 	}
 	return out
+}
+
+const (
+	modeImmediate = "immediate"
+	modeFixed     = "fixed"
+)
+
+// what a client without -peer takes. A value that would leave a measure off
+// without a word is refused, a cover period beside the fixed schedule too,
+// since the schedule sends no cells but its own
+func checkValues(f peerFlags) error {
+	switch {
+	case f.mode != modeImmediate && f.mode != modeFixed:
+		return fmt.Errorf("-mode %q: want immediate or fixed", f.mode)
+	case f.mode == modeFixed && f.rate <= 0:
+		return fmt.Errorf("-rate %v: must be positive with -mode fixed", f.rate)
+	case f.mode == modeFixed && f.cover > 0:
+		return fmt.Errorf("-cover %v: only with -mode immediate, the fixed schedule fills its own slots", f.cover)
+	case f.cover < 0:
+		return fmt.Errorf("-cover %v: must not be negative; 0 turns it off", f.cover)
+	case f.jitter < 0:
+		return fmt.Errorf("-jitter %v: must not be negative; 0 turns it off", f.jitter)
+	case f.count < 0:
+		return fmt.Errorf("-count %d: must not be negative; 0 is endless", f.count)
+	case f.interval < 0:
+		return fmt.Errorf("-interval %v: must not be negative", f.interval)
+	case f.missing < 0:
+		return fmt.Errorf("-missing %d: must not be negative", f.missing)
+	}
+	return nil
+}
+
+func checkMessage(p jcrypto.CryptoProvider, hops int, message string) error {
+	room, err := wire.MaxPayload(p, hops)
+	if err != nil {
+		return err
+	}
+	if room -= numberSize; len(message) > room {
+		return fmt.Errorf("-message: %d bytes, a chain of %d hops carries at most %d", len(message), hops, room)
+	}
+	return nil
 }
 
 // settled before any network request and before anything is drawn: a list the
@@ -385,7 +524,7 @@ func (s selection) chain(p jcrypto.CryptoProvider, logger *log.Logger) ([]client
 			return nil, err
 		}
 	}
-	view, err := s.mirror(p, entry)
+	view, err := s.mirror(context.Background(), p, entry)
 	if err != nil {
 		return nil, s.named(err)
 	}
@@ -428,8 +567,8 @@ func (s selection) chain(p jcrypto.CryptoProvider, logger *log.Logger) ([]client
 
 // the entry lists a bundle from the moment its own clock reaches the bundle's
 // start, so the time is read once the mirror is here, after any retries
-func (s selection) mirror(p jcrypto.CryptoProvider, entry int) (verify.View, error) {
-	entries, err := nodeBundles(s.web, s.addrs, entry, s.infoPort, s.attempts, s.pause)
+func (s selection) mirror(ctx context.Context, p jcrypto.CryptoProvider, entry int) (verify.View, error) {
+	entries, err := nodeBundles(ctx, s.web, s.addrs, entry, s.infoPort, s.attempts, s.pause)
 	if err != nil {
 		return verify.View{}, err
 	}
@@ -531,12 +670,12 @@ func failureClass(err error) string {
 // each is verified afterwards, so the entry can withhold a bundle, one it
 // alters counts as withheld, and a proof it serves is checked under the
 // client's own anchor
-func nodeBundles(web *http.Client, addrs []string, entry int, infoPort string, attempts int, pause time.Duration) ([]pki.MirrorEntry, error) {
+func nodeBundles(ctx context.Context, web *http.Client, addrs []string, entry int, infoPort string, attempts int, pause time.Duration) ([]pki.MirrorEntry, error) {
 	url, err := fetch.URL(addrs[entry], infoPort, "/descriptors")
 	if err != nil {
 		return nil, &entryError{err}
 	}
-	items, err := fetch.Mirror(web, url, attempts, pause)
+	items, err := fetch.MirrorContext(ctx, web, url, attempts, pause)
 	if err != nil {
 		return nil, &entryError{err}
 	}

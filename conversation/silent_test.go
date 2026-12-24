@@ -208,13 +208,13 @@ const shortestRate = 39215687 * time.Nanosecond
 // epoch and loses no message stored after them; what the silent side said
 // meanwhile arrives too, at most once per circuit and once more. Twelve
 // circuits outlast the stale bound. At the longest rate the next circuit takes
-// the 31 s the rule leaves
+// the 28 s the rule leaves
 func TestSilentCircuitsKeepTheSession(t *testing.T) {
 	covers := []putting{{true, 0}, {true, 4}, {false, 0}}
 	const longestRate = 3 * time.Second
 	timing := func(rate time.Duration) (beat, build time.Duration) {
 		if rate == longestRate {
-			return time.Second, 31 * time.Second
+			return time.Second, 28 * time.Second
 		}
 		return rate, 0
 	}
@@ -257,8 +257,8 @@ func TestSilentCircuitsKeepTheSession(t *testing.T) {
 				out = append(out,
 					silentCase{"calm", put, who, circuits, 50 * time.Millisecond, 50 * time.Millisecond, 200 * time.Millisecond, 0},
 					silentCase{"calm", put, who, circuits, 50 * time.Millisecond, 200 * time.Millisecond, 50 * time.Millisecond, 0},
-					silentCase{"calm", put, who, circuits, time.Second, time.Second, longestRate, 31 * time.Second},
-					silentCase{"calm", put, who, circuits, time.Second, longestRate, time.Second, 31 * time.Second})
+					silentCase{"calm", put, who, circuits, time.Second, time.Second, longestRate, 28 * time.Second},
+					silentCase{"calm", put, who, circuits, time.Second, longestRate, time.Second, 28 * time.Second})
 			}
 		}
 		return out
@@ -323,7 +323,7 @@ func TestClosedCircuitsKeepTheSessionWithCoverPuts(t *testing.T) {
 // since a seal would show at the entry, but only until the keepalive. So held
 // replies and a close a second before the reply timeout, for longer than the
 // stale bound, leave the session as it was. At the longest rate the next circuit
-// takes the 31 s the rule leaves
+// takes the 28 s the rule leaves
 func TestClosedCircuitsKeepTheSessionWithoutCoverPuts(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		for _, c := range []silentCase{
@@ -341,7 +341,7 @@ func TestClosedCircuitsKeepTheSessionWithoutCoverPuts(t *testing.T) {
 				}
 				c.beat, c.ini, c.resp, c.build = testRate, testRate, testRate, 0
 				if longest {
-					c.beat, c.ini, c.resp, c.build = time.Second, 3*time.Second, 3*time.Second, 31*time.Second
+					c.beat, c.ini, c.resp, c.build = time.Second, 3*time.Second, 3*time.Second, 28*time.Second
 				}
 				t.Run(fmt.Sprintf("%s/%v/%v", c.state, c.who, c.ini), func(t *testing.T) {
 					n := newNet(t, p, nil)
@@ -594,8 +594,9 @@ func TestANewEpochNeedsNoReplacement(t *testing.T) {
 }
 
 // by hand: the requests of a silent circuit go out on 50 ticks, 10 s of 200 ms,
-// before the oldest has waited the reply timeout, and a, which puts on every
-// tick, has a record waiting for each. So b loses the 50 numbers handed into a
+// before the oldest has waited the reply timeout, and on the tick that finds it
+// late, and a, which puts on every
+// tick, has a record waiting for each. So b loses the 51 numbers handed into a
 // circuit silent from its first request, and over two circuits every number
 // that was handed out and did not come, and no other
 func TestASilentCircuitLosesOneRecordPerRequest(t *testing.T) {
@@ -613,8 +614,8 @@ func TestASilentCircuitLosesOneRecordPerRequest(t *testing.T) {
 		n.silenceInARow(1, b)
 		silent := b.circ()
 		n.silenceInARow(1, b)
-		if sent, handed := len(silent.sent), len(h.handed[silent.id]); sent != 50 || handed != 50 {
-			t.Fatalf("%d requests on the silent circuit and %d records handed into it, want 50 of each", sent, handed)
+		if sent, handed := len(silent.sent), len(h.handed[silent.id]); sent != 51 || handed != 51 {
+			t.Fatalf("%d requests on the silent circuit and %d records handed into it, want 51 of each", sent, handed)
 		}
 		n.until("a record past the gap", 10, func() bool { return b.session().Lost > 0 })
 		gone := uint64(0)
@@ -625,7 +626,7 @@ func TestASilentCircuitLosesOneRecordPerRequest(t *testing.T) {
 				}
 			}
 		}
-		if s := b.session(); s.Lost != gone || gone < 50 || s.Handshakes != 1 || s.Stale+s.Late+s.Bad+s.Window != 0 {
+		if s := b.session(); s.Lost != gone || gone < 51 || s.Handshakes != 1 || s.Stale+s.Late+s.Bad+s.Window != 0 {
 			t.Fatalf("%d records handed out and gone, %+v", gone, s)
 		}
 	})

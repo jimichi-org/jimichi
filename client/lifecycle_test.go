@@ -88,6 +88,8 @@ type scriptedConn struct {
 	armed                   atomic.Bool
 	stall, end              sync.Once
 	stalled, closed         chan struct{}
+	// called once the deadline of the handshake is lifted, the last call of a dial
+	lifted func()
 }
 
 func (c *scriptedConn) Write(b []byte) (int, error) {
@@ -106,7 +108,11 @@ func (c *scriptedConn) SetDeadline(d time.Time) error {
 	if c.deadlines.Add(1) == c.failDeadline {
 		return errScripted
 	}
-	return c.Conn.SetDeadline(d)
+	err := c.Conn.SetDeadline(d)
+	if d.IsZero() && c.lifted != nil {
+		c.lifted()
+	}
+	return err
 }
 
 func (c *scriptedConn) Close() error {
@@ -182,7 +188,9 @@ func TestDialCutAtEveryPhase(t *testing.T) {
 			failWrite, failDeadline int32
 			hook                    func(context.Context, string, string) (net.Conn, error)
 			handshake               time.Duration
-			want                    error
+			// the context ends behind the setup, before the dial returns
+			cancelled bool
+			want      error
 		}{
 			{name: "the dial fails", hook: func(context.Context, string, string) (net.Conn, error) { return nil, errScripted }, want: errScripted},
 			{name: "the dial runs out of time", hook: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -198,6 +206,7 @@ func TestDialCutAtEveryPhase(t *testing.T) {
 			{name: "an answer that does not open", entry: func(t *testing.T) client.Node { return scriptedEntry(t, p, size, make([]byte, size)) }, want: link.ErrHandshake},
 			{name: "the setup is not written", failWrite: 2, want: errScripted},
 			{name: "the deadline is not lifted", failDeadline: 2, want: errScripted},
+			{name: "the context ends behind the setup", cancelled: true, want: context.Canceled},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				expectNothingLeft(t)
@@ -218,7 +227,19 @@ func TestDialCutAtEveryPhase(t *testing.T) {
 				if tc.handshake > 0 {
 					cfg.HandshakeTimeout = tc.handshake
 				}
-				cl, err := client.Dial(cfg)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.cancelled {
+					dial := cfg.Dial
+					cfg.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+						conn, err := dial(ctx, network, addr)
+						if err == nil {
+							raw.lifted = cancel
+						}
+						return conn, err
+					}
+				}
+				cl, err := client.DialContext(ctx, cfg)
 				if cl != nil || !errors.Is(err, tc.want) {
 					t.Fatalf("Dial: client %v, %v, want %v", cl != nil, err, tc.want)
 				}

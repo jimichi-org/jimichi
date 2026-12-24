@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -19,8 +21,10 @@ import (
 	"time"
 
 	"github.com/jimichi-org/jimichi/client"
+	"github.com/jimichi-org/jimichi/conversation"
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/e2e"
+	"github.com/jimichi-org/jimichi/internal/fetch"
 	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/pki"
@@ -930,4 +934,105 @@ func TestPeerExitsZeroOnSIGTERM(t *testing.T) {
 	pr := bed.start(t, "alone", nil, "-harden=false", "-keymem", "none")
 	pr.admin(t)
 	pr.terminate(t)
+}
+
+// SIGTERM ends a client that still builds its first chain, with code 0 and at once:
+// one over an entry that refuses the mirror, one over an entry that answers nothing
+func TestPeerExitsZeroOnSIGTERMBeforeItsFirstChain(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no SIGTERM to send on windows")
+	}
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = silent.Close() })
+	_, port, err := net.SplitHostPort(silent.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, infoPort := range map[string]string{"refusing": "1", "silent": port} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pr := startClient(t, name, nil,
+				"-peer", "-nodes", "127.0.0.1:9001,127.0.0.1:9002,127.0.0.1:9003", "-mailbox", "127.0.0.1:9003", "-mode", "fixed",
+				"-info-port", infoPort, "-auth=false", "-harden=false", "-keymem", "none", "-admin", "127.0.0.1:0")
+			pr.await(t, "the line before the first chain", func(out string) bool { return strings.Contains(out, "card_hash=") })
+			start := time.Now()
+			pr.terminate(t)
+			if took := time.Since(start); took > fetch.Timeout {
+				t.Errorf("the client stopped %v after SIGTERM", took)
+			}
+		})
+	}
+}
+
+// SIGTERM during a rebuild ends the dial under way: the entry takes the connection and
+// never answers the handshake, for which a client waits 10 s
+func TestPeerExitsZeroOnSIGTERMDuringARebuild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no SIGTERM to send on windows")
+	}
+	bed := newPeerBed(t, jcrypto.SuiteC25519)
+	pr := bed.start(t, "alone", nil, "-harden=false", "-keymem", "none")
+	pr.admin(t)
+	bed.gates[0].cut()
+	bed.gates[1].cut()
+	for deadline := time.Now().Add(time.Minute); bed.gates[0].waiting()+bed.gates[1].waiting() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no dial after the circuit ended:\n%s", pr.out.String())
+		}
+	}
+	start := time.Now()
+	pr.terminate(t)
+	if took := time.Since(start); took > client.DefaultHandshakeTimeout/2 {
+		t.Errorf("the client stopped %v after SIGTERM", took)
+	}
+	if out := pr.out.String(); strings.Contains(out, " circuit rebuild failed: ") {
+		t.Errorf("a rebuild cut short by the stop is reported as failed:\n%s", out)
+	}
+}
+
+// a stop ends the wait for the first circuit: it is told first, the build learns of
+// it from its context, and a circuit that is ready all the same is closed
+func TestAStopEndsTheWaitForTheFirstCircuit(t *testing.T) {
+	for _, ready := range []bool{true, false} {
+		t.Run(fmt.Sprintf("ready %v", ready), func(t *testing.T) {
+			built := &closedOnce{fakeCircuit: &fakeCircuit{}, closed: make(chan struct{})}
+			stop := make(chan os.Signal, 1)
+			stop <- syscall.SIGTERM
+			told := false
+			c, err := firstCircuit(func(ctx context.Context) (conversation.Circuit, error) {
+				<-ctx.Done()
+				if !ready {
+					return nil, ctx.Err()
+				}
+				return built, nil
+			}, stop, func() { told = true })
+			if c != nil || err != errStopped || !told {
+				t.Fatalf("%v, %v, told %v", c, err, told)
+			}
+			select {
+			case <-built.closed:
+			default:
+				if ready {
+					t.Error("the circuit nobody takes is still open")
+				}
+			}
+		})
+	}
+	want := errors.New("no entry")
+	if c, err := firstCircuit(func(context.Context) (conversation.Circuit, error) { return nil, want }, make(chan os.Signal), func() { t.Error("told of a stop") }); c != nil || err != want {
+		t.Fatalf("%v, %v", c, err)
+	}
+}
+
+type closedOnce struct {
+	*fakeCircuit
+	closed chan struct{}
+}
+
+func (c *closedOnce) Close() error {
+	close(c.closed)
+	return nil
 }

@@ -2,6 +2,7 @@ package fetch
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -198,6 +199,34 @@ func TestClientIsBoundedAndDirect(t *testing.T) {
 	}
 	if d := time.Since(start); d < 150*time.Millisecond || d > 3*time.Second {
 		t.Fatalf("two tries at a silent node took %v, want two timeouts of 100ms", d)
+	}
+}
+
+// the end of the context ends a request under way and the pause before the next one
+func TestTheContextEndsAMirrorRequest(t *testing.T) {
+	asked := make(chan struct{}, 2)
+	silent, _ := serve(t, "/descriptors", func(_ int32, w http.ResponseWriter) {
+		asked <- struct{}{}
+		time.Sleep(time.Second)
+	})
+	unready, _ := serve(t, "/descriptors", func(_ int32, w http.ResponseWriter) {
+		http.Error(w, "incomplete", http.StatusServiceUnavailable)
+		asked <- struct{}{}
+	})
+	for name, url := range map[string]string{"in a request": silent, "in a pause": unready} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			go func() {
+				<-asked
+				time.Sleep(50 * time.Millisecond)
+				cancel()
+			}()
+			start := time.Now()
+			_, err := MirrorContext(ctx, NewClient(), url, 2, time.Hour)
+			if took := time.Since(start); !errors.Is(err, context.Canceled) || took > 900*time.Millisecond {
+				t.Fatalf("MirrorContext = %v after %v", err, took)
+			}
+		})
 	}
 }
 

@@ -451,17 +451,18 @@ func TestALongRoundTripDoesNotWidenTheGap(t *testing.T) {
 // b's circuit goes silent while a backlog waits: its requests still reach the
 // mailbox, which hands a record into each until the reply timeout. The first
 // reply lost is the one to the request of the step before the silence, which
-// has waited 50 ticks 49 steps in, so 50 requests go unanswered, each with a
+// has waited 50 ticks 49 steps in and ends the circuit on the step after, so 51
+// requests go unanswered, each with a
 // record: the backlog of 20 ticks away and what a adds outlast them. With
-// every 4 the queue takes all of a's puts and b loses those 50. Otherwise it
+// every 4 the queue takes all of a's puts and b loses those 51. Otherwise it
 // fills: two records in flight are refused and the mailbox stores the probe
-// twice, so one of the 50 is a copy and b loses 51. The session lives on
+// twice, so one of the 51 is a copy and b loses 52. The session lives on
 func TestASilentCircuitWithABacklogKeepsTheSession(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		for _, c := range []struct {
 			every int
 			lost  uint64
-		}{{0, 51}, {4, 50}, {8, 51}, {16, 51}} {
+		}{{0, 52}, {4, 51}, {8, 52}, {16, 52}} {
 			t.Run(fmt.Sprintf("every %d", c.every), func(t *testing.T) {
 				n := newNet(t, p, nil)
 				pi, pr := parties(t, p)
@@ -477,8 +478,8 @@ func TestASilentCircuitWithABacklogKeepsTheSession(t *testing.T) {
 				silent.silence(n.tick)
 				at := n.tick
 				n.until("b's circuit rebuilt", 60, func() bool { return b.circ() != nil && b.circ() != silent })
-				if n.tick-at != 54 {
-					t.Fatalf("rebuilt %d ticks after the silence, want 49 and the pause of 5", n.tick-at)
+				if n.tick-at != 55 {
+					t.Fatalf("rebuilt %d ticks after the silence, want 50 and the pause of 5", n.tick-at)
 				}
 				n.until("a record past the gap", 10, func() bool { return b.session().Lost > lost })
 				if got := b.session().Lost - lost; got != c.lost {

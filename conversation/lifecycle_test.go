@@ -1,6 +1,7 @@
 package conversation
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -104,7 +105,7 @@ func (h *hub) join(t *testing.T, p jcrypto.CryptoProvider, pt party, first Circu
 	}
 	c, err := newConversation(Config{
 		Provider: p, Self: pt.id, Fetch: pt.f, First: first,
-		Dial: func() (Circuit, error) {
+		Dial: func(context.Context) (Circuit, error) {
 			h.dialling.Add(1)
 			defer h.dialling.Add(-1)
 			return dial()

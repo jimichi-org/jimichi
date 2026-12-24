@@ -5,10 +5,44 @@ import (
 	"errors"
 	"net"
 	"testing"
+	"time"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 )
+
+// a client that cannot keep the schedule asked for must not run without one
+func TestDialRefusesAModeItCannotKeep(t *testing.T) {
+	p, err := suite.New(jcrypto.SuiteC25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, pub, err := p.GenerateEphemeral()
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv.Release()
+	errDialed := errors.New("dialed")
+	for _, c := range []struct {
+		mode Mode
+		rate time.Duration
+		ok   bool
+	}{
+		{Immediate, 0, true},
+		{ConstantRate, 50 * time.Millisecond, true},
+		{ConstantRate, 0, false},
+		{ConstantRate, -50 * time.Millisecond, false},
+		{ConstantRate + 1, 50 * time.Millisecond, false},
+	} {
+		_, err := Dial(Config{
+			Provider: p, Chain: []Node{{Addr: "relay-1:9000", StaticPub: pub}}, Mode: c.mode, Rate: c.rate,
+			Dial: func(context.Context, string, string) (net.Conn, error) { return nil, errDialed },
+		})
+		if err == nil || errors.Is(err, errDialed) != c.ok {
+			t.Errorf("mode %d at %v: %v, want it to reach the dial: %v", c.mode, c.rate, err, c.ok)
+		}
+	}
+}
 
 func TestDialRefusesMissingOrMisSizedKeys(t *testing.T) {
 	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {

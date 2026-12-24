@@ -32,7 +32,7 @@ func (c *Conversation) request(now time.Time) {
 		c.redial(now)
 		return
 	}
-	if len(c.pending) > 0 && now.Sub(c.pending[0].sentAt) >= c.cfg.ReplyTimeout {
+	if c.overdue(now) {
 		c.endCircuit(now, ErrReplyTimeout)
 		return
 	}
@@ -52,6 +52,28 @@ func (c *Conversation) request(now time.Time) {
 		}
 	}
 	c.send(p, now)
+}
+
+// a process that stood still finds its oldest request late while the reply waits
+// in the socket, and the mailbox no longer has what that reply brings. So the
+// request must be late on a second tick, which a ticker may give right after the
+// first: half a period lets the replies in. A full buffer of replies has no room for
+// one more request, so then the first late tick is enough
+func (c *Conversation) overdue(now time.Time) bool {
+	if len(c.pending) == 0 {
+		return false
+	}
+	oldest := c.pending[0]
+	switch {
+	case now.Sub(oldest.sentAt) < c.cfg.ReplyTimeout:
+		return false
+	case len(c.pending) >= replyBuffer:
+		return true
+	case oldest.lateAt.IsZero():
+		oldest.lateAt = now
+		return false
+	}
+	return now.Sub(oldest.lateAt) >= c.cfg.Rate/2
 }
 
 const (
@@ -216,12 +238,42 @@ func (c *Conversation) send(p *put, now time.Time) {
 	// zeroes this copy of F only; one the circuit keeps is its own (Circuit)
 	clear(b)
 	if err != nil {
-		c.endCircuit(now, ErrSendFailed)
+		c.lastReplies()
+		if !c.stopped() {
+			c.endCircuit(now, ErrSendFailed)
+		}
 		return
 	}
 	c.n.requests.Add(1)
 	if p != nil {
 		c.n.puts.Add(1)
+	}
+}
+
+// a send also fails once the far side has closed, maybe right after its last
+// replies, and the mailbox no longer has what they bring: they are taken up to the
+// end of the circuit, or for half a period from one that does not end
+func (c *Conversation) lastReplies() {
+	if !c.async {
+		return
+	}
+	limit := time.NewTimer(c.cfg.Rate / 2)
+	defer limit.Stop()
+	for {
+		select {
+		case ev := <-c.events:
+			switch {
+			case ev.gen != c.gen:
+			case ev.ended:
+				return
+			default:
+				c.onReply(ev.reply)
+			}
+		case <-c.stop:
+			return
+		case <-limit.C:
+			return
+		}
 	}
 }
 

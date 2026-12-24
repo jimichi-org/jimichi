@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -177,15 +178,15 @@ func TestTheHandshakeRecordOutlivesTheCircuit(t *testing.T) {
 	n.until("the session", 20, func() bool { return confirmed(a, b) })
 }
 
-// the oldest request waits 10 s for its reply: the conversation closes the
-// circuit itself, counts every request in flight as unanswered, does not count
+// the oldest request waits 10 s for its reply and is late on the next tick too: the
+// conversation closes the circuit itself, counts every request in flight as unanswered, does not count
 // a refusal and rebuilds
 func TestReplyTimeoutClosesTheCircuit(t *testing.T) {
 	p := c25519(t)
 	n := newNet(t, p, nil)
 	pi, _ := parties(t, p)
 	a := n.join("a", pi, 1, 1<<20, nil)
-	timeout := int(DefaultReplyTimeout / testRate)
+	timeout := int(DefaultReplyTimeout/testRate) + 1
 	n.run(timeout)
 	if a.c.circ == nil {
 		t.Fatal("closed before the timeout")
@@ -332,7 +333,7 @@ func TestARebuiltCircuitTooSmallIsAFailure(t *testing.T) {
 	pi, _ := parties(t, p)
 	var small *fakeCircuit
 	a := n.join("a", pi, 1, 1, nil)
-	a.c.cfg.Dial = func() (Circuit, error) {
+	a.c.cfg.Dial = func(context.Context) (Circuit, error) {
 		a.dials = append(a.dials, n.tick)
 		if len(a.dials) == 1 {
 			small = n.circuit(1, 1)

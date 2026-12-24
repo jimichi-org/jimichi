@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -136,17 +137,19 @@ type vaultBed struct {
 
 // a -vault admin port whose open is attached to a conversation over first:
 // by default a circuit that never answers and cannot be built again
-func newVaultBed(t *testing.T, p jcrypto.CryptoProvider, path, mailboxAddr string, first, redial func() (conversation.Circuit, error)) *vaultBed {
+func newVaultBed(t *testing.T, p jcrypto.CryptoProvider, path, mailboxAddr string, first, redial func(context.Context) (conversation.Circuit, error)) *vaultBed {
 	t.Helper()
 	exists, err := vaultFileExists(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first == nil {
-		first = func() (conversation.Circuit, error) { return &fakeCircuit{replies: make(chan []byte)}, nil }
+		first = func(context.Context) (conversation.Circuit, error) {
+			return &fakeCircuit{replies: make(chan []byte)}, nil
+		}
 	}
 	if redial == nil {
-		redial = func() (conversation.Circuit, error) { return nil, errEntryRefuses }
+		redial = func(context.Context) (conversation.Circuit, error) { return nil, errEntryRefuses }
 	}
 	b := &vaultBed{p: p, out: &logBuffer{}, path: path, stop: make(chan os.Signal, 1), exits: make(chan int, 4)}
 	t.Cleanup(func() { checkVaultLines(t, b.out.String()) })
@@ -729,7 +732,7 @@ func TestVaultInitWithACardWritesAtOnce(t *testing.T) {
 	p, _ := cheap(t)
 	path := vaultPath(t)
 	peer := newPeerID(t, p, testMailbox)
-	failing := func() (conversation.Circuit, error) { return nil, errEntryRefuses }
+	failing := func(context.Context) (conversation.Circuit, error) { return nil, errEntryRefuses }
 	b := newVaultBed(t, p, path, testMailbox, failing, nil)
 	text := b.expect(t, http.MethodPut, "/vault/init", "pw\n"+peer.card.String()+"\n", http.StatusServiceUnavailable)
 	if want := notStarted + "circuit, " + onDisk + "\n"; text != want {
@@ -1147,7 +1150,7 @@ func TestVaultOpening(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			entered, release := make(chan struct{}, 1), make(chan struct{})
 			circ := &closedCircuit{fakeCircuit: fakeCircuit{replies: make(chan []byte)}}
-			first := func() (conversation.Circuit, error) {
+			first := func(context.Context) (conversation.Circuit, error) {
 				entered <- struct{}{}
 				<-release
 				return circ, nil
@@ -1278,6 +1281,18 @@ func TestParseInitHoldsTheKEM(t *testing.T) {
 	}
 }
 
+func TestVaultPortRefusesAnotherHostAndAnyOrigin(t *testing.T) {
+	p, stretches := cheap(t)
+	b := newVaultBed(t, p, vaultPath(t), testMailbox, nil, nil)
+	body := "pw\n\npw2\n" + newPeerID(t, p, testMailbox).card.String() + "\n"
+	foreignRequests(t, b.va.handler(), map[string]string{
+		"/vault/init": http.MethodPut, "/vault/unlock": http.MethodPut, "/contact": http.MethodPut, "/card": http.MethodGet, "/status": http.MethodGet,
+	}, body)
+	if stretches.Load() != 0 || b.state() != lockedNoFile || len(b.lines()) != 0 {
+		t.Fatalf("%d stretches, state %d, lines %q", stretches.Load(), b.state(), b.lines())
+	}
+}
+
 // a body is taken only whole: one cut short, at the end of a block or
 // anywhere, is refused before any stretch, whatever its framing
 func TestVaultInitBodyArrivesWhole(t *testing.T) {
@@ -1311,7 +1326,7 @@ func rawPut(t *testing.T, url, path, head, body string) (int, string) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := fmt.Fprintf(conn, "PUT %s HTTP/1.1\r\nHost: admin\r\n%s\r\n%s", path, head, body); err != nil {
+	if _, err := fmt.Fprintf(conn, "PUT %s HTTP/1.1\r\nHost: localhost\r\n%s\r\n%s", path, head, body); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
@@ -1458,9 +1473,9 @@ func TestTrackingKeepsTheKEMSecrets(t *testing.T) {
 func TestVaultSessionKeysNeverReachTheVolume(t *testing.T) {
 	bed := newPeerBed(t, jcrypto.SuiteC25519)
 	tr := &tracking{CryptoProvider: cheapStretch{CryptoProvider: bed.p}}
-	dial := func(p jcrypto.CryptoProvider) func() (conversation.Circuit, error) {
-		return func() (conversation.Circuit, error) {
-			c, err := client.Dial(client.Config{Provider: p, Chain: bed.nodes})
+	dial := func(p jcrypto.CryptoProvider) func(context.Context) (conversation.Circuit, error) {
+		return func(ctx context.Context) (conversation.Circuit, error) {
+			c, err := client.DialContext(ctx, client.Config{Provider: p, Chain: bed.nodes})
 			if err != nil {
 				return nil, err
 			}
@@ -1474,7 +1489,7 @@ func TestVaultSessionKeysNeverReachTheVolume(t *testing.T) {
 	own := b.card(t)
 
 	peer := newPeerID(t, bed.p, bed.addrs[2])
-	first, err := dial(bed.p)()
+	first, err := dial(bed.p)(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

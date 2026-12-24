@@ -102,7 +102,7 @@ func newPeer(p jcrypto.CryptoProvider, anchor string, relays []relayPublic) (pr 
 	}
 	pr.conv, err = conversation.Start(conversation.Config{
 		Provider: p, Self: pr.id, Fetch: pr.fetch, First: first,
-		Dial: func() (conversation.Circuit, error) { return nil, errCircuitEnded },
+		Dial: func(context.Context) (conversation.Circuit, error) { return nil, errCircuitEnded },
 		Rate: requestPeriod, CoverPuts: true,
 		Events: func(conversation.Event) {
 			select {

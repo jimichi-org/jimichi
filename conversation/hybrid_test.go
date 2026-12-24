@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -628,7 +629,7 @@ func TestTheShortestHandshakeTimeout(t *testing.T) {
 		pt := newParty(t, c.p)
 		conv, err := newConversation(Config{
 			Provider: c.p, Self: pt.id, Fetch: pt.f, First: n.circuit(1, 1), Rate: c.rate, CoverPuts: true,
-			Dial: func() (Circuit, error) { return nil, errSmallCircuit }, Session: e2e.Options{HandshakeTimeout: c.timeout},
+			Dial: func(context.Context) (Circuit, error) { return nil, errSmallCircuit }, Session: e2e.Options{HandshakeTimeout: c.timeout},
 		})
 		if (err == nil) != c.accepted {
 			t.Errorf("KEM %v, timeout %v, period %v: %v", pt.id.Card().KEM, c.timeout, c.rate, err)

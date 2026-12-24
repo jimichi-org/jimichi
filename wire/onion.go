@@ -83,7 +83,18 @@ func (c *Circuit) Hops() int { return len(c.hops) }
 
 // each layer costs one authentication tag, so a longer chain carries less
 func (c *Circuit) MaxPayload() int {
-	return BodySize - len(c.hops)*c.overhead - lengthPrefix
+	return payloadRoom(len(c.hops), c.overhead)
+}
+
+func payloadRoom(hops, overhead int) int { return BodySize - hops*overhead - lengthPrefix }
+
+// MaxPayload is the limit of a chain not built yet
+func MaxPayload(p jcrypto.CryptoProvider, hops int) (int, error) {
+	sz, err := sizesOf(p)
+	if err != nil {
+		return 0, err
+	}
+	return payloadRoom(hops, sz.overhead), nil
 }
 
 func (c *Circuit) Close() {
