@@ -15,6 +15,7 @@ import (
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/e2e"
+	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/pki"
 	"github.com/jimichi-org/jimichi/vault"
 	"github.com/jimichi-org/jimichi/vault/profile"
@@ -141,28 +142,20 @@ func cardSecrets(cards ...e2e.Card) []string {
 func TestVaultClientStart(t *testing.T) {
 	nodes := strings.Join([]string{"127.0.0.1:1", "127.0.0.1:2", "127.0.0.1:3"}, ",")
 	args := func(path string) []string {
-		return []string{"-peer", "-nodes", nodes, "-mailbox", "127.0.0.1:3", "-mode", "fixed", "-auth=false",
+		return []string{"-nodes", nodes, "-mailbox", "127.0.0.1:3", "-auth=false",
 			"-harden=false", "-keymem", "none", "-admin", "127.0.0.1:0", "-vault", path}
 	}
 	dir := t.TempDir()
-	for _, c := range []struct {
-		name string
-		args []string
-	}{
-		{"-vault without -peer", []string{"-vault", filepath.Join(dir, "client.vault")}},
-		{"a directory that does not exist", args(filepath.Join(dir, "none", "client.vault"))},
-	} {
-		pr := startClient(t, c.name, nil, c.args...)
-		if code := pr.exit(t, 30*time.Second); code != exitFlags {
-			t.Fatalf("%s: exit code %d:\n%s", c.name, code, pr.out.String())
-		}
+	pr := startClient(t, "no directory", nil, args(filepath.Join(dir, "none", "client.vault"))...)
+	if code := pr.exit(t, 30*time.Second); code != exitFlags {
+		t.Fatalf("a directory that does not exist: exit code %d:\n%s", code, pr.out.String())
 	}
 
 	short := filepath.Join(dir, "short.vault")
 	if err := os.WriteFile(short, make([]byte, vault.FileSize+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	pr := startClient(t, "short", nil, args(short)...)
+	pr = startClient(t, "short", nil, args(short)...)
 	if code := pr.exit(t, 30*time.Second); code != 1 || !strings.Contains(pr.out.String(), " "+lineNotVault+"\n") ||
 		strings.Contains(pr.out.String(), "admin listening") {
 		t.Fatalf("a file of another size: exit code %d:\n%s", code, pr.out.String())
@@ -321,7 +314,7 @@ func TestVaultClientNotStarted(t *testing.T) {
 func TestVaultClientStopsWhileOpening(t *testing.T) {
 	nodes := strings.Join([]string{"127.0.0.1:1", "127.0.0.1:2", "127.0.0.1:3"}, ",")
 	args := func(path string) []string {
-		return []string{"-peer", "-nodes", nodes, "-mailbox", "127.0.0.1:3", "-mode", "fixed", "-auth=false",
+		return []string{"-nodes", nodes, "-mailbox", "127.0.0.1:3", "-auth=false",
 			"-harden=false", "-keymem", "none", "-admin", "127.0.0.1:0", "-vault", path}
 	}
 	env := []string{cheapStretchVar + "=1"}
@@ -420,13 +413,13 @@ func TestVaultClientDecoyLooksTheSame(t *testing.T) {
 // gives the identity of the first run
 func TestVaultClientExitComesBackLocked(t *testing.T) {
 	p := provider(t, jcrypto.SuiteC25519)
-	addrs, infoPort, _ := refusingEntry(t, p)
+	addrs, infoPort, _ := refusingEntry(t, p, link.KEMDefault)
 	path := vaultPath(t)
 	contact := newPeerID(t, p, addrs[2]).card
 	run := func(name, path, body string) e2e.Card {
 		pr := startClient(t, name, []string{cheapStretchVar + "=1"},
-			"-peer", "-nodes", strings.Join(addrs, ","), "-fixed-chain", "-mailbox", addrs[2], "-hops", "3",
-			"-mode", "fixed", "-rate", "50ms", "-info-port", infoPort, "-suite", p.Suite().String(),
+			"-nodes", strings.Join(addrs, ","), "-fixed-chain", "-mailbox", addrs[2], "-hops", "3",
+			"-rate", "50ms", "-info-port", infoPort, "-suite", p.Suite().String(),
 			"-auth=false", "-harden=false", "-keymem", "none", "-admin", "127.0.0.1:0", "-vault", path)
 		admin := pr.locked(t)
 		route := "/vault/unlock"

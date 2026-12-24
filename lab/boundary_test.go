@@ -1,10 +1,12 @@
 package lab
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -66,8 +68,24 @@ func TestSystemDoesNotImportLab(t *testing.T) {
 // with Go files the walk read
 func labImports(t *testing.T, root string) (bad []string, seen map[string]bool) {
 	t.Helper()
-	fset := token.NewFileSet()
 	seen = map[string]bool{}
+	outsideLab(t, root, parser.ImportsOnly, func(rel string, f *ast.File) {
+		for _, spec := range f.Imports {
+			imp, err := strconv.Unquote(spec.Path.Value)
+			if err != nil || isLab(imp) {
+				bad = append(bad, rel+" imports "+spec.Path.Value)
+			}
+		}
+		seen[path.Dir(rel)] = true
+	})
+	return bad, seen
+}
+
+// visits every .go file of the tree outside lab and cmd/lab, by its path from
+// the root
+func outsideLab(t *testing.T, root string, mode parser.Mode, visit func(rel string, f *ast.File)) {
+	t.Helper()
+	fset := token.NewFileSet()
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -90,23 +108,16 @@ func labImports(t *testing.T, root string) (bad []string, seen map[string]bool) 
 		if !strings.HasSuffix(name, ".go") {
 			return nil
 		}
-		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		f, err := parser.ParseFile(fset, path, nil, mode)
 		if err != nil {
 			return err
 		}
-		for _, spec := range f.Imports {
-			imp, err := strconv.Unquote(spec.Path.Value)
-			if err != nil || isLab(imp) {
-				bad = append(bad, rel+" imports "+spec.Path.Value)
-			}
-		}
-		seen[filepath.ToSlash(filepath.Dir(rel))] = true
+		visit(rel, f)
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return bad, seen
 }
 
 // files that no build of this test compiles are read too, tests included, and

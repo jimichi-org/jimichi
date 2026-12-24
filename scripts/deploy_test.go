@@ -169,8 +169,7 @@ func explicitFlags(t *testing.T, m manifest) {
 
 // the two clients of the conversation: each its own deployment, selected by
 // its own label besides app=client, which the network policy admits to the
-// cell ports, with no port of its own and the arguments of -peer through the
-// mailbox the e2e checks read
+// cell ports, with no port of its own and the mailbox the e2e checks read
 func TestClientManifestsKeepTheConversation(t *testing.T) {
 	all := manifests(t, "client.yaml")
 	checks, err := os.ReadFile(script(t, "checks.sh"))
@@ -206,7 +205,7 @@ func TestClientManifestsKeepTheConversation(t *testing.T) {
 		}
 		args := argsOf(t, m)
 		for flag, want := range map[string]string{
-			"-ca": "$(JIMICHI_CA)", "-hops": "3", "-mode": "fixed", "-rate": "200ms", "-mailbox": mailbox,
+			"-ca": "$(JIMICHI_CA)", "-hops": "3", "-rate": "200ms", "-mailbox": mailbox,
 		} {
 			if got := flagValue(args, flag); got != want {
 				t.Errorf("%s: %s %q, want %q", c.name, flag, got, want)
@@ -217,13 +216,140 @@ func TestClientManifestsKeepTheConversation(t *testing.T) {
 				t.Errorf("%s: %s %q, want %q", c.name, flag, got, want)
 			}
 		}
-		for _, flag := range append([]string{"-peer"}, c.flags...) {
+		for _, flag := range c.flags {
 			if !slices.Contains(args, flag) {
 				t.Errorf("%s: no %s in %q", c.name, flag, args)
 			}
 		}
 		if nodes := strings.Split(flagValue(args, "-nodes"), ","); len(nodes) != 5 || nodes[4] != mailbox {
 			t.Errorf("%s: -nodes %q, want five relays ending on the mailbox", c.name, nodes)
+		}
+	}
+}
+
+// every file that can start a pod or a container of the stand
+func standFiles(t *testing.T) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, root := range []string{"deploy", "scripts", "Makefile", filepath.Join(".github", "workflows")} {
+		err := filepath.WalkDir(filepath.Join("..", root), func(file string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || strings.HasSuffix(file, ".go") {
+				return err
+			}
+			raw, err := os.ReadFile(file)
+			out[filepath.ToSlash(file)] = strings.ReplaceAll(string(raw), "\r\n", "\n")
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+// the arguments of every container of the client image, in the manifests and in
+// the pods the scripts start by hand
+func clientRuns(t *testing.T, files map[string]string) map[string][]string {
+	t.Helper()
+	image := regexp.MustCompile(`(?m)^\s*(?:- )?"?image"?: "?jimichi/client:dev"?,?[ \t]*$`)
+	args := regexp.MustCompile(`(?m)^\s+"?args"?:[ \t]*`)
+	out := map[string][]string{}
+	for file, text := range files {
+		for _, at := range image.FindAllStringIndex(text, -1) {
+			name := file + ":" + strconv.Itoa(1+strings.Count(text[:at[1]], "\n"))
+			loc := args.FindStringIndex(text[at[1]:])
+			if loc == nil {
+				t.Fatalf("%s: a client with no args", name)
+			}
+			out[name] = argsOf(t, manifest{name: name, text: "\n  args: " + text[at[1]+loc[1]:]})
+		}
+	}
+	return out
+}
+
+// the lines that may name the client image: the image field whose arguments
+// clientRuns reads, a build, a load, an inspect, and the pod of a foreign
+// anchor, whose overrides hold such a field. No other command fits on the line
+var clientMentions = []*regexp.Regexp{
+	regexp.MustCompile(`^(?:- )?"?image"?: "?jimichi/client:dev"?,?$`),
+	regexp.MustCompile(`^docker build [^;&|]*-t jimichi/client:dev \.(?: >/dev/null)?$`),
+	regexp.MustCompile(`^kind load docker-image [^;&|]*jimichi/client:dev [^;&|]*$`),
+	regexp.MustCompile(`^docker image inspect [^;&|]*jimichi/client:dev$`),
+	regexp.MustCompile(`^kubectl -n "\$NAMESPACE" run badca --image=jimichi/client:dev --restart=Never --overrides="\$overrides" >/dev/null$`),
+}
+
+func strayClients(text string) []string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		// no more than the image pattern of clientRuns allows around the field
+		line = strings.Trim(line, " \t")
+		if strings.Contains(line, "jimichi/client") &&
+			!slices.ContainsFunc(clientMentions, func(known *regexp.Regexp) bool { return known.MatchString(line) }) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func TestStrayClientsAreFound(t *testing.T) {
+	for _, line := range []string{
+		"docker run --rm jimichi/client:dev -nodes a:1",
+		"\tdocker run jimichi/client -nodes a:1",
+		"kubectl run probe --image=jimichi/client:dev -- -nodes a:1",
+		`kubectl -n "$NAMESPACE" run badca --image=jimichi/client:dev --restart=Never -- -nodes a:1`,
+		"docker build -t jimichi/client:dev . && docker run jimichi/client:dev",
+		"docker run --rm \\\n  jimichi/client:dev",
+		"image: jimichi/client:old",
+		"- run: docker run jimichi/client:dev",
+	} {
+		if got := strayClients(line); len(got) != 1 {
+			t.Errorf("%q: %d stray clients, want 1", line, len(got))
+		}
+	}
+}
+
+// an image field is either read with its arguments or reported, whatever
+// whitespace ends its line
+func TestNoImageFieldIsSkipped(t *testing.T) {
+	for _, tail := range []string{"", " ", "\t", " \t ", "\r", "\u00a0", " # note"} {
+		text := "      - image: jimichi/client:dev" + tail + "\n        args: [\"-nodes\", \"a:1\"]\n"
+		runs, stray := clientRuns(t, map[string]string{"extra.yaml": text}), strayClients(text)
+		if len(runs)+len(stray) != 1 {
+			t.Errorf("ending %q: read %v, reported %q, want one of the two", tail, runs, stray)
+		}
+		if blank := strings.Trim(tail, " \t") == ""; blank && !slices.Equal(runs["extra.yaml:1"], []string{"-nodes", "a:1"}) {
+			t.Errorf("ending %q: read %v, want the arguments", tail, runs)
+		}
+	}
+}
+
+// -peer is the default of the client and stays in every command line of the
+// stand: an older image under the same tag refuses it without -mode fixed, and
+// without it sends its messages in the clear and says nothing. No node of the
+// stand echoes
+func TestEveryClientOfTheStandStatesTheSession(t *testing.T) {
+	files := standFiles(t)
+	runs := clientRuns(t, files)
+	if len(runs) != 5 {
+		t.Fatalf("%d clients, want two of deploy/base, two of deploy/vault and the one of a foreign anchor", len(runs))
+	}
+	for name, args := range runs {
+		if !slices.Contains(args, "-peer") || flagValue(args, "-mailbox") == "" {
+			t.Errorf("%s: no -peer or no -mailbox in %q", name, args)
+		}
+		for _, arg := range args {
+			if flag, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "="); strings.HasPrefix(arg, "-") && (flag == "mode" || flag == "cover" || strings.HasPrefix(arg, "-peer=")) {
+				t.Errorf("%s: %s in %q", name, arg, args)
+			}
+		}
+	}
+	echo := regexp.MustCompile(`-exit["',\s=-]+echo`)
+	for file, text := range files {
+		if echo.MatchString(text) {
+			t.Errorf("%s starts a node that echoes", file)
+		}
+		for _, line := range strayClients(text) {
+			t.Errorf("%s: %q names the client image outside a checked start", file, line)
 		}
 	}
 }

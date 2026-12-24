@@ -105,7 +105,6 @@ func TestLockProcessComesBeforeEveryKey(t *testing.T) {
 		after       []string
 	}{
 		{relay, "main", lock, []string{"secmem.SwapNotice", "suite.New", "serveNode"}},
-		{client, "main", lock, []string{"secmem.SwapNotice", "secmem.New", "suite.New", "chooseLinkKEM", "sel.chain", "client.Dial"}},
 		{client, "prelude", lock, []string{"secmem.SwapNotice", "secmem.New", "newProvider", "chooseLinkKEM"}},
 		{client, "runPeer", "prelude", []string{"runVaultPeer", "newPeerIdentity"}},
 		{jimichi, "keyMemory", lock, []string{"secmem.New"}},

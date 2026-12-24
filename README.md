@@ -54,7 +54,7 @@ Pink marks what an observer can use, here and in every picture.
 - **Three relays, drawn at random.** The client draws the chain from the nodes it lists; in a conversation the last one is fixed, it holds the mailbox. Each relay takes off one layer and sees only its neighbours.
 - **One size.** Real and cover cells have the same size and header on the way to the exit. A message has to fit in one cell, a longer one is refused.
 - **Keys in memory only.** Session keys are ephemeral and kept in locked buffers that are wiped after use. The copies that the crypto libraries keep on the ordinary heap are not covered: only locking the whole process, the default of a relay and a flag of the client, keeps them out of swap ([LIMITATIONS](docs/en/LIMITATIONS.md)). A relay writes nothing to disk itself, and once it runs the kernel enforces that.
-- **A mailbox that cannot read.** Two clients talk through queues on the last relay, under an end-to-end layer of their own. The mailbox can tell that the two queues belong together. Without `-peer` there is no such layer, and the last relay reads the message.
+- **A mailbox that cannot read.** Two clients talk through queues on the last relay, under an end-to-end layer of their own. The mailbox can tell that the two queues belong together.
 
 <a id="results"></a><a id="network-profile-results"></a><a id="bounds-of-these-numbers"></a>
 

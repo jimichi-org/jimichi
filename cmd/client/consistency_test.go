@@ -17,157 +17,123 @@ import (
 // the same epoch with another onion key. With -consistency the client verifies
 // both under its anchor, refuses node 3 and counts it apart from -missing, so
 // the list is four long and -missing 0 allows min(0, 4 - 3) = 0 absent nodes,
-// which is what there is. Over every outcome of the three draws, the entry
-// among 5 and the two other hops among the 3 usable others: 4 entries x 3 x 2
-// = 24 distinct chains, none through node 3, and the 6 outcomes that draw
-// node 3 as the entry refuse the mirror without naming it
+// which is what there is. The mailbox is node 4. Over every outcome of the two
+// draws, the entry among 0 1 2 3 and the middle hop among the 2 usable others:
+// 3 entries x 2 = 6 distinct chains, none through node 3, and the 2 outcomes
+// that draw node 3 as the entry refuse the mirror without naming it
 func TestNodeUnderProofIsRefusedAndCountedApart(t *testing.T) {
 	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
 		t.Run(s.String(), func(t *testing.T) {
 			tb := newTestbed(t, s, 5)
-			refused := 3
+			const refused, exit = 3, 4
 			tb.publishWithProofs(t, map[int]*pki.Proof{refused: tb.proofAgainst(t, refused, agreementKey(t, tb.p))})
 
 			chains := map[string]bool{}
 			var refusals int
-			eachStream([]int{5, 3, 2}, func(values []uint64) {
+			eachStream([]int{4, 2}, func(values []uint64) {
 				stream := words(values...)
 				sel := tb.selection(3, stream)
 				sel.missing = 0
-				chain, logged, err := build(sel, tb.p)
-				if int(values[0])%5 == refused {
+				chain, err := tb.build(t, sel, exit)
+				entry := int(values[0] % 4)
+				if entry == refused {
 					var failed *entryError
-					if !errors.Is(err, pki.ErrConflict) || !errors.As(err, &failed) || err.Error() != "the entry: "+pki.ErrConflict.Error() {
+					if !errors.Is(err, pki.ErrConflict) || !errors.As(err, &failed) || peerCause(err) != "the entry: "+pki.ErrConflict.Error() {
 						t.Fatalf("the refused node as the entry: %v, want the entry: %v", err, pki.ErrConflict)
 					}
-					if logged != "" || chain != nil || stream.Len() != 16 {
-						t.Fatalf("the refused node as the entry logged %q, chain %v, %d bytes of the stream left", logged, chain, stream.Len())
+					if stream.Len() != 8 {
+						t.Fatalf("the refused node as the entry: %d bytes of the stream left", stream.Len())
 					}
 					refusals++
 					return
 				}
-				if err != nil || len(chain) != 3 || stream.Len() != 0 {
-					t.Fatalf("stream %v: chain = %v, %v, %d bytes left", values, chain, err, stream.Len())
+				path := tb.path(chain)
+				if err != nil || len(path) != 3 || path[0] != entry || path[2] != exit || slices.Contains(path, refused) || stream.Len() != 0 {
+					t.Fatalf("stream %v: chain = %v, %v, %d bytes left", values, path, err, stream.Len())
 				}
-				if chain[0].Addr != tb.addrs[int(values[0])%5] {
-					t.Fatalf("stream %v: the entry is %s", values, chain[0].Addr)
-				}
-				var path []string
-				for _, hop := range chain {
-					if hop.Addr == tb.addrs[refused] {
-						t.Fatalf("stream %v: the refused node is on the chain %v", values, chain)
-					}
-					path = append(path, hop.Addr)
-				}
-				chains[strings.Join(path, " ")] = true
-				lines := strings.Split(strings.TrimSuffix(logged, "\n"), "\n")
-				if len(lines) != 5 || lines[4] != "4 of 5 listed nodes verified, 1 refused by proof" {
-					t.Fatalf("stream %v logged:\n%s", values, logged)
-				}
-				if namesAny(logged, []string{tb.addrs[refused]}) || strings.Contains(logged, "node relay-4 ") {
-					t.Fatalf("the log names the refused node:\n%s", logged)
-				}
+				chains[fmt.Sprint(path)] = true
 			})
-			if len(chains) != 24 || refusals != 6 {
-				t.Fatalf("%d distinct chains and %d refusals, want 24 and 6", len(chains), refusals)
+			if len(chains) != 6 || refusals != 2 {
+				t.Fatalf("%d distinct chains and %d refusals, want 6 and 2", len(chains), refusals)
 			}
-			// every node is the entry in 6 of the 30 outcomes, the refused one too:
-			// the mirror is fetched before it is read
-			if got := tb.requests(); !slices.Equal(got, []int32{6, 6, 6, 6, 6}) {
-				t.Fatalf("requests per node %v, want 6 at each", got)
+			// each of the four is the entry in 2 of the 8 outcomes, the refused one
+			// too: the mirror is fetched before it is read
+			if got := tb.requests(); !slices.Equal(got, []int32{2, 2, 2, 2, 0}) {
+				t.Fatalf("requests per node %v, want 2 at each but the mailbox", got)
+			}
+			view, err := tb.selection(3, nil).mirror(t.Context(), tb.p, 0)
+			if err != nil || !slices.Equal(view.Refused(), []bool{false, false, false, true, false}) {
+				t.Fatalf("refused %v, %v, want node 3 alone", view.Refused(), err)
 			}
 		})
 	}
 }
 
-// the same mirror read with -consistency=false: the proof item is a node the
-// entry does not serve, within -missing. 5 listed, 3 hops: -missing 0 allows
-// min(0, 5 - 3) = 0 absent and there is 1, -missing 1 allows 1. The stream
-// 5, 3, 2 takes entry 0, then the first of the usable others 1 2 4 and the
-// first of the two left: the chain 0 1 2
+// node 3 is one the entry does not serve, within -missing: 5 listed, 3 hops, so
+// -missing 0 allows min(0, 5 - 3) = 0 absent and there is 1, -missing 1 allows
+// 1. The stream takes entry 0, then the first of the usable others 1 2 but the
+// mailbox, node 4: the chain 0 1 4
+func countsAsNotServed(t *testing.T, tb *testbed, consistency bool) {
+	t.Helper()
+	sel := tb.selection(3, words(pick(4, 0), pick(2, 0)))
+	sel.consistency, sel.missing = consistency, 0
+	if _, err := tb.build(t, sel, 4); !errors.Is(err, errTooFew) || peerCause(err) != errTooFew.Error()+": 1 of 5 listed nodes, at most 0 may be" {
+		t.Fatalf("-missing 0: %v", err)
+	}
+	sel = tb.selection(3, words(pick(4, 0), pick(2, 0)))
+	sel.consistency, sel.missing = consistency, 1
+	if chain, err := tb.build(t, sel, 4); err != nil || !slices.Equal(tb.path(chain), []int{0, 1, 4}) {
+		t.Fatalf("-missing 1: chain = %v, %v, want 0 1 4", tb.path(chain), err)
+	}
+}
+
+// with -consistency=false a proof item is a node the entry does not serve
 func TestWithoutConsistencyAProofIsANodeNotServed(t *testing.T) {
-	tb := newTestbed(t, jcrypto.SuiteC25519, 5)
-	tb.publishWithProofs(t, map[int]*pki.Proof{3: tb.proofAgainst(t, 3, agreementKey(t, tb.p))})
-
-	sel := tb.selection(3, words(pick(5, 0), pick(3, 0), pick(2, 0)))
-	sel.consistency, sel.missing = false, 0
-	chain, logged, err := build(sel, tb.p)
-	if !errors.Is(err, errTooFew) || err.Error() != errTooFew.Error()+": 1 of 5 listed nodes, at most 0 may be" || chain != nil || logged != "" {
-		t.Fatalf("-missing 0: chain = %v, %v, logged %q", chain, err, logged)
-	}
-
-	sel = tb.selection(3, words(pick(5, 0), pick(3, 0), pick(2, 0)))
-	sel.consistency, sel.missing = false, 1
-	chain, logged, err = build(sel, tb.p)
-	if err != nil || len(chain) != 3 || chain[0].Addr != tb.addrs[0] || chain[1].Addr != tb.addrs[1] || chain[2].Addr != tb.addrs[2] {
-		t.Fatalf("-missing 1: chain = %v, %v, want nodes 0 1 2", chain, err)
-	}
-	if !strings.HasSuffix(logged, "4 of 5 listed nodes verified\n") || strings.Contains(logged, "refused") {
-		t.Fatalf("-missing 1 logged:\n%s", logged)
-	}
-}
-
-// two consistent bundles of node 3, its listed one and a re-signing with the
-// same onion key, are no proof: with -consistency the node counts as not
-// served, within -missing, and a fixed chain through it reports the class. 5
-// listed, 3 hops: -missing 0 allows 0 absent, -missing 1 allows 1
-func TestProofOfConsistentBundlesCountsAsNotServed(t *testing.T) {
-	tb := newTestbed(t, jcrypto.SuiteC25519, 5)
-	tb.publishWithProofs(t, map[int]*pki.Proof{3: tb.proofAgainst(t, 3, tb.keys[3].onion)})
-
-	sel := tb.selection(3, words(pick(5, 0), pick(3, 0), pick(2, 0)))
-	sel.missing = 0
-	chain, logged, err := build(sel, tb.p)
-	if !errors.Is(err, errTooFew) || err.Error() != errTooFew.Error()+": 1 of 5 listed nodes, at most 0 may be" || chain != nil || logged != "" {
-		t.Fatalf("-missing 0: chain = %v, %v, logged %q", chain, err, logged)
-	}
-
-	sel = tb.selection(3, words(pick(5, 0), pick(3, 0), pick(2, 0)))
-	sel.missing = 1
-	chain, logged, err = build(sel, tb.p)
-	if err != nil || len(chain) != 3 || chain[0].Addr != tb.addrs[0] || chain[1].Addr != tb.addrs[1] || chain[2].Addr != tb.addrs[2] {
-		t.Fatalf("-missing 1: chain = %v, %v, want nodes 0 1 2", chain, err)
-	}
-	if !strings.HasSuffix(logged, "4 of 5 listed nodes verified\n") || strings.Contains(logged, "refused") {
-		t.Fatalf("-missing 1 logged:\n%s", logged)
-	}
-
-	sel = tb.selection(4, nil)
-	sel.fixed = true
-	chain, _, err = build(sel, tb.p)
-	if !errors.Is(err, pki.ErrNoConflict) || err.Error() != "node "+tb.addrs[3]+": "+pki.ErrNoConflict.Error() || chain != nil {
-		t.Fatalf("fixed chain through the node: %v, %v", chain, err)
-	}
-}
-
-// a fixed chain is the configuration, so a node of it under proof is named
-// with the rule the pair breaks; a node under proof off the chain is counted
-// in the verified line and nowhere else
-func TestFixedChainThroughARefusedNodeNamesIt(t *testing.T) {
 	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
 		t.Run(s.String(), func(t *testing.T) {
 			tb := newTestbed(t, s, 5)
-			for _, refused := range []int{1, 0} {
+			tb.publishWithProofs(t, map[int]*pki.Proof{3: tb.proofAgainst(t, 3, agreementKey(t, tb.p))})
+			countsAsNotServed(t, tb, false)
+		})
+	}
+}
+
+// two consistent bundles of a node, its listed one and a re-signing with the
+// same onion key, are no proof: with -consistency the node counts as not
+// served, and a fixed chain through it reports the class
+func TestProofOfConsistentBundlesCountsAsNotServed(t *testing.T) {
+	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
+		t.Run(s.String(), func(t *testing.T) {
+			tb := newTestbed(t, s, 5)
+			tb.publishWithProofs(t, map[int]*pki.Proof{3: tb.proofAgainst(t, 3, tb.keys[3].onion)})
+			countsAsNotServed(t, tb, true)
+
+			tb.publishWithProofs(t, map[int]*pki.Proof{1: tb.proofAgainst(t, 1, tb.keys[1].onion)})
+			sel := tb.selection(3, nil)
+			sel.fixed = true
+			_, err := tb.build(t, sel, 2)
+			fixedChainFailure(t, err, pki.ErrNoConflict)
+		})
+	}
+}
+
+// a node of a fixed chain under proof refuses the chain with its class, neither
+// the node nor the rule the pair breaks named; a node under proof off the chain
+// is in nobody's way
+func TestFixedChainThroughARefusedNodeNamesTheClass(t *testing.T) {
+	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
+		t.Run(s.String(), func(t *testing.T) {
+			tb := newTestbed(t, s, 5)
+			for refused := range 5 {
 				tb.publishWithProofs(t, map[int]*pki.Proof{refused: tb.proofAgainst(t, refused, agreementKey(t, tb.p))})
 				sel := tb.selection(3, nil)
-				sel.fixed, sel.missing = true, 2
-				chain, logged, err := build(sel, tb.p)
-				want := "node " + tb.addrs[refused] + ": pki: the node signed descriptors that contradict each other: two onion keys in one epoch"
-				if !errors.Is(err, pki.ErrConflict) || err.Error() != want || chain != nil || logged != "" {
-					t.Fatalf("node %d under proof: chain = %v, %v, logged %q, want %q", refused, chain, err, logged, want)
+				sel.fixed, sel.missing = true, 0
+				chain, err := tb.build(t, sel, 2)
+				if refused < 3 {
+					fixedChainFailure(t, err, pki.ErrConflict)
+				} else if err != nil || !slices.Equal(tb.path(chain), []int{0, 1, 2}) {
+					t.Fatalf("fixed chain with node %d under proof: %v, %v", refused, tb.path(chain), err)
 				}
-			}
-
-			tb.publishWithProofs(t, map[int]*pki.Proof{4: tb.proofAgainst(t, 4, agreementKey(t, tb.p))})
-			sel := tb.selection(3, nil)
-			sel.fixed, sel.missing = true, 0
-			chain, logged, err := build(sel, tb.p)
-			if err != nil || len(chain) != 3 {
-				t.Fatalf("fixed chain with the fifth node under proof: %v, %v", chain, err)
-			}
-			lines := strings.Split(strings.TrimSuffix(logged, "\n"), "\n")
-			if len(lines) != 5 || lines[4] != "4 of 5 listed nodes verified, 1 refused by proof" || strings.Contains(logged, "node relay-5 ") {
-				t.Fatalf("logged:\n%s", logged)
 			}
 		})
 	}
@@ -247,53 +213,47 @@ func TestPeerRouteRefusesAMailboxUnderProof(t *testing.T) {
 // only together with -auth; a descriptor of 15 min then fails as a node left
 // out, with its class, and passes without the flag
 func TestTrustPolicyFloorsTheLifeWithConsistency(t *testing.T) {
-	tb := newTestbed(t, jcrypto.SuiteC25519, 3)
-	anchor := tb.trust.Anchor.String()
-	for _, c := range []struct {
-		auth, consistency bool
-		minLife           time.Duration
-	}{
-		{true, true, pki.MinDescriptorLife},
-		{true, false, 0},
-		{false, true, 0},
-		{false, false, 0},
-	} {
-		ca := anchor
-		if !c.auth {
-			ca = ""
-		}
-		pol, err := trustPolicy(c.auth, ca, jcrypto.SuiteC25519, pki.Skew, c.consistency)
-		if err != nil || pol.MinLife != c.minLife || (len(pol.Anchor.Pub) > 0) != c.auth {
-			t.Fatalf("auth %v consistency %v: %+v, %v, want MinLife %v", c.auth, c.consistency, pol, err, c.minLife)
-		}
-	}
-
-	short := slices.Clone(tb.bundles)
-	short[1] = tb.resigned(t, 1, tb.keys[1].onion, t0, 15*time.Minute)
-	tb.publish(t, short)
-	for _, c := range []struct {
-		consistency bool
-		want        error
-	}{
-		{true, pki.ErrDescLife},
-		{false, nil},
-	} {
-		trust, err := trustPolicy(true, anchor, jcrypto.SuiteC25519, pki.Skew, c.consistency)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sel := tb.selection(3, nil)
-		sel.fixed, sel.trust, sel.consistency = true, trust, c.consistency
-		chain, _, err := build(sel, tb.p)
-		if c.want == nil {
-			if err != nil || len(chain) != 3 {
-				t.Fatalf("consistency off: chain = %v, %v, want the 15 min descriptor taken", chain, err)
+	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
+		t.Run(s.String(), func(t *testing.T) {
+			tb := newTestbed(t, s, 3)
+			anchor := tb.trust.Anchor.String()
+			for _, c := range []struct {
+				auth, consistency bool
+				minLife           time.Duration
+			}{
+				{true, true, pki.MinDescriptorLife},
+				{true, false, 0},
+				{false, true, 0},
+				{false, false, 0},
+			} {
+				ca := anchor
+				if !c.auth {
+					ca = ""
+				}
+				pol, err := trustPolicy(c.auth, ca, s, pki.Skew, c.consistency)
+				if err != nil || pol.MinLife != c.minLife || (len(pol.Anchor.Pub) > 0) != c.auth {
+					t.Fatalf("auth %v consistency %v: %+v, %v, want MinLife %v", c.auth, c.consistency, pol, err, c.minLife)
+				}
 			}
-			continue
-		}
-		if !errors.Is(err, c.want) || err.Error() != "node "+tb.addrs[1]+": "+c.want.Error() || chain != nil {
-			t.Fatalf("consistency on: chain = %v, %v, want node %s: %v", chain, err, tb.addrs[1], c.want)
-		}
+
+			short := slices.Clone(tb.bundles)
+			short[1] = tb.resigned(t, 1, tb.keys[1].onion, t0, 15*time.Minute)
+			tb.publish(t, short)
+			for _, consistency := range []bool{true, false} {
+				trust, err := trustPolicy(true, anchor, s, pki.Skew, consistency)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sel := tb.selection(3, nil)
+				sel.fixed, sel.trust, sel.consistency = true, trust, consistency
+				chain, err := tb.build(t, sel, 2)
+				if consistency {
+					fixedChainFailure(t, err, pki.ErrDescLife)
+				} else if err != nil || !slices.Equal(tb.path(chain), []int{0, 1, 2}) {
+					t.Fatalf("consistency off: chain = %v, %v, want the 15 min descriptor taken", tb.path(chain), err)
+				}
+			}
+		})
 	}
 }
 

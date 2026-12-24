@@ -20,6 +20,7 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/internal/fetch"
+	"github.com/jimichi-org/jimichi/mailbox"
 )
 
 var infoAt = regexp.MustCompile(`info on ([^,]+),`)
@@ -33,7 +34,7 @@ func startInfo(t *testing.T, lim infoLimits) (addr string, stats func() string) 
 		t.Fatal(err)
 	}
 	admin := net.JoinHostPort("127.0.0.1", freePort(t, "127.0.0.1"))
-	cfg := config{listen: "127.0.0.1:0", info: "127.0.0.1:0", stats: admin, exit: exitEcho, descriptorTTL: time.Hour, infoLimits: lim}
+	cfg := config{listen: "127.0.0.1:0", info: "127.0.0.1:0", stats: admin, exit: exitMailbox, mailbox: mailbox.DefaultLimits(), descriptorTTL: time.Hour, infoLimits: lim}
 	var out logBuffer
 	stop, done := make(chan os.Signal, 1), make(chan error, 1)
 	go func() { done <- serveNode(p, cfg, log.New(&out, "", 0), stop) }()

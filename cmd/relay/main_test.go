@@ -13,6 +13,7 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/wire"
 )
 
@@ -129,7 +130,7 @@ func TestDelayFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := config{listen: "127.0.0.1:0", info: "127.0.0.1:0", stats: "127.0.0.1:0", exit: exitEcho, descriptorTTL: time.Hour}
+	base := config{listen: "127.0.0.1:0", info: "127.0.0.1:0", stats: "127.0.0.1:0", exit: exitMailbox, mailbox: mailbox.DefaultLimits(), descriptorTTL: time.Hour}
 	over := base
 	over.delay = 401 * time.Millisecond
 	if err := serveNode(p, over, log.New(&logBuffer{}, "", 0), make(chan os.Signal)); err == nil || !strings.Contains(err.Error(), "delay 401ms outside") {

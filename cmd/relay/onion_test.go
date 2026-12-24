@@ -23,6 +23,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/internal/fetch"
+	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/pki"
 	"github.com/jimichi-org/jimichi/relay"
 	"github.com/jimichi-org/jimichi/wire"
@@ -742,7 +743,7 @@ func TestNodeRotatesAndOpensSetupsWithItsNewKey(t *testing.T) {
 	}
 	clk := &clock{now: time.Now()}
 	cfg := config{
-		listen: "127.0.0.1:0", info: "127.0.0.1:0", stats: "127.0.0.1:0", exit: exitEcho,
+		listen: "127.0.0.1:0", info: "127.0.0.1:0", stats: "127.0.0.1:0", exit: exitMailbox, mailbox: mailbox.DefaultLimits(),
 		descriptorTTL: time.Hour, onionRotate: time.Hour, now: clk.Now,
 	}
 	var out logBuffer
@@ -785,7 +786,7 @@ func TestNodeRotatesAndOpensSetupsWithItsNewKey(t *testing.T) {
 		}
 		return *v
 	}
-	echoes := func(onion []byte, link []byte) bool {
+	answers := func(onion []byte, link []byte) bool {
 		t.Helper()
 		cl, err := client.Dial(client.Config{Provider: p, Chain: []client.Node{{Addr: cells, StaticPub: onion, LinkPub: link}}})
 		if err != nil {
@@ -795,7 +796,7 @@ func TestNodeRotatesAndOpensSetupsWithItsNewKey(t *testing.T) {
 		_ = cl.Send([]byte("ping"))
 		select {
 		case reply, open := <-cl.Replies():
-			return open && string(reply) == "ping"
+			return open && isAnswerToPing(reply)
 		case <-time.After(5 * time.Second):
 			t.Fatal("the circuit neither answered nor closed")
 			return false
@@ -823,13 +824,13 @@ func TestNodeRotatesAndOpensSetupsWithItsNewKey(t *testing.T) {
 	if bytes.Equal(next.OnionPub, first.OnionPub) || !bytes.Equal(next.LinkPub, first.LinkPub) {
 		t.Fatal("the rotation must change the onion key and keep the link key")
 	}
-	if !echoes(next.OnionPub, next.LinkPub) {
+	if !answers(next.OnionPub, next.LinkPub) {
 		t.Fatal("the relay does not open a setup for the key its node publishes")
 	}
-	if !echoes(first.OnionPub, next.LinkPub) {
+	if !answers(first.OnionPub, next.LinkPub) {
 		t.Fatal("the relay does not open a setup for the replaced key during its grace")
 	}
-	if echoes(next.LinkPub, next.LinkPub) {
+	if answers(next.LinkPub, next.LinkPub) {
 		t.Fatal("the relay opened a setup with its link key")
 	}
 }

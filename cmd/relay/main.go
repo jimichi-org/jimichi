@@ -157,7 +157,7 @@ func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, linkKEM, peers *st
 	suiteName = fs.String("suite", suite.Default.String(), "primitive suite: gost or c25519")
 	linkKEM = fs.String("link-kem", link.KEMDefault.String(), "KEM of the link handshake: suite, mlkem1024 or none; suite is mlkem1024 on c25519 and none on gost, which has no KEM; it must be the same at every node and client, a side set otherwise is refused and nothing falls back; none leaves a recorded link of c25519 to X25519 alone")
 	fs.StringVar(&cfg.keymem, "keymem", "all,lockall", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero, lockall; all,lockall adds lockall to all: every page of the process stays out of swap, which needs an unlimited RLIMIT_MEMLOCK; secret is n/a")
-	fs.StringVar(&cfg.exit, "exit", exitEcho, "as an exit: echo sends the payload back along the circuit, mailbox keeps queues of end-to-end records and answers every request, none sends a cover reply")
+	fs.StringVar(&cfg.exit, "exit", exitMailbox, "as an exit: mailbox keeps queues of end-to-end records and answers every request, none sends a cover reply")
 	cfg.mailbox = mailbox.DefaultLimits()
 	fs.DurationVar(&cfg.mailbox.TTL, "mailbox-ttl", cfg.mailbox.TTL, "with -exit mailbox: how long a record waits for its fetch, and how long a queue nobody fetches is held against eviction")
 	fs.IntVar(&cfg.mailbox.Depth, "mailbox-depth", cfg.mailbox.Depth, "with -exit mailbox: records one queue holds; -mailbox-queues times this must fit -mailbox-records")
@@ -317,7 +317,7 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 		defer store.Close()
 	}
 
-	r, err := relay.New(relayConfig(provider, staticPriv, staticPub, cfg, n, deliverFor(cfg.exit, store)))
+	r, err := relay.New(relayConfig(provider, staticPriv, staticPub, cfg, n, deliverFor(store)))
 	if err != nil {
 		return fmt.Errorf("relay: %w", err)
 	}
@@ -444,7 +444,6 @@ func relayConfig(provider jcrypto.CryptoProvider, staticPriv *secmem.Buffer, sta
 }
 
 const (
-	exitEcho    = "echo"
 	exitMailbox = "mailbox"
 	exitNone    = "none"
 )
@@ -462,7 +461,7 @@ func checkConsistencyFlags(every time.Duration) error {
 
 func checkExit(exit string, lim mailbox.Limits) error {
 	switch exit {
-	case exitEcho, exitNone:
+	case exitNone:
 		return nil
 	case exitMailbox:
 		if lim.TTL <= 0 || lim.Depth <= 0 || lim.Queues <= 0 || lim.Records <= 0 {
@@ -473,19 +472,16 @@ func checkExit(exit string, lim mailbox.Limits) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("-exit %q: want echo, mailbox or none", exit)
+	return fmt.Errorf("-exit %q: want mailbox or none", exit)
 }
 
 // the payload is never logged: that would hand out exactly the metadata the
 // node exists to withhold. A nil Deliver makes every reply a cover reply
-func deliverFor(exit string, store *mailbox.Store) relay.Deliver {
-	switch {
-	case exit == exitMailbox && store != nil:
-		return store.Deliver
-	case exit == exitEcho:
-		return func(_ uint64, payload []byte) []byte { return payload }
+func deliverFor(store *mailbox.Store) relay.Deliver {
+	if store == nil {
+		return nil
 	}
-	return nil
+	return store.Deliver
 }
 
 func splitList(s string) []string {

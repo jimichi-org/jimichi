@@ -1,7 +1,6 @@
 package conversation
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"reflect"
@@ -159,34 +158,37 @@ func TestAnotherCardEndsTheConversation(t *testing.T) {
 }
 
 func TestPairRefusesACardItCannotUse(t *testing.T) {
-	p := c25519(t)
-	n := newNet(t, p, nil)
-	pi, pr := parties(t, p)
-	a := n.join("a", pi, 1, 1, nil)
-	b := n.join("b", pr, 1, 1, nil)
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		n := newNet(t, p, nil)
+		pi, pr := parties(t, p)
+		a := n.join("a", pi, 1, 1, nil)
+		b := n.join("b", pr, 1, 1, nil)
 
-	elsewhere := b.party.id.Card()
-	elsewhere.Mailbox = "relay-4.jimichi.svc.cluster.local:9000"
-	gost := b.party.id.Card()
-	gost.Suite = jcrypto.SuiteGOST
-	gost.Static = bytes.Repeat([]byte{7}, 64)
-	for _, c := range []struct {
-		name string
-		card e2e.Card
-		want error
-	}{
-		{"another mailbox", elsewhere, e2e.ErrCard},
-		{"another suite", gost, e2e.ErrCard},
-		{"its own card", a.party.id.Card(), e2e.ErrSelf},
-	} {
-		if err := a.c.onPair(c.card); !errors.Is(err, c.want) {
-			t.Fatalf("%s: %v, want %v", c.name, err, c.want)
+		elsewhere := b.party.id.Card()
+		elsewhere.Mailbox = "relay-4.jimichi.svc.cluster.local:9000"
+		other := jcrypto.SuiteGOST
+		if p.Suite() == other {
+			other = jcrypto.SuiteC25519
 		}
-		if a.c.session != nil || a.c.finished {
-			t.Fatalf("%s left a session or ended the conversation", c.name)
+		foreign := newParty(t, withoutKEM{mustSuite(t, other)}).id.Card()
+		for _, c := range []struct {
+			name string
+			card e2e.Card
+			want error
+		}{
+			{"another mailbox", elsewhere, e2e.ErrCard},
+			{"another suite", foreign, e2e.ErrCard},
+			{"its own card", a.party.id.Card(), e2e.ErrSelf},
+		} {
+			if err := a.c.onPair(c.card); !errors.Is(err, c.want) {
+				t.Fatalf("%s: %v, want %v", c.name, err, c.want)
+			}
+			if a.c.session != nil || a.c.finished {
+				t.Fatalf("%s left a session or ended the conversation", c.name)
+			}
 		}
-	}
-	n.start(t, a, b)
+		n.start(t, a, b)
+	})
 }
 
 // records that arrive before pinning are held, the oldest pushed out, and go

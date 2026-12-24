@@ -23,6 +23,7 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
+	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/pki"
 )
 
@@ -39,7 +40,7 @@ type boundAuthNode struct {
 
 func (b boundAuthNode) config(now func() time.Time, lock bool) config {
 	return config{
-		listen: b.Cells, info: b.Info, stats: b.Stats, exit: exitEcho,
+		listen: b.Cells, info: b.Info, stats: b.Stats, exit: exitMailbox, mailbox: mailbox.DefaultLimits(),
 		auth: true, name: b.Name, advertise: b.Cells, peerInfoPort: b.InfoPort,
 		descriptorTTL: time.Hour, onionRotate: 30 * time.Minute, lock: lock, now: now,
 	}
@@ -190,7 +191,7 @@ func TestExtendingNodeRunsAtTheMemlockMinimum(t *testing.T) {
 				}
 				select {
 				case reply, open := <-cl.Replies():
-					return open && string(reply) == "ping"
+					return open && isAnswerToPing(reply)
 				case <-time.After(10 * time.Second):
 					return false
 				}

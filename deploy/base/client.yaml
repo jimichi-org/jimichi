@@ -2,7 +2,9 @@
 # a message every 2 s, client-b answers each. Each pod is a new identity that
 # scripts/introduce.sh pins at the other, so a rollout never runs two pods of
 # one client, and the selector names the client: a selector cannot change, and
-# the deployment of client-a from before client-b goes first (Makefile, e2e.sh)
+# the deployment of client-a from before client-b goes first (Makefile, e2e.sh).
+# -peer is what the client does anyway; an older image under the same tag sends
+# its messages in the clear without it
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -54,8 +56,6 @@ spec:
             - "relay-1.jimichi.svc.cluster.local:9000,relay-2.jimichi.svc.cluster.local:9000,relay-3.jimichi.svc.cluster.local:9000,relay-4.jimichi.svc.cluster.local:9000,relay-5.jimichi.svc.cluster.local:9000"
             - "-hops"
             - "3"
-            - "-mode"
-            - "fixed"
             - "-rate"
             - "200ms"
             - "-peer"
@@ -122,8 +122,6 @@ spec:
             - "relay-1.jimichi.svc.cluster.local:9000,relay-2.jimichi.svc.cluster.local:9000,relay-3.jimichi.svc.cluster.local:9000,relay-4.jimichi.svc.cluster.local:9000,relay-5.jimichi.svc.cluster.local:9000"
             - "-hops"
             - "3"
-            - "-mode"
-            - "fixed"
             - "-rate"
             - "200ms"
             - "-peer"
