@@ -49,7 +49,9 @@ A network uses one suite. Its name is not sent; it enters every key.
 
 ukm is 8 bytes read as a little endian number; zero counts as one. RFC 7836 writes the factor 4·ukm·d
 modulo q. For a point of the prime order subgroup it is the same; a point with a component of order 2
-or 4 gives another result, so a side that reduces does not agree with one that does not.
+or 4 gives another result, so a side that reduces does not agree with one that does not. In the link
+handshake ukm is the constant 1 (the argument is in CRYPTO, "Production Noise profile"); every other
+agreement takes it from the transcript.
 
 A public key from outside is refused when:
 
