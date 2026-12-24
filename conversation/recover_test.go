@@ -34,16 +34,15 @@ func (n *testNet) lose(from *testPeer, count int) *int {
 	return lost
 }
 
-// 65 records lost in a row put the next one past the window of the
-// receiver, and the direction is wedged: nothing more of it opens. The stale
-// bound is longer than the loss, so the receiver is not stale when the loss
-// ends and the window refusals keep it from opening anything after it. A new
-// handshake follows within 2 x StaleAfter plus HandshakeTimeout of the last
-// record that opened, give or take a few round trips, and messages flow both
-// ways again. First from the initiator to the responder, then back
-func TestWedgedDirectionRecoversByANewHandshake(t *testing.T) {
+// 65 records lost in a row, one past what a hash chain with a window of 64 took,
+// leave the session as it is: the next record opens and counts them. A
+// direction that loses everything for longer than StaleAfter goes stale, and a
+// new handshake follows within 2 x StaleAfter plus HandshakeTimeout of the last
+// record that opened, give or take a few round trips. First from the initiator
+// to the responder, then back
+func TestOnlyALossPastTheStaleBoundTakesANewHandshake(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
-		const staleAfter, hsTimeout = 100, 40
+		const staleAfter, hsTimeout, gap = 100, 40, 65
 		change := func(c *Config) {
 			c.StaleAfter = ticks(staleAfter)
 			c.Keepalive = ticks(50)
@@ -57,15 +56,22 @@ func TestWedgedDirectionRecoversByANewHandshake(t *testing.T) {
 
 		for round, dir := range [][2]*testPeer{{ini, resp}, {resp, ini}} {
 			from, to := dir[0], dir[1]
-			epoch, window, start := ini.c.epoch, to.session().Window, n.tick
-			lost := n.lose(from, e2e.MaxSkip+1)
-			n.until("the loss", 2*e2e.MaxSkip, func() bool { return *lost == e2e.MaxSkip+1 })
-			if to.state() == e2e.StateStale {
-				t.Fatalf("round %d: %s stale during the loss", round, to.name)
+			epoch, before := ini.c.epoch, to.session()
+			lost := n.lose(from, gap)
+			n.until("the loss", 2*gap, func() bool { return *lost == gap })
+			body := fmt.Sprintf("past the gap %d", round)
+			from.send(t, body)
+			n.until("a message past the gap", 10, func() bool { return to.count(body) == 1 })
+			if st := to.session(); st.Lost != before.Lost+gap || st.Window != 0 || st.Stale != before.Stale || ini.c.epoch != epoch {
+				t.Fatalf("round %d: epoch %d, was %d, %+v", round, ini.c.epoch, epoch, st)
 			}
-			n.until("the wedge", 10, func() bool { return to.session().Window > window })
 
-			const limit = 2*staleAfter + hsTimeout + 10
+			start := n.tick
+			const limit, all = 2*staleAfter + hsTimeout + 10, 1 << 30
+			lost = n.lose(from, all)
+			n.until("the receiver stale", staleAfter+5, func() bool { return to.session().Stale > before.Stale })
+			n.until("a new handshake", limit, func() bool { return ini.c.epoch > epoch })
+			*lost = all
 			n.until("a new confirmed session", limit, func() bool { return ini.c.epoch > epoch && confirmed(ini, resp) })
 			if took := n.tick - start; took > limit {
 				t.Fatalf("round %d: the session came back %d ticks after the loss began, over %d", round, took, limit)

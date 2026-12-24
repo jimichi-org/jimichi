@@ -28,15 +28,27 @@ const (
 	testPayload = 444
 )
 
-// every test runs on a provider that fails it on a signing call
+// every test runs on a provider that fails it on a signing call. A net is a
+// test's own, so the suites and the tests that use them run side by side; nothing
+// after the call sees their results
 func eachSuite(t *testing.T, run func(t *testing.T, p jcrypto.CryptoProvider)) {
 	t.Helper()
+	t.Parallel()
+	eachSuiteInTurn(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		t.Parallel()
+		run(t, p)
+	})
+}
+
+// GOST under the race detector costs some 30 times c25519, and the driver is the
+// same on both, so the longest matrices are smaller there. The run without the
+// detector, a step of its own in CI, has them whole
+func costly(p jcrypto.CryptoProvider) bool { return underRace && p.Suite() == jcrypto.SuiteGOST }
+
+func eachSuiteInTurn(t *testing.T, run func(t *testing.T, p jcrypto.CryptoProvider)) {
+	t.Helper()
 	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
-		p, err := suite.New(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Run(s.String(), func(t *testing.T) { run(t, noSigning{CryptoProvider: p, t: t}) })
+		t.Run(s.String(), func(t *testing.T) { run(t, mustSuite(t, s)) })
 	}
 }
 
@@ -152,9 +164,14 @@ type fakeCircuit struct {
 	closed   bool
 	refused  error
 	sendErr  error
+	// runs at the start of every Send, to tell the work before it apart
+	onSend func()
 }
 
 func (f *fakeCircuit) Send(b []byte) error {
+	if f.onSend != nil {
+		f.onSend()
+	}
 	if f.closed {
 		return errors.New("fake circuit: closed")
 	}
@@ -191,10 +208,12 @@ func (f *fakeCircuit) puts() [][]byte {
 }
 
 type testNet struct {
-	t       testing.TB
-	p       jcrypto.CryptoProvider
-	clock   *testClock
-	tick    int
+	t     testing.TB
+	p     jcrypto.CryptoProvider
+	clock *testClock
+	tick  int
+	// the time of one step; a peer ticks on every step its rate falls on
+	beat    time.Duration
 	store   *mailbox.Store
 	deliver deliverFunc
 	nextID  uint64
@@ -215,7 +234,7 @@ func newNet(t testing.TB, p jcrypto.CryptoProvider, change func(*mailbox.Limits)
 		t.Fatal(err)
 	}
 	t.Cleanup(store.Close)
-	return &testNet{t: t, p: p, clock: clock, store: store, deliver: store.Deliver}
+	return &testNet{t: t, p: p, clock: clock, beat: testRate, store: store, deliver: store.Deliver}
 }
 
 func (n *testNet) wrap(w func(next deliverFunc) deliverFunc) { n.deliver = w(n.deliver) }
@@ -231,11 +250,14 @@ type testPeer struct {
 	party    party
 	c        *Conversation
 	up, down int
+	every    int
 	paused   bool
 	// runs the tick of the peer when set, to look at it from both sides
 	around func(tick func())
-	got    []string
-	events []Event
+	// sees every reply the conversation is about to take
+	arrives func(reply []byte)
+	got     []string
+	events  []Event
 	// the ticks Dial was called on, and what it answers
 	dials   []int
 	dialErr error
@@ -266,7 +288,7 @@ func (n *testNet) join(name string, pt party, up, down int, change func(*Config)
 		n.t.Fatalf("%s: %v", name, err)
 	}
 	c.attach(cfg.First)
-	pr.c = c
+	pr.c, pr.every = c, int(cfg.Rate/n.beat)
 	n.t.Cleanup(c.teardown)
 	n.peers = append(n.peers, pr)
 	return pr
@@ -306,6 +328,9 @@ func (pr *testPeer) answer() {
 		}
 		fl := f.flights[0]
 		f.flights = f.flights[1:]
+		if pr.arrives != nil {
+			pr.arrives(fl.reply)
+		}
 		pr.c.onReply(fl.reply)
 	}
 	pr.settle()
@@ -334,7 +359,7 @@ func (pr *testPeer) settle() {
 // conversation that is not paused ticks
 func (n *testNet) step() {
 	n.tick++
-	n.clock.Add(testRate)
+	n.clock.Add(n.beat)
 	for _, f := range n.before {
 		f()
 	}
@@ -349,7 +374,7 @@ func (n *testNet) step() {
 		}
 	}
 	for _, pr := range n.peers {
-		if !pr.paused {
+		if !pr.paused && n.tick%pr.every == 0 {
 			if pr.around != nil {
 				pr.around(pr.c.onTick)
 			} else {

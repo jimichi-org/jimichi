@@ -43,7 +43,7 @@ type kkVector struct {
 
 const addr = "relay-5.jimichi.svc.cluster.local:9000"
 
-// the handshake of the e2e layer: prologue 01 and both cards, the record kind
+// the handshake of the e2e layer: prologue 02 and both cards, the record kind
 // mixed in before each message, zero payloads filling a 392-byte record. The
 // values come from a separate implementation, see e2e/vectors_test.go
 var kkVectors = []kkVector{
@@ -60,11 +60,11 @@ var kkVectors = []kkVector{
 		qI:    "1b76bac7bbf4ab62e913962b3ae233c1",
 		qR:    "2bb76210f9e763355d2e7ceb5d405651",
 
-		hashKK1: "4cb85b369c9359ee95f5c4364ffc60f2709e15da84bf0f37add3a9271a9cd1ec",
-		hashKK2: "ec571492cfdd33881c728333790b4bd3e70b0931df797648d75f69b2bbfe473d",
-		sid:     "7ed5c612162b432daf6426fa3d4a820c4f5edab007b23e451b4c21953bbdb071",
-		i2r:     "727d332473e962fcc4ccf3f34a4710931857bc56acabef3a3da9f09451945077",
-		r2i:     "27538a8958b44078934443a937f9933f19555b6360f9b24173c21ceefa25d5ef",
+		hashKK1: "17e9dc82f4f5f5e756360a3a3913c646c6ae0f6a83138d494af1cdea26fecaf4",
+		hashKK2: "f53ec89df5f2010315deac96b0542c4b2294832cb1b7db58ea5c8cc98d73aa7c",
+		sid:     "f818b68beafa05416a9180ddfbd40c0504d730e58916ffcbcd12dac3d8fdafdd",
+		i2r:     "266b96f6cf943ccdf161b63fa30ca6d662a3b0a2293edc9477c46eec8e1790a4",
+		r2i:     "5e53d8dfa88b3e9c8c65ecf28067f82a1dee7b16bb3a094f40c6b4377800051d",
 	},
 	{
 		suite: jcrypto.SuiteGOST,
@@ -83,11 +83,11 @@ var kkVectors = []kkVector{
 		qI: "43611fb8fd90df8a0e1e036177d0a24a",
 		qR: "68a5779ba1e5a07385e74bd9fa049055",
 
-		hashKK1: "f2ef61d932ede7c06faf6815165dc2d7d890e321f9116a6fd973aca3512b5c4e",
-		hashKK2: "21ea722b084360498b89c77750530b574ee7261e0c7e619d9d1d9e1fde2fde65",
-		sid:     "e76c7613a16acc2311d1c94a13dbe2e5def2923649beaec3f075cd331b7f4c96",
-		i2r:     "0627700425ddd0e03c6ff7ca1770f1b7ac2e14efc716f783476822e5f9995dd8",
-		r2i:     "e63eb7d326e264a65f53e359a561caba0151b03db17b9a0cc938514e476c9145",
+		hashKK1: "6f06077e300f4074402a477a37d7ec59f71a7e7b89295b2f8b2417172bc86eb3",
+		hashKK2: "867744f8ecdccd7b25b1ef36de69d2ce7197679296422afc41b8d6fde9363cdc",
+		sid:     "cf306af63cc9e7a2c4c37e7968b9d62d4bd98a3fec087553e284dc54c6cce1f7",
+		i2r:     "6a464068b762b8a5beaedf1f63deeabaa229d6386f33fb5044d1214cf3f184af",
+		r2i:     "5ceb1666105771e7b09a7a5685f558da065297cf5b53c9b21caff5c33b301c72",
 	},
 }
 
@@ -116,7 +116,7 @@ func TestKKVectors(t *testing.T) {
 				return kp
 			}
 			si, sr := keyPair(v.sI, v.SI), keyPair(v.sR, v.SR)
-			pro := [][]byte{{0x01}, card(t, v.suite, v.qI, v.SI), card(t, v.suite, v.qR, v.SR)}
+			pro := [][]byte{{0x02}, card(t, v.suite, v.qI, v.SI), card(t, v.suite, v.qR, v.SR)}
 			payload := make([]byte, 392-1-len(unhex(t, v.SI))-16)
 
 			ini, err := noise.New(noise.Config{Provider: &fixedEphemeral{CryptoProvider: p, t: t, keys: [][2]string{{v.eI, v.EI}}},

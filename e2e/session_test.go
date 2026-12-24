@@ -502,6 +502,7 @@ func TestCloseReleasesEverything(t *testing.T) {
 				t.Fatalf("%s holds %v after Close", name, held)
 			}
 		}
+		pr.wantTrees(t, "after Close", 0)
 		if _, err := pr.ini.SealDummy(); !errors.Is(err, ErrNotReady) {
 			t.Fatalf("SealDummy after Close: %v", err)
 		}
@@ -512,9 +513,9 @@ func TestCloseReleasesEverything(t *testing.T) {
 	})
 }
 
-// what a live session holds: the identity, one chain key per direction, and
-// at the initiator nothing of the handshake
-func TestLiveSessionHoldsTwoChainKeys(t *testing.T) {
+// what a live session holds: the identity, one tree per direction, and at the
+// initiator nothing of the handshake
+func TestLiveSessionHoldsTwoTrees(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := newPair(t, p, Options{})
 		if held := pr.trackI.held(); held["ephemeral"] != 2 || len(held) != 2 || held["mix"] != 1 {
@@ -528,9 +529,83 @@ func TestLiveSessionHoldsTwoChainKeys(t *testing.T) {
 		}
 		for name, tp := range map[string]*trackingProvider{"initiator": pr.trackI, "responder": pr.trackR} {
 			held := tp.held()
-			if held["ephemeral"] != 1 || held[purposeStepNext] != 2 || len(held) != 2 {
+			if held["ephemeral"] != 1 || len(held) != 1 {
 				t.Fatalf("%s holds %v", name, held)
 			}
+		}
+		pr.wantTrees(t, "two live sessions", 2)
+	})
+}
+
+// a client whose sessions derive the record keys another way says so in the
+// prologue, so its kk1 is refused at once, whichever side is the old one
+func TestAnotherSessionVersionIsRefused(t *testing.T) {
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		for _, old := range []string{"initiator", "responder"} {
+			pr := newPair(t, p, Options{})
+			s := pr.ini
+			if old == "responder" {
+				s = pr.resp
+			}
+			s.mu.Lock()
+			s.prologue[0] = []byte{0x01}
+			s.mu.Unlock()
+			if old == "initiator" {
+				pr.ini.Stored(mustHandshake(t, pr.ini))
+				pr.clock.Add(time.Minute)
+				if !pr.ini.Tick() {
+					t.Fatal("no new kk1 under the old prologue")
+				}
+			}
+			wantRefusedAsIs(t, "kk1 with an old "+old, pr.resp, mustHandshake(t, pr.ini), ErrBad)
+			if pr.resp.State() != StateHandshaking || pr.resp.Stats().Handshakes != 0 {
+				t.Fatalf("an old %s got a session", old)
+			}
+		}
+	})
+}
+
+// the previous session goes only once both trees of the new one stand: a full
+// key memory at any buffer leaves it, stale but able to come back. The same at
+// kk2 starts the initiator over
+func TestNoMemoryForTheNewSession(t *testing.T) {
+	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		pr := newPair(t, p, Options{StaleFetches: 1})
+		pr.handshake(t)
+		pr.confirm(t)
+		pr.resp.Fetched()
+		for nth := 1; nth <= 2; nth++ {
+			kk1 := mustHandshake(t, newSession(t, p, pr.idI, pr.idR.Card(), Options{}))
+			before := pr.resp.view()
+			pr.buffers.refuse(nth)
+			_, err := pr.resp.Receive(kk1)
+			wantErr(t, "kk1 without memory", err, errInjected)
+			after := pr.resp.view()
+			// the ring took E_I when kk1 opened
+			before.Seen, before.SeenNext = after.Seen, after.SeenNext
+			if !viewsEqual(before, after) {
+				t.Fatalf("no memory for buffer %d changed the session", nth)
+			}
+			wantHeld(t, "responder without memory", pr.trackR, 1)
+			pr.wantTrees(t, "without memory at kk1", 2)
+		}
+		mustReceive(t, pr.resp, mustSeal(t, pr.ini, "back"), EventMessage)
+
+		for nth := 1; nth <= 2; nth++ {
+			fresh := newPair(t, p, Options{})
+			kk1 := mustHandshake(t, fresh.ini)
+			fresh.ini.Stored(kk1)
+			mustReceive(t, fresh.resp, kk1, EventSession)
+			fresh.buffers.refuse(nth)
+			_, err := fresh.ini.Receive(mustHandshake(t, fresh.resp))
+			wantErr(t, "kk2 without memory", err, errInjected)
+			if fresh.ini.State() != StateHandshaking || fresh.ini.Epoch() != 1 {
+				t.Fatalf("initiator %v in epoch %d", fresh.ini.State(), fresh.ini.Epoch())
+			}
+			wantHeld(t, "initiator started over", fresh.trackI, 3)
+			fresh.wantTrees(t, "without memory at kk2", 1)
+			fresh.handshake(t)
+			fresh.confirm(t)
 		}
 	})
 }

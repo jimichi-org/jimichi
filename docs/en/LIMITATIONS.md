@@ -188,11 +188,15 @@ English | [Русский](../ru/LIMITATIONS.md)
   and a reply is dropped when the application has 64 of them unread. A reply the exit did not send
   cannot be told from a delayed one by the client. A -peer client gives no reliable delivery either:
   a refused put (10 or 11) only delays a real message: its body goes back to the outbox and is
-  sealed again, and a sticky record is put again as it is, but a record the mailbox has stored is
-  not put again, so a real message is lost with it when its lifetime at the mailbox runs out, its
-  queue is evicted, it is lost in a fetch reply or it falls outside the window after a gap, and it
-  is dropped when the queue of received messages is full; a body whose put has an unknown outcome is
-  sent again, so a duplicate is possible, and the order of messages is not kept across refusals.
+  sealed again. A sticky record is put again as it is while its circuit lives; after a silent circuit,
+  and with cover puts after any end of a circuit, a sticky data record is sealed anew (ARCHITECTURE,
+  subsection "Conversation", Rebuild). A record the mailbox has stored is not put again, so a real
+  message is lost with it when its lifetime at the mailbox runs out, its queue is evicted, it is lost
+  in a fetch reply or it came after a record with a higher number, and it is dropped when the queue of
+  received messages is full; a body whose put has an unknown outcome is sent again, so a duplicate is
+  possible, and the order of messages is not kept across refusals. A message of the side whose circuits
+  are silent may arrive once per such circuit and once more, and with cover puts once per closed circuit
+  as well. A mailbox that drops almost every record shows only in the receiver's count of lost records.
   Delivery acknowledgements are planned ([#84](https://github.com/jimichi-org/jimichi/issues/84)).
 - Any break in the counter order closes the circuit. A neighbouring node can cause one with a
   single cell. One reply that fails a check at the client does the same, and any node of the
@@ -472,14 +476,24 @@ English | [Русский](../ru/LIMITATIONS.md)
     its put, or by any node of the circuit, which ends it: the message goes back to the outbox and
     is sealed again on the next tick with a circuit. With spoiled replies that is about once per
     round trip for each such message, with no limit per epoch; a refused put costs one new seal,
-    which then goes as copies.
+    which then goes as copies;
+  - at either side, by the mailbox or a node that holds the replies back until their timeout: a sticky
+    record is sealed again after a silent circuit, on the first request of the new one, once per
+    circuit, beyond the bound on asks and answers.
 
   So only the marks of asks and answers are bounded, not those on a side with a message; marks on
   both sides link the two entries. With cover puts, the default, a record is sealed on every tick; a
-  drain slot does the same work of sealing as an ordinary tick in the same state. The size of the
-  lag, on a slot as well, is not measured; the conversation set records it only descriptively
-  (EXPERIMENT, block 1). Sealing a dummy record on every tick or sending at a fixed offset after the
-  tick would keep the switch a pure baseline; neither is done.
+  drain slot does the same work of sealing as an ordinary tick in the same state. A record opened
+  right before a tick delays the request by a time that depends on its number, with cover puts as
+  well (CRYPTO, "Hash ratchet", the cost). A record that does not open costs the same descent, so with
+  a forged number the mailbox picks both the moment and the size of the delay, up to 65 DeriveKey per
+  reply. A kk1 or kk2 handed out right before a tick delays the request by the key agreements and the
+  preparation of leaf 0 (64 DeriveKey), once per accepted handshake, with cover puts as well. A forged
+  kk1 costs the responder 2 Agree per reply in any state of the session, a forged kk2 costs the
+  initiator as much while it waits for kk2. The size of the lag, on a slot as well, is not measured;
+  the conversation set records it only descriptively (EXPERIMENT, block 1). Sealing a dummy record
+  on every tick or sending at a fixed offset after the tick would keep the switch a pure baseline;
+  neither is done.
 - The mailbox removes a record when it hands it out, and the conversation driver does not put a
   record again once a copy of it got 01: a record whose every stored copy is lost in fetch replies
   with the receiver's circuit is gone (ARCHITECTURE, subsection "Conversation", Rebuild). A real
@@ -495,13 +509,17 @@ English | [Русский](../ru/LIMITATIONS.md)
   the ask is repeated 10 s after the mailbox stored it, and if its circuit went silent as well, the
   timeout and the rebuild are added again. There are at most 2 asks and 2 answers per epoch, after
   that the keepalive remains, up to 30 s. Until 01 the ask is put as copies on every tick.
-- The receiver opens no record past a gap of more than 64 numbers
-  ([#264](https://github.com/jimichi-org/jimichi/issues/264)). Its circuits that go silent can
-  lose more than that, with the drain on or off and, when the peer runs with cover puts, without a
-  backlog in the queue: two in a row at the default rate of 200 ms, a single one at rates from about
-  160 ms down. It then opens nothing until the session goes stale and a new handshake replaces it,
-  and the messages stored meanwhile are lost (ARCHITECTURE, subsection "Conversation", parameter
-  rule).
+- A circuit of the receiver that goes silent loses up to one record per request until the reply
+  timeout: the mailbox removed them when it handed them out, and they are not sent again
+  ([#84](https://github.com/jimichi-org/jimichi/issues/84)). A confirmed session survives any number of
+  such circuits. If the requests do not reach the mailbox either, the peer goes stale after 90 s, and
+  some messages are lost until a new handshake (ARCHITECTURE, subsection "Conversation").
+- With -cover-puts=false a node that holds the replies back and closes every circuit of one side before
+  the reply timeout, for longer than 90 s, can still make the peer stale: a sticky record then stays a
+  copy, since a new seal would show at the entry, and the peer refuses the copies by their number. A
+  stale responder seals nothing until the next new record opens. A stale initiator starts a new
+  handshake, a confirmed responder refuses it until it goes stale itself, and what the responder seals
+  before that is lost.
 - There are no guard nodes: a client without -peer draws a fresh entry for every circuit, a -peer
   client one for every process (its rebuilds go through the same entry). One chain has a rogue
   entry and a rogue exit with probability p = k(k-1)/(N(N-1)), 0.1 for two rogue nodes of five
@@ -595,8 +613,10 @@ English | [Русский](../ru/LIMITATIONS.md)
   W x rate, ticks without put show.
   A refused put shows the contact and the mailbox that the other side does not fetch.
 - There is no post-compromise recovery: a hash ratchet without a DH ratchet, and a new handshake
-  after staleness gives it only on the side. Whoever holds the recipient's private identity key
-  (KCI), or a mailbox that replays an old kk1, can only reset a session that is absent,
+  after staleness gives it only on the side. A gap in the numbers leads to no new handshake: a
+  session lives under one root until it goes stale, a restart or number 2^32 - 1, with no time limit
+  ([#136](https://github.com/jimichi-org/jimichi/issues/136)). Whoever holds the recipient's private
+  identity key (KCI), or a mailbox that replays an old kk1, can only reset a session that is absent,
   unconfirmed or stale (CRYPTO, "End-to-end layer").
 - Denial of service: any node of either circuit or the mailbox stops the conversation while it
   keeps at it. Once it stops, the conversation recovers by a rebuild and a new handshake within
@@ -628,8 +648,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   hash of the pinned card in the contact pinned line links the logs of the two clients of a pair.
 - The end-to-end layer is a Noise-shaped machine, not an instance of Noise; the symbolic model of
   the KK handshake over CryptoProvider ([formal/README.md](../../formal/README.md)) takes perfect
-  primitives and two records in each direction, and the GOST composition is checked by a harness
-  matched on c25519 and by a separate Python implementation (CRYPTO).
+  primitives, two records in each direction and record keys from a hash chain and not from the key tree,
+  and the GOST composition is checked by a harness matched on c25519 and by a separate Python implementation (CRYPTO).
 - Deniable authentication between clients is offline only (THREAT_MODEL, "Deniability"). Not
   claimed: online deniability, against a judge acting together with the recipient during the
   session; deniability of metadata: the mailbox sees which circuit puts a record into which queue

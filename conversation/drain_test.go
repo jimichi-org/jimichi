@@ -268,9 +268,10 @@ func (p *sealCounter) calls() [3]int64 {
 
 // an observer of a's entry sees the work of a tick: a slot does the work of
 // the tick it replaces. A tick with room in the window and no sticky record
-// seals a new record, on a slot one it erases: NewAEAD once, DeriveKey twice
-// and Hash once. A copy and a full window call nothing, on a slot or not. A
-// round trip of 23 ticks fills a's window, and since 23 is not a multiple of 4
+// seals a new record, on a slot one it erases: NewAEAD, DeriveKey and Hash once
+// each before the request goes out, whatever the number; the leaf of the next
+// one comes after it. A copy and a full window call nothing, on a slot or not.
+// A round trip of 23 ticks fills a's window, and since 23 is not a multiple of 4
 // the put a reply frees falls on a slot now and then; a pause of b fills its
 // queue, so every class comes up
 func TestASlotSealsAsTheTickWouldHave(t *testing.T) {
@@ -289,7 +290,7 @@ func TestASlotSealsAsTheTickWouldHave(t *testing.T) {
 		classes := map[class]int{}
 		a.around = func(tick func()) {
 			k := class{int(a.c.tag)%4 == 3, "new record"}
-			want := [3]int64{1, 2, 1}
+			want := [3]int64{1, 1, 1}
 			switch {
 			case a.c.inflight >= a.c.cfg.Window:
 				k.does, want = "full window", [3]int64{}
@@ -297,10 +298,17 @@ func TestASlotSealsAsTheTickWouldHave(t *testing.T) {
 				k.does, want = "copy", [3]int64{}
 			}
 			before := a.session()
+			sends := 0
+			a.circ().onSend = func() {
+				counter.on.Store(false)
+				sends++
+			}
 			counter.calls()
 			counter.on.Store(true)
 			tick()
-			counter.on.Store(false)
+			if sends != 1 {
+				t.Fatalf("tick %d sent %d requests", n.tick, sends)
+			}
 			got, after := counter.calls(), a.session()
 			records := uint64(0)
 			if k.does == "new record" && !k.slot {
@@ -388,7 +396,11 @@ func TestAnAbsentPeerDoesNotWidenTheGap(t *testing.T) {
 // puts in flight
 func TestALongRoundTripDoesNotWidenTheGap(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
-		for _, every := range []int{0, 4, 8, 16} {
+		periods := []int{4, 0, 8, 16}
+		if costly(p) {
+			periods = periods[:2]
+		}
+		for _, every := range periods {
 			t.Run(fmt.Sprintf("every %d", every), func(t *testing.T) {
 				const trip = 31
 				n := newNet(t, p, func(l *mailbox.Limits) { l.TTL = 20 * time.Second })
@@ -438,9 +450,7 @@ func TestALongRoundTripDoesNotWidenTheGap(t *testing.T) {
 // record: the backlog of 20 ticks away and what a adds outlast them. With
 // every 4 the queue takes all of a's puts and b loses those 50. Otherwise it
 // fills: two records in flight are refused and the mailbox stores the probe
-// twice, so one of the 50 is a copy and b loses 51. All of it is inside the
-// window of 64, so the session lives on; a number taken on each slot would
-// have added 16 or more at every 4 and lost it
+// twice, so one of the 50 is a copy and b loses 51. The session lives on
 func TestASilentCircuitWithABacklogKeepsTheSession(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		for _, c := range []struct {

@@ -13,9 +13,9 @@ import (
 
 // the values the documentation states, held literally
 func TestDocumentedValues(t *testing.T) {
-	if MaxSkip != 64 || bitmapSize != 64 || RecordSize != 392 || InnerSize != 371 || MaxBody != 368 || QueueSize != 16 {
-		t.Fatalf("window %d, bitmap %d, record %d, inner %d, body %d, queue %d",
-			MaxSkip, bitmapSize, RecordSize, InnerSize, MaxBody, QueueSize)
+	if treeDepth != 32 || prologueVersion != 2 || bitmapSize != 64 || RecordSize != 392 || InnerSize != 371 || MaxBody != 368 || QueueSize != 16 {
+		t.Fatalf("tree %d, prologue %d, bitmap %d, record %d, inner %d, body %d, queue %d",
+			treeDepth, prologueVersion, bitmapSize, RecordSize, InnerSize, MaxBody, QueueSize)
 	}
 	o := Options{}.withDefaults()
 	if o.HandshakeTimeout != 60*time.Second || o.StaleFetches != 450 || o.Seen != 64 || o.Now == nil {
@@ -80,9 +80,9 @@ func forgeries(t *testing.T, p jcrypto.CryptoProvider, s *Session, realKK1 []byt
 	s.mu.Lock()
 	next, established, accepted := s.recv.n, s.established, bytes.Clone(s.accepted)
 	s.mu.Unlock()
-	beyond := ErrBad
+	past := ErrBad
 	if established {
-		beyond = ErrWindow
+		past = ErrWindow
 	}
 	pub := len(stranger)
 	out := []forgery{
@@ -93,7 +93,9 @@ func forgeries(t *testing.T, p jcrypto.CryptoProvider, s *Session, realKK1 []byt
 		{"data at the next number", random(kindData, num(next)), ErrBad},
 		{"data 3 ahead", random(kindData, num(next+3)), ErrBad},
 		{"data 64 ahead", random(kindData, num(next+64)), ErrBad},
-		{"data 65 ahead", random(kindData, num(next+65)), beyond},
+		{"data 65 ahead", random(kindData, num(next+65)), ErrBad},
+		{"data at the last number", random(kindData, num(lastNumber-1)), ErrBad},
+		{"data past the last number", random(kindData, num(lastNumber)), past},
 		{"kk1 under a stranger's key", random(kindKK1, stranger), ErrBad},
 		{"kk2 under a stranger's key", random(kindKK2, stranger), ErrBad},
 		{"kk1 with a real E_I not taken yet", random(kindKK1, realKK1[1:1+pub]), ErrBad},
@@ -222,13 +224,14 @@ func TestForgedKK1DoesNotSpendTheEphemeralKey(t *testing.T) {
 }
 
 // a refusal, a skip and a restart give back every key they took: the steady
-// state is the identity and two chains, or the identity, e_I and ck while the
+// state is the identity and two trees, or the identity, e_I and ck while the
 // initiator waits for kk2
 func TestRefusalsAndRestartsReleaseKeys(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		pr := newPair(t, p, Options{StaleFetches: 2})
 		wantHeld(t, "initiator waiting for kk2", pr.trackI, 3)
 		wantHeld(t, "responder before kk1", pr.trackR, 1)
+		pr.wantTrees(t, "before the handshake", 0)
 
 		first := mustHandshake(t, pr.ini)
 		pr.ini.Stored(first)
@@ -238,26 +241,30 @@ func TestRefusalsAndRestartsReleaseKeys(t *testing.T) {
 			t.Fatal("no restart after the kk2 timeout")
 		}
 		wantHeld(t, "initiator after the kk2 timeout", pr.trackI, 3)
+		pr.wantTrees(t, "after the kk2 timeout", 1)
 		// the responder replaces its unconfirmed session
 		pr.handshake(t)
-		wantHeld(t, "responder after a replacement", pr.trackR, 3)
-		wantHeld(t, "initiator with a session", pr.trackI, 3)
+		wantHeld(t, "responder after a replacement", pr.trackR, 1)
+		wantHeld(t, "initiator with a session", pr.trackI, 1)
+		pr.wantTrees(t, "after a replacement", 2)
 		pr.confirm(t)
 
 		mustSeal(t, pr.ini, "skipped")
 		mustSeal(t, pr.ini, "skipped")
 		mustReceive(t, pr.resp, mustSeal(t, pr.ini, "after a skip of 2"), EventMessage)
-		wantHeld(t, "responder after a skip", pr.trackR, 3)
+		wantHeld(t, "responder after a skip", pr.trackR, 1)
 
 		forged := mustSeal(t, pr.ini, "renumbered")
 		binary.BigEndian.PutUint32(forged[1:], number(forged)+3)
 		wantRefusedAsIs(t, "a record 3 ahead that does not open", pr.resp, forged, ErrBad)
-		wantHeld(t, "responder after a forged record", pr.trackR, 3)
+		wantHeld(t, "responder after a forged record", pr.trackR, 1)
+		pr.wantTrees(t, "after a skip and a forged record", 2)
 
 		bad := sealRaw(t, pr.ini, rawInner(0x02, 1, []byte("a"), 0))
 		wantRefusedAsIs(t, "a record with a bad layout", pr.resp, bad, ErrBad)
-		wantHeld(t, "responder after a bad layout", pr.trackR, 3)
-		wantHeld(t, "initiator after sealing", pr.trackI, 3)
+		wantHeld(t, "responder after a bad layout", pr.trackR, 1)
+		wantHeld(t, "initiator after sealing", pr.trackI, 1)
+		pr.wantTrees(t, "after a bad layout", 2)
 
 		pr.ini.Fetched()
 		pr.ini.Fetched()
@@ -265,11 +272,13 @@ func TestRefusalsAndRestartsReleaseKeys(t *testing.T) {
 			t.Fatal("no restart of the stale initiator")
 		}
 		wantHeld(t, "initiator after a stale restart", pr.trackI, 3)
+		pr.wantTrees(t, "after a stale restart", 1)
 		pr.resp.Fetched()
 		pr.resp.Fetched()
 		pr.handshake(t)
-		wantHeld(t, "responder after replacing a stale session", pr.trackR, 3)
-		wantHeld(t, "initiator with the new session", pr.trackI, 3)
+		wantHeld(t, "responder after replacing a stale session", pr.trackR, 1)
+		wantHeld(t, "initiator with the new session", pr.trackI, 1)
+		pr.wantTrees(t, "with the new session", 2)
 	})
 }
 
@@ -350,7 +359,8 @@ func TestNumberSpentOnAFailedSeal(t *testing.T) {
 		if st := pr.resp.Stats(); st.Lost != 2 {
 			t.Fatalf("lost %d", st.Lost)
 		}
-		wantHeld(t, "initiator after the failed seals", pr.trackI, 3)
+		wantHeld(t, "initiator after the failed seals", pr.trackI, 1)
+		pr.wantTrees(t, "after the failed seals", 2)
 	})
 }
 
@@ -388,6 +398,7 @@ func TestLocalFailureIsNotABadRecord(t *testing.T) {
 		if st := pr.resp.Stats(); st.Bad != 0 {
 			t.Fatalf("local failures counted as bad records: %+v", st)
 		}
-		wantHeld(t, "responder after local failures", pr.trackR, 3)
+		wantHeld(t, "responder after local failures", pr.trackR, 1)
+		pr.wantTrees(t, "after local failures", 2)
 	})
 }

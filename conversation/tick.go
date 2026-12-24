@@ -38,6 +38,10 @@ func (c *Conversation) onTick() {
 		}
 	}
 	c.send(p, now)
+	// after the send, since this work depends on the number of the next record
+	if c.session != nil {
+		c.session.Prepare()
+	}
 }
 
 const (
@@ -94,10 +98,12 @@ func (c *Conversation) choosePut(now time.Time) *put {
 		return &put{rec: c.sticky.rec, epoch: c.epoch, sticky: c.sticky}
 	}
 	need, ask, answer := c.wanted(now)
+	need = need || c.again
 	p := c.fresh(now, need)
 	if p == nil || !c.stall && !need {
 		return p
 	}
+	c.again = false
 	if answer {
 		c.answeredAt = now
 		c.answersInEpoch++
@@ -278,6 +284,7 @@ func (c *Conversation) take(rec []byte, now time.Time) bool {
 		c.deliver(ev.Body)
 	}
 	c.syncEpoch(now)
+	c.session.Prepare()
 	return true
 }
 
@@ -351,7 +358,7 @@ func (c *Conversation) syncEpoch(now time.Time) {
 	if c.sticky != nil && c.sticky.body != nil {
 		c.giveBack(c.sticky.body)
 	}
-	c.sticky = nil
+	c.sticky, c.again = nil, false
 	for _, r := range c.pending {
 		if r.put != nil && r.put.body != nil {
 			c.giveBack(r.put.body)

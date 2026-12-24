@@ -450,6 +450,7 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 		{"immediate mode", func(f *peerFlags) { f.mode = "immediate" }},
 		{"cover cells", func(f *peerFlags) { f.cover = time.Second }},
 		{"a rate below the reply buffer", func(f *peerFlags) { f.rate = 39 * time.Millisecond }},
+		{"a rate that lets the contact go stale", func(f *peerFlags) { f.rate = 3*time.Second + 1 }},
 		{"jitter as long as the rate", func(f *peerFlags) { f.jitter = f.rate }},
 		{"negative jitter", func(f *peerFlags) { f.jitter = -time.Millisecond }},
 		{"admin on a name", func(f *peerFlags) { f.admin = "localhost:9201" }},
@@ -483,6 +484,7 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 		func(f *peerFlags) {
 			f.rate, f.jitter = conversation.MinRate(conversation.DefaultReplyTimeout), time.Millisecond
 		},
+		func(f *peerFlags) { f.rate = 3 * time.Second },
 		func(f *peerFlags) { f.fixed, f.mailbox = true, nodes[2] },
 		func(f *peerFlags) { f.hops = 2 },
 		func(f *peerFlags) { f.hops = 4 },
@@ -496,6 +498,16 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 			t.Errorf("%+v: %v", flags, err)
 		}
 	}
+	policy := secmem.CurrentPolicy()
+	t.Cleanup(func() { _ = secmem.SetPolicy(policy) })
+	long := good()
+	long.rate, long.suite, long.linkKEM, long.keymem = 3001*time.Millisecond, "c25519", "none", "none"
+	var out logBuffer
+	if set, code := prelude(long, log.New(&out, "", 0)); set != nil || code != 2 ||
+		!strings.Contains(out.String(), "-rate 3.001s: want at most 3s, a silent circuit must be replaced before the contact goes stale") {
+		t.Errorf("a rate of 3.001 s: code %d, %q", code, out.String())
+	}
+
 	gost := provider(t, jcrypto.SuiteGOST)
 	f := good()
 	f.hops = 4

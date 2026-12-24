@@ -136,6 +136,7 @@ func TestConversationCheck(t *testing.T) {
 		}, "send gap"},
 		{"negative ready within", func(c *Config) { c.Conversation.ReadyWithin = -time.Second }, "ready within"},
 		{"short period", func(c *Config) { c.Conversation.BRate = 10 * time.Millisecond }, "want at least"},
+		{"long period", func(c *Config) { c.Conversation.BRate = 3*time.Second + 1 }, "want at most"},
 		{"cover puts at two periods", func(c *Config) {
 			c.Conversation.CoverPuts, c.Conversation.BRate = true, 400*time.Millisecond
 		}, "periods must be equal"},

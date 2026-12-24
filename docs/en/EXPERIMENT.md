@@ -964,7 +964,7 @@ of its own and fetches one per tick of its own.
 
 | Flag | Rule |
 |---|---|
-| `-peer-rate` | only with `-set conversation`; at least the MinRate of a conversation |
+| `-peer-rate` | only with `-set conversation`; at least the MinRate of a conversation, 39.22 ms, and at most its MaxRate, 3 s; the level fetch-2x fetches every 2R, so R goes up to 1.5 s |
 | `-flows` | K, 32 by default, 2 to 256: the entry relay admits at most 512 client links |
 | `-duration` | 30 s by default, at most 4 min: a record of the mailbox lives 5 min; a multiple of every bin of `-bins`, or a short last bin moves the mean of its phase class and leaves a trace of the tick after the schedule is removed |
 | `-send` | 4R by default, shared by every level for the pairs; below 4R refused (the load rule 2 max(ARate, BRate) at the fetch-2x level) |
@@ -2084,7 +2084,7 @@ Bounds of the features:
 - the conversation is alive during the snapshots at `exchanged`, and a request holds F for a moment on
   every tick: a match there may be such a copy. The recorded request counts show how many ticks fell in;
 - a match covers the whole pattern: copies cut into cipher blocks or registers are not found;
-- keys are not searched: neither record and chain keys nor the identity key. The target does not depend
+- keys are not searched: neither record keys and the nodes of their trees nor the identity key. The target does not depend
   on how they are derived or on the records of the handshake.
 
 Metric: the share of evaluated trials with a match, as in the stretch target, by suite, policy,
@@ -2139,8 +2139,8 @@ The broader scenarios below remain unimplemented and unmeasured, deferred beyond
 | External acquisition after the session | post-session persistence and the observed time window in the selected acquisition view |
 | Search on disk, in swap and in the image | whether selected key material is found |
 | Node key theft at a given age of recorded setup cells | fraction of recorded setups whose layer opens, against time from recording to theft, with and without onion key rotation |
-| Memory of a `-peer` client during a conversation | identity key and ratchet chains; the e2e target above covers F and the plaintext of a record |
-| Memory of a `-peer` client after keys move on | record key after opening and previous chain key after a ratchet step |
+| Memory of a `-peer` client during a conversation | identity key and nodes of the trees of record keys; the e2e target above covers F and the plaintext of a record |
+| Memory of a `-peer` client after keys move on | record key after opening and the nodes of the wiped path after a descent |
 | Client container after closing | remaining volume-key representations; the stretch target above partly covers the password, the stretch state and W |
 
 ### Block 5. Client container, adversaries A5 and A6
@@ -2347,7 +2347,8 @@ Changed after this series ([#139](https://github.com/jimichi-org/jimichi/issues/
   at a node do not include this.
 - Hash of both suites erases the copies of its input after every call. A setup at a node hashes its
   transcript, so the rows of setup at a node do not include this either.
-- New benchmarks: BenchmarkDeliver (mailbox), BenchmarkRecordSeal and BenchmarkRecordOpen (e2e),
+- New benchmarks: BenchmarkDeliver (mailbox), BenchmarkRecordSeal, BenchmarkPrepare and
+  BenchmarkRecordOpen (e2e),
   BenchmarkTick (conversation, a fake circuit), BenchmarkSecretDo (secmem), BenchmarkVaultOpen
   (vault). The cost of Secret on the tick of a client comes from a pair of builds without and with
   the experiment under `-keymem all`.
@@ -2406,7 +2407,9 @@ more than three layers into a setup cell, so the block has no level above three 
 
 The end-to-end layer has two benchmarks in e2e. BenchmarkKK times one handshake of both sides:
 two sessions with their card checks, kk1 and kk2. BenchmarkRatchetStep times one record with a
-368-byte body: a step and a Seal at the sender, a step and an Open at the receiver. No
+368-byte body: a descent and a Seal at the sender, a descent and an Open at the receiver. The cost
+of a descent depends on the record number, so the mean over many records is taken; BenchmarkRecordSeal
+times the seal with its leaf prepared, BenchmarkPrepare the preparation apart. No
 measurement of either is recorded yet, and there is no earlier one to compare with: the layer is
 new. Their numbers are a planned measurement and will be published only from a recorded run.
 

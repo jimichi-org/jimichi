@@ -8,6 +8,11 @@ the offline deniability claim. They check the design as docs/en/CRYPTO.md and
 docs/en/ARCHITECTURE.md describe it. The Go code is not extracted: a model follows wire, relay,
 noise and e2e by hand and changes before them.
 
+One part is behind the code. The models hold the earlier key schedule of the records, a hash chain per
+direction (ck_n+1 from ck_n), while the code derives the record keys from a key tree (CRYPTO, "Hash
+ratchet"). So the results about records are about the chain; the tokens, the prologue, Split and the
+confirmation are those of the code, except for the version byte of the prologue, which is left out.
+
 | File | What it holds |
 |---|---|
 | primitives.pvl | the CryptoProvider operations: DH with its one equation, public keys as bytes with an encoding, Agree, DeriveKey, AEAD, signatures |
@@ -96,7 +101,7 @@ the start.
 | with_cards_in_prologue | both cards in the prologue | responder-authentic, initiator-authentic, first-flight-fresh: the queue of a card is swapped unnoticed |
 | with_confirmation | the responder waits for the first record of the initiator | message-secrecy, responder-live: the responder seals into a session opened by a kk1 forged with its own key, and the records open once the initiator's key is taken later (confidentiality level 4 of a responder payload in Noise) |
 | with_directions | Split keys and the direction byte of each step | record-authentic: a record reflected to its sender opens |
-| with_ratchet | ck_n+1 from ck_n by DeriveKey | message-secrecy, initiator-authentic, record-authentic, responder-live: a later chain gives the keys of earlier records |
+| with_ratchet | ck_n+1 from ck_n by DeriveKey, in the earlier schedule; now the erased nodes of the key tree | message-secrecy, initiator-authentic, record-authentic, responder-live: a later chain gives the keys of earlier records |
 | with_ring | the ring of the kk1 seen, the last 64 in the code | first-flight-fresh: a replayed kk1 is accepted twice |
 
 ## deny.pv
@@ -136,7 +141,9 @@ nonces, zero handshake payloads, the same GenerateEphemeral and no other random 
 - The ring of kk1 holds every kk1 of a pair of cards for ever; the code holds the last 64 in the
   memory of the process. A kk1 older than the last 64, or any kk1 after a restart, is accepted
   again, and resets only a session that is absent, unconfirmed or stale (CRYPTO, "KK handshake").
-- In KK: two records per direction, each read once per session, no replay window or skip window, no
+- The key tree of the records: that the nodes a side keeps give no key of an earlier number is held by
+  the tests of e2e, not by a model.
+- In KK: two records per direction, each read once per session, no gaps in the numbers, no
   stale sessions, epochs, restarts, dummy records, the ask bit or the mailbox. The payload
   ciphertexts are left out of h, and the hash of the transcript is a constructor the attacker can
   take apart, so the model binds less than the code.

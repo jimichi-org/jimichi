@@ -44,8 +44,8 @@ func BenchmarkKK(b *testing.B) {
 	})
 }
 
-// one record: a step and a Seal at the sender, a step and an Open at the
-// receiver
+// one record: the descents of both ends, a Seal and an Open. The cost of a
+// descent depends on the number, so only the mean over many records counts
 func BenchmarkRatchetStep(b *testing.B) {
 	eachSuiteB(b, func(b *testing.B, p jcrypto.CryptoProvider) {
 		idI, idR := identities(b, p, p)
@@ -75,13 +75,17 @@ func livePairB(b *testing.B, p jcrypto.CryptoProvider) *pair {
 	return pr
 }
 
-// the sender's half of a record on the tick of a client: the step and the
-// seal under the policy in force, Secret included where the build has it
+// the sender's half of a record on the tick of a client before its request
+// goes out: the seal with its leaf prepared, under the policy in force, Secret
+// included where the build has it
 func BenchmarkRecordSeal(b *testing.B) {
 	eachSuiteB(b, func(b *testing.B, p jcrypto.CryptoProvider) {
 		pr := livePairB(b, p)
 		body := make([]byte, MaxBody)
-		for b.Loop() {
+		for i := 0; i < b.N; i++ {
+			b.StopTimer()
+			pr.ini.Prepare()
+			b.StartTimer()
 			if _, err := pr.ini.Seal(body); err != nil {
 				b.Fatal(err)
 			}
@@ -89,8 +93,23 @@ func BenchmarkRecordSeal(b *testing.B) {
 	})
 }
 
-// the receiver's half: the step and the open; the seal of each record is
-// left out of the time
+// the work after the request went out, the mean over the numbers
+func BenchmarkPrepare(b *testing.B) {
+	eachSuiteB(b, func(b *testing.B, p jcrypto.CryptoProvider) {
+		pr := livePairB(b, p)
+		for i := 0; i < b.N; i++ {
+			b.StopTimer()
+			if _, err := pr.ini.SealDummy(); err != nil {
+				b.Fatal(err)
+			}
+			b.StartTimer()
+			pr.ini.Prepare()
+		}
+	})
+}
+
+// the receiver's half: the descent and the open, the mean over the numbers;
+// the seal of each record is left out of the time
 func BenchmarkRecordOpen(b *testing.B) {
 	eachSuiteB(b, func(b *testing.B, p jcrypto.CryptoProvider) {
 		pr := livePairB(b, p)

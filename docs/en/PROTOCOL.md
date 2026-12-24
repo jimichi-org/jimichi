@@ -12,14 +12,12 @@ implementation against: "Test vectors" at the end.
 | link | neighbours | handshake message of 2112 or 528 bytes, frame of 528 | 5 hybrid, 4 classical |
 | cell | client and the nodes of a circuit | 512 bytes | 2 |
 | mailbox | client and the exit | request of 427 bytes, reply of 396 | 1 |
-| end-to-end | two clients | record of 392 bytes | card 1, prologue 1 |
+| end-to-end | two clients | record of 392 bytes | card 1, prologue 2 |
 
 - Not here: how a client gets the keys of the nodes (certificates, descriptors, roster, mirror:
   ARCHITECTURE, "Formats") and the client container (ARCHITECTURE, "Client container").
-- The end-to-end section describes the layer as it is now. It will change: a session has to outlive
-  silent circuits ([#264](https://github.com/jimichi-org/jimichi/issues/264)) and its handshake is to
-  become hybrid ([#258](https://github.com/jimichi-org/jimichi/issues/258)), the latter with a new
-  version of the card.
+- The end-to-end section describes the layer as it is now. Its handshake is to become hybrid
+  ([#258](https://github.com/jimichi-org/jimichi/issues/258)), with a new version of the card.
 - No version is negotiated at any layer. A side that reads another version refuses.
 
 ## Conventions
@@ -457,25 +455,35 @@ KK of Noise over the derivation of this document and not that of the link. MixHa
 
 | Step | Computation |
 |---|---|
-| start | `h = H(T("noise/e2e/kk", 01, card of the initiator, card of the responder))`; MixHash(S_I); MixHash(S_R) |
+| start | `h = H(T("noise/e2e/kk", 02, card of the initiator, card of the responder))`; MixHash(S_I); MixHash(S_R) |
 | kk1 | MixHash(01); MixHash(E_I); es, ss; c1 = Seal |
 | kk2 | MixHash(02); MixHash(E_R); ee, se; c2 = Seal |
 | a DH token | `th = H(T("noise/dh", h, u8(token)))`; `s = Agree(own, theirs, th)`; the first time ck = s, later `ck = Mix(ck, s, th)`. Tokens: ee 3, es 4, se 5, ss 6 |
 | Seal | `k = Derive(ck, "noise/key", H(T("noise/key", h)))`; `c = AEAD(k, 0^nonce, 0^(375 - P), associated data h)`; MixHash(c) |
 | Split | `th = H(T("noise/split", h))`; `i2r = Derive(ck, "noise/split/i2r", th)`, `r2i = Derive(ck, "noise/split/r2i", th)`; SID = h |
 
-### Ratchet
+The first byte of the prologue is the version of the session: 02 is the key tree below. A side of
+another version fails at kk1.
 
-Each direction d (1 from the initiator, 2 from the responder) has a chain key, at first i2r or r2i, and
-a number n from zero:
+### Key tree
+
+Each direction d (1 from the initiator, 2 from the responder) numbers its records n = 0, 1, 2, ... and
+has a binary tree of keys of depth 32. Node (l, first) covers the numbers first to first + 2^l - 1. The
+root, node (32, 0), is i2r or r2i; leaf n is node (0, n).
 
 ```
-th_n   = H(T("e2e/step", SID, u8(d), u32be(n)))
-mk_n   = Derive(ck_n, "e2e/step/key", th_n)
-ck_n+1 = Derive(ck_n, "e2e/step/next", th_n)
+th                             = H(T("e2e/tree", SID, u8(d), u8(l), u32be(first)))    l from 32 down to 1
+node (l - 1, first)            = Derive(node (l, first), "e2e/tree/left", th)
+node (l - 1, first + 2^(l-1))  = Derive(node (l, first), "e2e/tree/right", th)
+mk_n                           = Derive(leaf n, "e2e/step/key", H(T("e2e/step", SID, u8(d), u32be(n))))
 
 inner  = u8 flags || u16be(length) || body || zeroes, 371 bytes
 ```
+
+- So a receiver finds the key of any number from the one it expects next, whatever was lost in between.
+- For forward secrecy a side erases, once record n is sealed or opened, every node that covers n or a
+  number below it, and keeps the right nodes beside the path: one node of level l for each bit l set in
+  2^32 - (n + 1).
 
 | Flags | Record |
 |---|---|
@@ -483,7 +491,7 @@ inner  = u8 flags || u16be(length) || body || zeroes, 371 bytes
 | 1 | a dummy, length 0 |
 | 3 | a dummy that asks for a record; only from a responder not yet confirmed |
 
-Numbers end at 2^32 - 2; after that the initiator starts a new handshake.
+Numbers end at 2^32 - 2; after that the initiator starts a new handshake. No number is used twice.
 
 ### States
 
@@ -498,9 +506,26 @@ Numbers end at 2^32 - 2; after that the initiator starts a new handshake.
 | initiator | stale, or out of numbers | | handshaking with a new kk1 |
 | both | stale | a record opened | as before it went stale |
 
-A side that is not sure a record was stored puts the same bytes again, and the receiver drops the copy
-by its number. A message whose outcome stays unknown is sealed again as a new record, so it can arrive
-twice.
+### Putting records
+
+A request carries one record at most, and its reply tells what became of the put. A refused reply, or
+the end of the circuit before the reply, leaves the outcome unknown. What the peer relies on:
+
+| Record | Is put |
+|---|---|
+| kk1, kk2 | with the same bytes until stored, on the next circuits too |
+| the first data record of the initiator, a message or a dummy | with the same bytes until stored |
+| a data record the mailbox had no room for | the message is sealed again under a new number; while the mailbox goes on refusing, one record is put with the same bytes until it is stored |
+| a data record of unknown outcome | the message is sealed again under a new number. A record that was being put with the same bytes goes on so, except after a silent circuit |
+
+- A silent circuit is one whose requests get no reply for 10 s. The mailbox may have handed the record out
+  while its reply was lost; the peer then refuses every copy by its number, opens nothing and goes
+  stale. So no data record is put with the same bytes after such a circuit: the next one starts with a
+  new record, a dummy when there is no message, and that one is put until stored. This client does the
+  same after any end of a circuit when it puts a record in every request.
+- A side with nothing to say puts a dummy at least every 30 s, or the peer goes stale.
+- The peer drops a copy by its number. A message sealed again can arrive twice.
+- The period of requests is 3 s at most: with a longer one a silent circuit makes the peer stale.
 
 ### Refusals
 
@@ -511,11 +536,12 @@ None of these changes the session, and the peer is told nothing.
 | any | a length other than 392; a first byte other than 1, 2 or 3; kk1 at an initiator, kk2 at a responder; a data record without a session |
 | kk1 | the bytes of the accepted one, as a copy; an E_I among those of the last 64 that opened, as a replay; a bad key; a tag; a payload that is not zeroes |
 | kk2 | after the session is up; a bad key; a tag; a payload that is not zeroes. The initiator goes on waiting for the genuine one |
-| data | a number below the next expected: a copy or a late one, the keys are gone; a number more than 64 above it; a tag |
+| data | a number below the next expected: a copy or a late one, the keys are gone; the number 2^32 - 1; a tag |
 | inner | flags other than 0, 1 and 3; 3 from the initiator; a length above 368; a dummy with a length; bytes after the body that are not zeroes |
 
-To take a record with a number above the expected one, step the chain on to it on a copy and keep the
-result only if the record opens. The numbers in between are lost.
+A record with a number above the expected one is taken, however far it is. Go down the tree on a copy and
+keep the result only if the record opens: a forged number must change nothing. The numbers in between are
+lost.
 
 ## Test vectors
 
@@ -530,6 +556,7 @@ implementation in Python, and no published set is run.
 | [noise/testdata/hybrid.json](../../noise/testdata/hybrid.json) | the hybrid patterns step by step, with the ML-KEM values the link vectors use |
 | [wire/testdata/chain.json](../../wire/testdata/chain.json) | three circuits, the longest of each suite among them: the keys of every hop, the setup cell on every link, data and cover cells both ways on every link |
 | [e2e/vectors_test.go](../../e2e/vectors_test.go) | the card, the handshake and the first records with every value in between; the records as hashes |
+| [e2e/tree_test.go](../../e2e/tree_test.go) | record keys of a tree from a fixed root and SID, the last number among them |
 | [mailbox/codec_test.go](../../mailbox/codec_test.go) | queue identifiers and the layout of requests and replies |
 | [crypto/c25519/testdata](../../crypto/c25519/testdata) | Wycheproof for X25519, Ed25519 and ML-KEM-1024; XChaCha20-Poly1305: the example of its draft and cases of a separate Python implementation, among them ones that must not open |
 | [crypto/providertest](../../crypto/providertest) | Agree, Mix and Derive on both suites; public keys that must be refused (points.go) |
