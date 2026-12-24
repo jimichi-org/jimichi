@@ -2120,35 +2120,57 @@ func TestClientEndsTheCircuitOnABadReply(t *testing.T) {
 // cells leave in the order of their counters however the jitter falls, so
 // concurrent sends never break the succession a relay requires
 func TestConcurrentSendsLeaveInTurn(t *testing.T) {
+	concurrentSends(t, client.Config{Jitter: 5 * time.Millisecond}, 1)
+}
+
+// the same with cover cells, each held back by a delay of its own, taking
+// counters between those of the messages
+func TestConcurrentSendsWithCoverLeaveInTurn(t *testing.T) {
+	const rounds = 8
+	taken := concurrentSends(t, client.Config{Jitter: 5 * time.Millisecond, CoverRate: time.Millisecond}, rounds)
+	if taken < rounds*concurrentCells+rounds {
+		t.Fatalf("the exit took %d cells, too few of them cover", taken)
+	}
+}
+
+// no more replies than a client holds for its reader
+const concurrentCells = 64
+
+// sends that many messages at once in every round and waits for the replies,
+// and returns how many cells the exit took, cover among them
+func concurrentSends(t *testing.T, cfg client.Config, rounds int) uint64 {
+	t.Helper()
 	p := c25519.New()
 	exit := startNode(t, p, func(_ uint64, payload []byte) []byte { return payload })
 	middle := startNode(t, p, nil)
 	entry := startNode(t, p, nil)
-	cl, err := client.Dial(client.Config{Provider: p, Chain: chainOf(entry, middle, exit), Jitter: 5 * time.Millisecond})
+	cfg.Provider, cfg.Chain = p, chainOf(entry, middle, exit)
+	cl, err := client.Dial(cfg)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
 	defer cl.Close()
 
-	const cells = 64
-	var wg sync.WaitGroup
-	for i := 0; i < cells; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_ = cl.Send([]byte("ping"))
-		}()
-	}
-	wg.Wait()
-	timeout := time.After(5 * time.Second)
-	for got := 0; got < cells; got++ {
-		select {
-		case _, open := <-cl.Replies():
-			if !open {
-				t.Fatalf("the circuit ended after %d replies", got)
+	for round := range rounds {
+		errs := make(chan error, concurrentCells)
+		for range concurrentCells {
+			go func() { errs <- cl.Send([]byte("ping")) }()
+		}
+		for range concurrentCells {
+			if err := <-errs; err != nil {
+				t.Fatalf("round %d: Send: %v", round, err)
 			}
-		case <-timeout:
-			t.Fatalf("%d replies of %d", got, cells)
+		}
+		timeout := time.After(5 * time.Second)
+		for got := 0; got < concurrentCells; got++ {
+			select {
+			case _, open := <-cl.Replies():
+				if !open {
+					t.Fatalf("round %d: the circuit ended after %d replies", round, got)
+				}
+			case <-timeout:
+				t.Fatalf("round %d: %d replies of %d", round, got, concurrentCells)
+			}
 		}
 	}
 	for name, n := range map[string]*node{"entry": entry, "middle": middle, "exit": exit} {
@@ -2156,6 +2178,7 @@ func TestConcurrentSendsLeaveInTurn(t *testing.T) {
 			t.Fatalf("%s closed %d circuits", name, b)
 		}
 	}
+	return exit.r.Stats().Snapshot().Delivered
 }
 
 // the testbed's own setting, a node period 5% shorter than the client's, runs

@@ -182,7 +182,8 @@ Sizes, with D the length of the header:
 
 A frame is a cell under the key of its direction, i2r from the initiator and r2i from the responder:
 `AEAD(key, nonce(n), cell, no associated data)`, 528 bytes. n starts at zero in each direction and
-grows by one per frame; it is not sent.
+grows by one per frame; it is not sent. A key serves at most 2^64 - 1 frames on c25519 and 2^28 on gost;
+each side counts on its own, padding and a frame that did not open included.
 
 Link padding is a frame whose cell starts with 02 04; the sender leaves the rest zero. The receiver
 drops it after opening it.
@@ -213,6 +214,7 @@ The answer to each is to close the connection. Nothing is written before that an
 | initiator | a bad ephemeral key; a tag that does not verify; a payload that is not zeroes. A hybrid initiator does not try another second message: its ML-KEM key serves one |
 | both | a frame that does not open: altered, copied, lost, reordered or of the other direction |
 | both | a message or a frame cut short |
+| both | a frame past the limit of the key of its direction; a sender does not seal it |
 
 A side never tries again with a weaker mode or without the KEM.
 
@@ -350,6 +352,7 @@ and the client backward, r = 0.
 | node, forward | the layer opens and the counter is not the next | the circuit closes |
 | node, backward | another version, a kind other than data, a counter that is not the next | the circuit closes; the node cannot check more |
 | node | no room in a queue, a failed write | the circuit closes |
+| node and client | a cell past the limit of the hop key in its direction: 2^60 on c25519, 2^27 on gost; cover and cells whose layer did not open count as well | the circuit closes |
 | client | another version, kind or circuit; a layer that does not open; r not the next; r not below the number of cells sent | the circuit closes |
 
 A circuit closes by closing its links; there is no message for it. A node that loses either link closes

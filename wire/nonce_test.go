@@ -3,6 +3,9 @@ package wire
 import (
 	"bytes"
 	"testing"
+
+	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/providertest"
 )
 
 // the worst case for the top bit: backward direction, the last counter and a
@@ -42,6 +45,32 @@ func TestNonceRefusesAnUnknownDirection(t *testing.T) {
 	for _, size := range []int{16, 24} {
 		if _, err := nonceFor(size, Backward+1, 7, 9); err == nil {
 			t.Fatalf("size %d: direction %d accepted", size, Backward+1)
+		}
+	}
+}
+
+// the nonce a hop key of one direction is changed under is that of no cell of
+// that direction. In 24 bytes the first one is the direction, 0 or 1, and ff
+// there; in 16 the bit of the direction, 0x40 of the first byte, is the other
+func TestRekeyNonceIsNoCellNonce(t *testing.T) {
+	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
+		r := providertest.RekeyNoncesOf(s)
+		for dir, nonce := range map[Direction][]byte{Forward: r.Forward, Backward: r.Backward} {
+			mask := byte(0xff)
+			if len(nonce) == 16 {
+				mask = 0x40
+			}
+			for _, circuit := range []uint64{0, 1 << 62, ^uint64(0)} {
+				for _, counter := range []uint64{0, 1, counterLimit - 1} {
+					n, err := nonceFor(len(nonce), dir, circuit, counter)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if n[0]&mask == nonce[0]&mask {
+						t.Fatalf("%v, direction %d: %x can meet the cell nonce %x", s, dir, nonce, n)
+					}
+				}
+			}
 		}
 	}
 }

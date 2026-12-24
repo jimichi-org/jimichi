@@ -122,9 +122,10 @@ English | [Русский](../ru/LIMITATIONS.md)
 - Go runtime: libraries keep their own copies of keys on the heap. The AEAD working key in
   x/crypto stays there for the life of the circuit or link; Destroy clears it at close unless
   zeroing is off, but until then it lies on the heap. Every Seal and Open of XChaCha20 also derives
-  an HChaCha20 subkey into a struct on the stack of the goroutine that no Destroy wipes; it opens one
-  layer of one cell and lives until that part of the stack is overwritten. secmem protects only its own
-  buffers; CRYPTO lists the copies.
+  an HChaCha20 subkey into a struct on the stack of the goroutine that no Destroy wipes; it lives until
+  that part of the stack is overwritten. The subkey depends on the first 16 bytes of the nonce: on a
+  link there is one per direction key and it opens every frame under that key, at a hop one per 256
+  consecutive counters. secmem protects only its own buffers; CRYPTO lists the copies.
   Building the AEAD state per call from the secmem key is planned
   ([#39](https://github.com/jimichi-org/jimichi/issues/39)).
 - The cooperative `keymem` assay (EXPERIMENT, block 4) matches only the three selected client
@@ -361,7 +362,7 @@ English | [Русский](../ru/LIMITATIONS.md)
 - Dial, DialPeer, Accept and AcceptWithConfig take socket ownership at entry: any configuration,
   handshake or transport-construction error closes it; success transfers it to Conn. Fragmented
   reads are valid; a partial write is not resumed. Truncation, write or authentication failure,
-  required I/O deadline failure and nonce exhaustion close the entire link and both ciphers.
+  required I/O deadline failure and a key at its message limit close the entire link and both ciphers.
   Later calls return the first terminal error without I/O. ErrUnconfirmed is a nonfatal
   exception. These failures give no availability against a neighbour that breaks the connection.
 - There is no version negotiation or automatic fallback. A link takes one first byte, 0x05 with the
@@ -378,9 +379,15 @@ English | [Русский](../ru/LIMITATIONS.md)
   the complete barrier; restoration is attempted even after GOST failure without masking that
   failure. This proves deployment and conversation for the named suite, not an experiment or
   every attack. Historical numbers apply only to their stated original revisions.
-- Frame keys and hop keys do not change while the link and circuit live. Hop-key cells are
-  bounded by counter (2^60 per direction); frames are bounded by the 64-bit nonce excluding
-  MaxUint64. Rotation within links and circuits is planned
+- Frame keys and hop keys do not change while the link and circuit live, so a key from a memory dump
+  opens everything that passed under it. Only the number of messages is bounded (CRYPTO, "Message limit
+  of a key"). On GOST a link closes after 2^28 frames under one key and a circuit after 2^27 cells one
+  way; on c25519 the limits are 2^64 - 1 frames and 2^60 cells. The second GOST limit comes first
+  unless padding prevails on the link, but within the default circuit lifetime, 24 h, only at more than
+  1553 cells a second without a pause. A circuit that reaches a limit closes: cells and replies on
+  their way are lost, and its end shows on the links. On a link with padding an end at the hop limit
+  also gives away about how many cells passed in the direction that reached it, and so the share of
+  padding there over the life of the circuit. A change of keys within links and circuits is planned
   ([#58](https://github.com/jimichi-org/jimichi/issues/58)).
 - The baseline without node authentication (-auth=false) extends a circuit to any address named
   in the setup cell, and its links between nodes are anonymous: they hide headers from a passive

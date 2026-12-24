@@ -2,6 +2,7 @@ package wire
 
 import (
 	"encoding/binary"
+	"fmt"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
@@ -12,6 +13,33 @@ import (
 // comes round to a value it has carried, so Wrap never seals twice under one
 // backward nonce, and the client and the exit never reuse a base counter
 const cellLimit = uint64(1) << 60
+
+// the key of a hop has done all the cells one direction may have, or the
+// numbers of the direction ran out
+var ErrLimit = fmt.Errorf("wire: %w", jcrypto.ErrLimit)
+
+// cells a hop key has sealed or tried to open, indexed by Direction; each
+// direction belongs to one goroutine
+type usage struct {
+	used  [2]uint64
+	limit uint64
+}
+
+// one key serves both directions, so each gets half of what the suite allows
+func newUsage(p jcrypto.CryptoProvider) usage {
+	return usage{limit: min(cellLimit, jcrypto.MessageLimit(p.Suite())/2)}
+}
+
+func (u *usage) take(dir Direction) error {
+	if dir > Backward {
+		return errDirection(dir)
+	}
+	if u.used[dir] >= u.limit {
+		return ErrLimit
+	}
+	u.used[dir]++
+	return nil
+}
 
 // Offsets are one hop's counter offsets, indexed by Direction. Every hop adds
 // its own to each cell it passes on, so no two links of a circuit carry the

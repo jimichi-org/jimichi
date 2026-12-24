@@ -27,6 +27,8 @@ type Circuit struct {
 	before   []Offsets
 	total    Offsets
 	overhead int
+	// one count for all hops: a cell goes through the key of each
+	usage usage
 	// the zeroing of the policy at creation, so the path of a cell takes no
 	// lock of the policy
 	zero bool
@@ -42,7 +44,7 @@ func NewCircuit(p jcrypto.CryptoProvider, keys []*secmem.Buffer, offsets []Offse
 	if len(links) != len(keys) || len(offsets) != len(keys) {
 		return nil, fmt.Errorf("wire: %d keys against %d offsets and %d links", len(keys), len(offsets), len(links))
 	}
-	c := &Circuit{provider: p, hops: make([]jcrypto.AEAD, 0, len(keys)), links: links, before: make([]Offsets, len(keys)), zero: secmem.CurrentPolicy().Zero}
+	c := &Circuit{provider: p, hops: make([]jcrypto.AEAD, 0, len(keys)), links: links, before: make([]Offsets, len(keys)), usage: newUsage(p), zero: secmem.CurrentPolicy().Zero}
 	var sum Offsets
 	for i, k := range keys {
 		a, err := p.NewAEAD(k)
@@ -124,7 +126,7 @@ func (c *Circuit) seal(counter uint64, payload []byte, cover bool) (*Cell, error
 		return nil, fmt.Errorf("%w: %d > %d", ErrPayloadSize, len(payload), c.MaxPayload())
 	}
 	if counter >= cellLimit {
-		return nil, fmt.Errorf("wire: counter exhausted")
+		return nil, ErrLimit
 	}
 
 	// random padding to the full width the layers leave, so the wire length
@@ -142,6 +144,9 @@ func (c *Circuit) seal(counter uint64, payload []byte, cover bool) (*Cell, error
 		return nil, err
 	}
 
+	if err := c.usage.take(Forward); err != nil {
+		return nil, err
+	}
 	// wrap from the exit inwards, so the first hop strips the outermost layer
 	body := inner
 	for i := len(c.hops) - 1; i >= 0; i-- {
@@ -167,6 +172,9 @@ func (c *Circuit) OpenExit(cell *Cell, dir Direction) (payload []byte, cover boo
 	}
 	if h.Counter >= counterLimit {
 		return nil, false, fmt.Errorf("wire: counter exhausted")
+	}
+	if err := c.usage.take(dir); err != nil {
+		return nil, false, err
 	}
 	body := append([]byte(nil), cell.Body()...)
 	for i := 0; i < len(c.hops); i++ {
@@ -195,6 +203,7 @@ type Hop struct {
 	index    int
 	overhead int
 	offset   Offsets
+	usage    usage
 	// as in Circuit
 	zero bool
 }
@@ -213,7 +222,7 @@ func NewHop(p jcrypto.CryptoProvider, key *secmem.Buffer, off Offsets, index int
 		a.Destroy()
 		return nil, fmt.Errorf("wire: hop index %d leaves no room in a cell", index)
 	}
-	return &Hop{aead: a, index: index, overhead: a.Overhead(), offset: off, zero: secmem.CurrentPolicy().Zero}, nil
+	return &Hop{aead: a, index: index, overhead: a.Overhead(), offset: off, usage: newUsage(p), zero: secmem.CurrentPolicy().Zero}, nil
 }
 
 func (h *Hop) Close() {
@@ -250,6 +259,10 @@ func (h *Hop) open(cell *Cell) (Header, []byte, error) {
 	}
 	nonce, err := nonceFor(h.aead.NonceSize(), Forward, hdr.Circuit, hdr.Counter)
 	if err != nil {
+		return Header{}, nil, err
+	}
+	// a cell that does not open counts as well: every attempt is a chance to forge
+	if err := h.usage.take(Forward); err != nil {
 		return Header{}, nil, err
 	}
 	// only the prefix belongs to this layer; the tail is padding from earlier hops
@@ -331,7 +344,7 @@ func (h *Hop) sealReply(inboundCircuit, counter uint64, payload []byte, cover bo
 		return nil, fmt.Errorf("wire: hop closed")
 	}
 	if counter >= cellLimit {
-		return nil, fmt.Errorf("wire: counter exhausted")
+		return nil, ErrLimit
 	}
 	inner := make([]byte, layerLen(h.index, h.overhead)-h.overhead)
 	if err := frame(inner, payload, cover); err != nil {
@@ -368,6 +381,9 @@ func (h *Hop) seal(hdr Header, inner []byte) (*Cell, error) {
 	}
 	nonce, err := nonceFor(h.aead.NonceSize(), Backward, hdr.Circuit, hdr.Counter)
 	if err != nil {
+		return nil, err
+	}
+	if err := h.usage.take(Backward); err != nil {
 		return nil, err
 	}
 	sealed := h.aead.Seal(nil, nonce, inner, out.aad(hdr.Counter, h.index))

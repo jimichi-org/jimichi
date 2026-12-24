@@ -5,6 +5,9 @@ package memscan
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"strings"
 	"sync"
 )
 
@@ -22,6 +25,38 @@ func NewSecret(size int) *Secret {
 	rand.Read(s.masked)
 	rand.Read(s.mask)
 	return s
+}
+
+// Hide masks a secret made elsewhere, of at least 16 bytes. It leaves the bytes
+// where the caller has them, so it is for a process that is not searched
+func Hide(b []byte) *Secret {
+	s := NewSecret(len(b))
+	for i := range b {
+		s.masked[i] = b[i] ^ s.mask[i]
+	}
+	return s
+}
+
+// String is the masked form, by which a secret passes between the process that
+// is searched and the one that computes what to look for; Parse reads it
+func (s *Secret) String() string {
+	return hex.EncodeToString(s.masked) + ":" + hex.EncodeToString(s.mask)
+}
+
+func Parse(text string) (*Secret, error) {
+	a, b, _ := strings.Cut(text, ":")
+	masked, err := hex.DecodeString(a)
+	if err != nil {
+		return nil, err
+	}
+	mask, err := hex.DecodeString(b)
+	if err != nil {
+		return nil, err
+	}
+	if len(masked) < 2*piece || len(masked) != len(mask) {
+		return nil, errors.New("memscan: not a masked secret")
+	}
+	return &Secret{masked: masked, mask: mask}, nil
 }
 
 func (s *Secret) Put(dst []byte) {

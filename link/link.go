@@ -157,6 +157,10 @@ func (c *Conn) readFrameLocked(cell *wire.Cell) error {
 		return c.fail(reading, err)
 	}
 	plain, err := c.recv.Decrypt(nil, c.buf)
+	// a key at its limit says nothing against the frame or whoever sent it
+	if errors.Is(err, noise.ErrLimit) {
+		return c.fail(reading, err)
+	}
 	if err != nil {
 		return c.fail(reading, fmt.Errorf("%w: %w", ErrFrame, err))
 	}
