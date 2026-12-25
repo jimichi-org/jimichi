@@ -128,20 +128,23 @@ func fuzzMessage(genuine, raw []byte, cut uint16) []byte {
 	return out[:max(0, len(out)-int(cut))]
 }
 
-// a refused hello gets no answer, costs three bytes when its header is wrong
-// and one message at most, and leaves no key; an authenticated one is accepted
-// only as the initiator wrote it
+// a refused hello gets no answer, is read as a whole before it is judged,
+// costs one agreement at most until its envelope opens and leaves no key; an
+// authenticated one is accepted only as the initiator wrote it
 func FuzzAccept(f *testing.F) {
 	for which := range uint8(len(fuzzNets)) {
+		n := fuzzNetOf(which)
 		for mode := range uint8(3) {
 			f.Add(which, mode, uint16(0), []byte{})
-			f.Add(which, mode, uint16(1), fuzzNetOf(which).hello[mode][:80])
+			f.Add(which, mode, uint16(1), n.hello[mode][:80])
 		}
-		filled := bytes.Clone(fuzzNetOf(which).hello[modeAnonymous])
-		filled[len(filled)-1] = 1
+		anonymous := n.hello[modeAnonymous]
+		filled := bytes.Clone(anonymous)
+		filled[flightSize-n.f.tag-1] = 1
 		f.Add(which, uint8(modeAnonymous), uint16(0), filled)
-		f.Add(which, uint8(0), uint16(0), []byte{fuzzNetOf(which).f.version, 3, 0})
-		f.Add(which, uint8(2), uint16(0), []byte{fuzzNetOf(which).f.version, 2, wire.AddrSize + 1})
+		for _, header := range [][]byte{{n.f.version, 3, 0}, {n.f.version, 1, 0}, {n.f.version, 2, wire.AddrSize + 1}, {n.f.version ^ 1, 0, 0}} {
+			f.Add(which, uint8(modeAnonymous), uint16(0), append(make([]byte, n.f.pub), header...))
+		}
 	}
 	f.Fuzz(func(t *testing.T, which, mode uint8, cut uint16, raw []byte) {
 		n := fuzzNetOf(which)
@@ -149,34 +152,36 @@ func FuzzAccept(f *testing.F) {
 		p := providertest.Track(n.resp)
 		s := newFuzzSocket(hello)
 		c, err := AcceptWithConfig(s, p, n.accept())
-		read := len(hello) - len(s.input)
-
-		header := len(hello) >= 3 && hello[0] == n.f.version && hello[1] <= modePeer && int(hello[2]) <= wire.AddrSize && (hello[1] == modePeer) == (hello[2] > 0)
-		if limit := n.f.size; read > limit || !header && read > 3 {
-			t.Fatalf("%d bytes read from a hello whose header is good: %v", read, header)
+		if read := len(hello) - len(s.input); read != min(len(hello), flightSize) {
+			t.Fatalf("%d bytes read of a hello of %d", read, len(hello))
 		}
 		if err != nil {
 			if c != nil || !s.closed || len(s.out) > 0 || p.Live() != 0 || !errors.Is(err, ErrHandshake) {
 				t.Fatalf("refused with %v: closed %v, %d bytes sent, %d keys held", err, s.closed, len(s.out), p.Live())
 			}
-			if len(hello) >= n.f.size && bytes.Equal(hello[:n.f.size], n.hello[mode%3]) {
+			if len(hello) >= flightSize && bytes.Equal(hello[:flightSize], n.hello[mode%3]) {
 				t.Fatalf("a genuine hello of mode %d is refused: %v", mode%3, err)
 			}
 			return
 		}
 		defer c.discard()
-		if !header || read != n.f.size || len(s.out) != n.f.size || s.closed {
-			t.Fatalf("accepted after %d bytes with %d sent", read, len(s.out))
+		if len(hello) < flightSize || len(s.out) != flightSize || s.closed {
+			t.Fatalf("accepted a hello of %d bytes with %d sent", len(hello), len(s.out))
 		}
 		if p.Live() != 0 {
 			t.Fatalf("%d keys held outside the ciphers", p.Live())
 		}
-		if got := hello[1]; got != modeAnonymous && !bytes.Equal(hello[:n.f.size], n.hello[got]) {
-			t.Fatalf("mode %d accepts a hello its initiator did not write", got)
-		}
-		// nothing but the filling follows the keys of an anonymous hello
-		if fill := 3 + n.f.pub + n.f.kem.PublicKeySize; hello[1] == modeAnonymous && len(bytes.Trim(hello[fill:n.f.size], "\x00")) > 0 {
-			t.Fatalf("a hello filled with % x is accepted", hello[fill:n.f.size])
+		hello = hello[:flightSize]
+		if anonymous := allZero(hello[:n.f.pub]); !anonymous {
+			if !bytes.Equal(hello, n.hello[modeClient]) && !bytes.Equal(hello, n.hello[modePeer]) {
+				t.Fatal("a hello its initiator did not write is accepted")
+			}
+		} else {
+			// nothing but the filling follows the keys of an anonymous hello
+			at := n.f.pub + headerSize
+			if !bytes.Equal(hello[n.f.pub:at], n.hello[modeAnonymous][n.f.pub:at]) || !allZero(hello[at+n.f.pub+n.f.kem.PublicKeySize:]) {
+				t.Fatalf("an anonymous hello with the header % x and a filling of its own is accepted", hello[n.f.pub:at])
+			}
 		}
 		if _, confirmed := c.status(both); confirmed {
 			t.Fatal("a hello confirms the keys on its own")
@@ -202,10 +207,10 @@ func FuzzDial(f *testing.F) {
 		if !bytes.Equal(s.out, n.hello[mode]) {
 			t.Fatalf("mode %d sends another hello", mode)
 		}
-		if read := len(answer) - len(s.input); read > n.f.size {
-			t.Fatalf("%d bytes read of an answer of %d", read, n.f.size)
+		if read := len(answer) - len(s.input); read > flightSize {
+			t.Fatalf("%d bytes read of an answer of %d", read, flightSize)
 		}
-		genuine := len(answer) >= n.f.size && bytes.Equal(answer[:n.f.size], n.answer[mode])
+		genuine := len(answer) >= flightSize && bytes.Equal(answer[:flightSize], n.answer[mode])
 		if genuine != (err == nil) {
 			t.Fatalf("mode %d: a genuine answer is %v, Dial says %v", mode, genuine, err)
 		}

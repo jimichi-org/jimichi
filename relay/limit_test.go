@@ -116,6 +116,11 @@ func TestKeyAtItsLimitEndsTheCircuit(t *testing.T) {
 							if i == at {
 								want = 1
 							}
+							// both halves of a circuit find the key used up, and the one that counts
+							// may do so after the other took the circuit out
+							for end := time.Now().Add(3 * time.Second); n.r.Stats().Snapshot().Broken < want && time.Now().Before(end); {
+								time.Sleep(time.Millisecond)
+							}
 							if s := n.r.Stats().Snapshot(); s.Broken != want || s.FailedLocal != 0 || s.TimedOut != 0 {
 								t.Fatalf("node %d: broken %d, failed local %d, timed out %d; want %d, 0 and 0", i, s.Broken, s.FailedLocal, s.TimedOut, want)
 							}

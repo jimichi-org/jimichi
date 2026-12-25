@@ -77,7 +77,7 @@ func newBenchPair(b testing.TB, p jcrypto.CryptoProvider, mode byte, kem KEM) *b
 	if mode == modePeer {
 		selector = v.local.Addr
 	}
-	v.header = append([]byte{f.version, mode, byte(len(selector))}, selector...)
+	v.header = appendHeader(nil, f.version, mode, selector)
 	return v
 }
 
@@ -103,25 +103,43 @@ func (v *benchPair) accept() AcceptConfig {
 
 func (v *benchPair) hello(b testing.TB) []byte {
 	b.Helper()
+	return v.seal(b, v.message(b))
+}
+
+func (v *benchPair) seal(b testing.TB, message []byte) []byte {
+	b.Helper()
+	flight, err := sealFlight(v.p, v.f, v.mode, v.responder.StaticPub, v.header, message)
+	if err != nil {
+		b.Fatal(err)
+	}
+	return flight
+}
+
+func (v *benchPair) message(b testing.TB) []byte {
+	b.Helper()
 	hs, err := newHandshake(v.p, v.f, v.mode, true, v.local, Peer{LinkPub: v.responder.StaticPub, Identity: v.responder.Identity}, v.header)
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer hs.Close()
-	msg, err := hs.WriteMessage(make([]byte, v.f.firstPayload(v.mode, len(v.header))))
+	msg, err := hs.WriteMessage(make([]byte, v.f.firstPayload(v.mode)))
 	if err != nil {
 		b.Fatal(err)
 	}
-	return append(bytes.Clone(v.header), msg...)
+	return msg
 }
 
 func (v *benchPair) answer(hello []byte) ([]byte, error) {
+	_, _, message, err := openFlight(v.p, v.f, v.accept(), hello)
+	if err != nil {
+		return nil, err
+	}
 	hs, err := newHandshake(v.p, v.f, v.mode, false, v.responder, Peer{LinkPub: v.local.StaticPub, Identity: v.local.Identity}, v.header)
 	if err != nil {
 		return nil, err
 	}
 	defer hs.Close()
-	if _, err := hs.ReadMessage(hello[len(v.header):]); err != nil {
+	if _, err := hs.ReadMessage(message); err != nil {
 		return nil, err
 	}
 	return hs.WriteMessage(make([]byte, v.f.secondPayload()))
@@ -243,22 +261,36 @@ func BenchmarkHandshake(b *testing.B) {
 	})
 }
 
-// what garbage under a good header costs a responder until the first tag fails.
-// NN has no leaf: its first message carries no tag, so anyone can make a good
-// one, and its price is the whole responder of NN
+// what a hello nobody meant costs a responder until the first tag fails: bytes
+// no one sealed, which end at the envelope, and a good envelope over a foreign
+// message, which anyone who knows the link key of the node can make. NN has no
+// leaf: its first message carries no tag, so its price is the whole responder of NN
 func BenchmarkHandshakeGarbage(b *testing.B) {
 	eachHandshake(b, map[string]byte{"nk": modeClient}, func(b *testing.B, v *benchPair) {
-		garbage := bytes.Clone(v.hello(b))
-		for i := len(v.header) + v.f.pub; i < len(garbage); i++ {
-			garbage[i] = 0xA7
-		}
-		atEveryKeyMem(b, "", func(b *testing.B) {
-			cfg := v.accept()
-			for b.Loop() {
-				if c, err := AcceptWithConfig(&scriptedSocket{input: garbage}, v.p, cfg); c != nil || !errors.Is(err, ErrHandshake) {
-					b.Fatal(err)
+		for _, part := range []string{"envelope", "message"} {
+			garbage := v.garbage(b, part)
+			atEveryKeyMem(b, "part="+part+"/", func(b *testing.B) {
+				cfg := v.accept()
+				for b.Loop() {
+					if c, err := AcceptWithConfig(&scriptedSocket{input: garbage}, v.p, cfg); c != nil || !errors.Is(err, ErrHandshake) {
+						b.Fatal(err)
+					}
 				}
-			}
-		})
+			})
+		}
 	})
+}
+
+// a genuine key and then bytes no one sealed, in the envelope or in the message
+// inside it
+func (v *benchPair) garbage(b testing.TB, part string) []byte {
+	b.Helper()
+	if part == "envelope" {
+		hello := v.hello(b)
+		copy(hello[v.f.pub:], bytes.Repeat([]byte{0xA7}, len(hello)))
+		return hello
+	}
+	message := v.message(b)
+	copy(message[v.f.pub:], bytes.Repeat([]byte{0xA7}, len(message)))
+	return v.seal(b, message)
 }

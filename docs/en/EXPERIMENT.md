@@ -687,11 +687,11 @@ verdict comes only after lab exits:
 
 ## The link of the testbed
 
-The lab harness builds its nodes and clients with the classical link (KEM none, a 528-byte handshake)
-on both suites, although a node and a client default to the hybrid one on c25519: rows stay comparable
-with the recorded series. The flag `-link-kem` picks another link; there is one choice for a run, and
-it holds for the nodes, the clients and the frame taps together. A source test lets no configuration in
-lab and cmd/lab leave the KEM to the default of the suite.
+The lab harness builds its nodes and clients with the classical link (KEM none) on both suites, although a
+node and a client default to the hybrid one on c25519: rows stay comparable with the recorded series. The flag
+`-link-kem` picks another link; there is one choice for a run, and it holds for the nodes, the clients and the
+frame taps together. A source test lets no configuration in lab and cmd/lab leave the KEM to the default of
+the suite.
 
 | Case | What `-link-kem` does |
 |---|---|
@@ -701,9 +701,18 @@ lab and cmd/lab leave the KEM to the default of the suite.
 | an ML-KEM library that does not agree with itself | code 1 before the first run |
 | the other sets | the flag is refused: they measure no link or their plan is frozen |
 
-- A hybrid handshake is 2112 bytes, exactly four frames of 528. A tap that skipped 528 would keep its
-  frames aligned and silently add (2112 - 528)/528 = 3 frames in each direction. So the KEM comes from
-  one place, and a test holds the number of frames over either KEM.
+- A handshake message is 2112 bytes over any link, exactly four frames of 528. A tap that skipped 528 would
+  keep its frames aligned and silently add (2112 - 528)/528 = 3 frames in each direction, so a test holds
+  the number of frames over either KEM.
+- The recorded series sent classical handshake messages of 528 bytes, with the version, the mode and the
+  address of a node in the clear. Now the first message is sealed and both take 2112 bytes (ARCHITECTURE,
+  "Link encryption"). The taps leave the handshake out and the frames after it are the same, byte for byte
+  under the same keys, so the numbers about frames keep their meaning. Whatever times a handshake is another
+  measurement: the setup of a circuit, the handshake benchmarks, the start of a node observation.
+- A lab test compares the handshake messages of clients and nodes, of both suites and of a hybrid and a
+  classical link by length and by the discriminant of block 7 over the first three bytes, the entropy of the
+  bytes and the share of ones. It is a check on made-up handshakes with a wide margin, with the former format
+  as its control, and no measurement: the time of a message is not in it, and it gives no number.
 - The child node of the perf set names the KEM of its links in its answer; a difference from the cell
   ends the invocation.
 - Rows and summaries of runs over a link that name a suite carry the field `link_kem`; an earlier report
@@ -714,7 +723,7 @@ lab and cmd/lab leave the KEM to the default of the suite.
 - With mlkem1024 the link is named in the print and in the names of the summary's tests
   (`lda_auc kem=mlkem1024`); with none the print is as before.
 - The `lab/nodeview` report has no such field: its plan is frozen, and the setting follows from the
-  revision and from the check of the handshake size (528) before a run. The reports of the deny and vault
+  revision and from the check of the handshake size (2112) before a run. The reports of the deny and vault
   sets and of the stretch target of keymem have none either: they measure no link. The cell and e2e
   targets of keymem name it, always none. In the bench report
   only the benchmarks of link measure one, and the KEM is named in the leaf.
@@ -726,7 +735,7 @@ lab and cmd/lab leave the KEM to the default of the suite.
 | perf, 7435107 | as far as the link goes, with runs at link_kem = none; the changes of the cell path after 7435107 are listed in block 6 |
 | the relay and wire benchmarks, 7435107 | the link is not in them: BenchmarkSetupAtNode measures a setup without the link handshake; the changes of the cell path after 7435107 are listed in block 6 |
 | block 5 (the container), the sampling of paths | there is no link |
-| block 3, node observations ee804c8 and 8a7b140 | the classical link and the classical end-to-end handshake only. The record keys, the order of work on a tick and the rules of repeated puts changed after these revisions, so new -peer rows are neither pooled nor compared with the published ones without a new series |
+| block 3, node observations ee804c8 and 8a7b140 | the classical link and the classical end-to-end handshake only. A node then read the address of the node before it in the clear; now it opens the first message with its own link key, as the node itself does. The record keys, the order of work on a tick and the rules of repeated puts changed after these revisions, so new -peer rows are neither pooled nor compared with the published ones without a new series |
 | block 4, key memory eddddb2 | cell keys and the classical link only; neither zero nor nonzero matches say anything about ML-KEM keys |
 | block 4, the stretch target cae1ad0 | there is no link |
 
@@ -2840,13 +2849,13 @@ the seed; there is no recorded series), the setup at a node with one and with tw
 and the layer operations of a cell by position (wire) on both suites, VKO by key in its plain and its
 randomised form on GOST only (crypto/gost, BenchmarkVKO), the KK handshake and one
 record of the hash ratchet on both suites (e2e), one side of an NN, an NK and a KK link handshake (link,
-BenchmarkHandshake) and the price of garbage under a valid header (BenchmarkHandshakeGarbage). The set `cmd/lab -set perf` measures, by the explicit setup part, the setup
-of a circuit, the latency of
-chains of one node and more, the throughput of a chain at saturation, a node on pinned CPUs and,
-by the explicit middle part, the middle of a three-node chain,
-both suites in one invocation, with memory locking and without; `cmd/lab -set bench` summarises
-go test -bench calls of the relay and wire packages, and of link, crypto/suite, crypto/gost and e2e when
-`-bench-packages` names them. Numbers are published only from a recorded series.
+BenchmarkHandshake) and the price of garbage in the envelope and inside a valid one
+(BenchmarkHandshakeGarbage). The set `cmd/lab -set perf` measures, by the explicit setup part, the setup of a
+circuit, the latency of chains of one node and more, the throughput of a chain at saturation, a node on pinned
+CPUs and, by the explicit middle part, the middle of a three-node chain, both suites in one invocation, with
+memory locking and without; `cmd/lab -set bench` summarises go test -bench calls of the relay and wire
+packages, and of link, crypto/suite, crypto/gost and e2e when `-bench-packages` names them. Numbers are
+published only from a recorded series.
 
 The benchmark of the link handshake is `BenchmarkHandshake/<suite>/<nn|nk|kk>/kem=<none|mlkem1024>/side=<initiator|responder>/keymem=<level>`,
 over a socket in memory, from the call to an open link and its close. One first message recorded in
@@ -3159,7 +3168,7 @@ stands beside descriptively, at none on both.
 | what it adds to the setup of a circuit over 1, 2 and 3 nodes | the setup part, the main figure is ready p50 at h = 3 | estimate |
 | whether it changes the round trip after the setup | the latency part, p50 at h = 3 | equivalence |
 | whether it changes the capacity of a node after the setup | the node part, T at n = 1 at the last step | equivalence |
-| what garbage under a valid header costs the responder | BenchmarkHandshakeGarbage, NK. NN has no leaf: its first message carries no tag, anyone can make a good one, and its price is the whole NN responder | estimate |
+| what garbage costs the responder, in the envelope and inside a valid one | BenchmarkHandshakeGarbage, NK, the leaves part=envelope and part=message. NN has no leaf: its first message carries no tag, anyone can make a good one, and its price is the whole NN responder | estimate |
 
 An estimate is the median of paired ratios and differences with a 0.95 interval, each without a
 correction for the number of comparisons and without a verdict: the added work is there by construction,
@@ -3213,12 +3222,11 @@ lab -set perf -perf-parts setup,latency,node -perf-keymem all -perf-cores 1 -lin
   `-perf-setup-gap` at 10 and 20 ms (the commands are below): it is good when the median of ready p50 at three hops
   moves by at most 5% on either KEM, otherwise 20 and 40 ms are compared. The value picked does not change
   afterwards.
-- Benchmarks: 30 calls, 45 leaves (36 handshakes, 6 of garbage, 3 KEM operations), the conditions of the
+- Benchmarks: 30 calls, 51 leaves (36 handshakes, 12 of garbage, 3 KEM operations), the conditions of the
   series 7435107. A pair is two leaves of one call that differ in `kem=` alone (kem_ratio).
 - Added to the acceptance of an invocation: no unplanned_rows; no failure, refusal or expired deadline of a
   node in the setup part; no dropped benchmark call.
-- By construction the hybrid link adds 2 x 1584 bytes a link: 3168, 6336 and 9504 bytes for a circuit over
-  one, two and three nodes.
+- The hybrid link adds no bytes: both links send 2 x 2112 of them, so the difference is work alone.
 - The breakdown is descriptive and has no verdict: the initiator adds about generate + decapsulate, the
   responder about encapsulate, and the model of a setup is the sum of both sides over every link, since the
   sides work in turn. A benchmark and the setup part run under different conditions, and the residual

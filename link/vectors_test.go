@@ -36,14 +36,19 @@ func fixedSecret(t *testing.T, s string) *secmem.Buffer {
 	return b
 }
 
+// hands out its keys in turn and in a circle: an initiator takes that of the
+// message first and that of the envelope second
 type fixedProvider struct {
 	jcrypto.CryptoProvider
-	t         *testing.T
-	priv, pub string
+	t    *testing.T
+	keys [][2]string
+	next int
 }
 
 func (p *fixedProvider) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
-	return fixedSecret(p.t, p.priv), unhex(p.t, p.pub), nil
+	k := p.keys[p.next%len(p.keys)]
+	p.next++
+	return fixedSecret(p.t, k[0]), unhex(p.t, k[1]), nil
 }
 
 type written struct {
@@ -63,14 +68,17 @@ type linkVector struct {
 	Suite, Mode, KEM, Name         string
 	SI, StaticI, SR, StaticR       string
 	EI, EphemeralI, ER, EphemeralR string
-	Prologue, First, Second, H     string
+	E0, EnvelopeKey                string
+	EnvelopePrologue               string
+	Header, Prologue, M1           string
+	First, Second, H               string
 	I2R, R2I                       string
 	FramesI, FramesR               []string
 }
 
 // both flights and the first two frames each way, byte for byte, in every mode
-// of every link. The classical messages are those the link sent before it had a
-// hybrid mode
+// of every link, and what the first flight holds. The Split keys and the frames
+// are those the link had before its first flight was closed: ck takes no header
 func TestLinkKnownAnswer(t *testing.T) {
 	raw, err := os.ReadFile("testdata/link.json")
 	if err != nil {
@@ -103,20 +111,22 @@ func TestLinkKnownAnswer(t *testing.T) {
 			}
 			base := providerOf(t, kind)
 			mode := byte(slices.Index([]string{"nn", "nk", "kk"}, v.Mode))
-			side := func(priv, pub, eph, ephPub string, id byte, addr string) (Local, jcrypto.CryptoProvider) {
+			side := func(priv, pub string, keys [][2]string, id byte, addr string) (Local, jcrypto.CryptoProvider) {
 				b := fixedSecret(t, priv)
 				t.Cleanup(b.Release)
-				var p jcrypto.CryptoProvider = &fixedProvider{base, t, eph, ephPub}
+				var p jcrypto.CryptoProvider = &fixedProvider{CryptoProvider: base, t: t, keys: keys}
 				if choice == KEMMLKEM1024 {
-					p = &hybridFixture{base, t, eph, kem.Seed, kem.EK, kem.K, kem.CT}
+					p = &hybridFixture{p, t, kem.Seed, kem.EK, kem.K, kem.CT}
 				}
 				return Local{StaticPriv: b, StaticPub: unhex(t, pub), Addr: addr, Identity: bytes.Repeat([]byte{id}, len(pub)/2)}, p
 			}
-			i, pi := side(v.SI, v.StaticI, v.EI, v.EphemeralI, 0x11, "relay-1:9000")
-			r, pr := side(v.SR, v.StaticR, v.ER, v.EphemeralR, 0x22, "")
+			own := [][2]string{{v.EI, v.EphemeralI}}
+			if mode != modeAnonymous {
+				own = append(own, [2]string{v.E0, v.EnvelopeKey})
+			}
+			i, pi := side(v.SI, v.StaticI, own, 0x11, "relay-1:9000")
+			r, pr := side(v.SR, v.StaticR, [][2]string{{v.ER, v.EphemeralR}}, 0x22, "")
 
-			header := unhex(t, v.First)[:3]
-			header = unhex(t, v.First)[:3+int(header[2])]
 			f, err := formatOf(base, choice)
 			if err != nil {
 				t.Fatal(err)
@@ -127,6 +137,17 @@ func TestLinkKnownAnswer(t *testing.T) {
 			}
 			if mode != modeAnonymous {
 				idR = r.Identity
+				if got := hex.EncodeToString(envelopePrologue(base)); got != v.EnvelopePrologue {
+					t.Fatalf("prologue of the envelope %s, want %s", got, v.EnvelopePrologue)
+				}
+			}
+			selector := ""
+			if mode == modePeer {
+				selector = i.Addr
+			}
+			header := appendHeader(nil, f.version, mode, selector)
+			if got := hex.EncodeToString(header); got != v.Header {
+				t.Fatalf("header %s, want %s", got, v.Header)
 			}
 			if got := hex.EncodeToString(handshakePrologue(base, mode, header, idI, idR)); got != v.Prologue {
 				t.Fatalf("prologue %s, want %s", got, v.Prologue)
@@ -136,9 +157,13 @@ func TestLinkKnownAnswer(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer ini.Close()
-			first, err := ini.WriteMessage(make([]byte, f.firstPayload(mode, len(header))))
-			if err != nil || hex.EncodeToString(append(header, first...)) != v.First {
-				t.Fatalf("another first message, %v", err)
+			message, err := ini.WriteMessage(make([]byte, f.firstPayload(mode)))
+			if err != nil || hex.EncodeToString(message) != v.M1 {
+				t.Fatalf("another message inside the first flight, %v", err)
+			}
+			first, err := sealFlight(pi, f, mode, r.StaticPub, header, message)
+			if err != nil || hex.EncodeToString(first) != v.First {
+				t.Fatalf("another first flight, %v", err)
 			}
 			if _, err := ini.ReadMessage(unhex(t, v.Second)); err != nil {
 				t.Fatal(err)

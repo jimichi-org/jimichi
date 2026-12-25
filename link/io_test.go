@@ -18,6 +18,8 @@ type flightFixture struct {
 	mode          byte
 	local, peer   Local
 	first, second []byte
+	// what the first flight holds
+	header, message []byte
 }
 
 func flights(t *testing.T, kind jcrypto.Suite, mode byte) flightFixture {
@@ -43,7 +45,7 @@ func flights(t *testing.T, kind jcrypto.Suite, mode byte) flightFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	header := append([]byte{f.version, mode, byte(len(selector))}, selector...)
+	header := appendHeader(nil, f.version, mode, selector)
 	ini, err := newHandshake(p, f, mode, true, i, Peer{LinkPub: r.StaticPub}, header)
 	if err != nil {
 		t.Fatal(err)
@@ -54,41 +56,37 @@ func flights(t *testing.T, kind jcrypto.Suite, mode byte) flightFixture {
 		t.Fatal(err)
 	}
 	defer resp.Close()
-	first, err := ini.WriteMessage(make([]byte, f.firstPayload(mode, len(header))))
+	message, err := ini.WriteMessage(make([]byte, f.firstPayload(mode)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resp.ReadMessage(first); err != nil {
+	if _, err := resp.ReadMessage(message); err != nil {
 		t.Fatal(err)
 	}
 	second, err := resp.WriteMessage(make([]byte, f.secondPayload()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return flightFixture{p, f, mode, i, r, append(header, first...), second}
+	first, err := sealFlight(p, f, mode, r.StaticPub, header, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return flightFixture{p, f, mode, i, r, first, second, header, message}
 }
 func TestEveryFlightPrefixAndFragmentBoundary(t *testing.T) {
 	for _, kind := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
 		for mode := byte(0); mode <= 2; mode++ {
 			f := flights(t, kind, mode)
-			size := map[jcrypto.Suite]int{jcrypto.SuiteC25519: 2112, jcrypto.SuiteGOST: 528}[kind]
-			if len(f.first) != size || len(f.second) != size {
-				t.Fatalf("%s mode %d: flights of %d and %d bytes, want %d", kind, mode, len(f.first), len(f.second), size)
-			}
-			first := func(r io.Reader) ([]byte, error) { return readFirstFlight(r, f.f) }
-			whole := func(r io.Reader) ([]byte, error) { return readFlight(r, size) }
-			for _, tc := range []struct {
-				raw  []byte
-				read func(io.Reader) ([]byte, error)
-			}{{f.first, first}, {f.first, whole}, {f.second, whole}} {
-				for n := 0; n < size; n++ {
-					if out, err := tc.read(bytes.NewReader(tc.raw[:n])); out != nil || err == nil {
+			for _, raw := range [][]byte{f.first, f.second} {
+				if len(raw) != 2112 {
+					t.Fatalf("%s mode %d: a flight of %d bytes, want 2112", kind, mode, len(raw))
+				}
+				for n := range raw {
+					if out, err := readFlight(bytes.NewReader(raw[:n])); out != nil || err == nil {
 						t.Fatalf("%s mode %d accepted prefix %d", kind, mode, n)
 					}
-				}
-				for n := 1; n < size; n++ {
-					out, err := tc.read(io.MultiReader(bytes.NewReader(tc.raw[:n]), bytes.NewReader(tc.raw[n:])))
-					if err != nil || !bytes.Equal(out, tc.raw) {
+					out, err := readFlight(io.MultiReader(bytes.NewReader(raw[:n]), bytes.NewReader(raw[n:])))
+					if err != nil || !bytes.Equal(out, raw) {
 						t.Fatalf("%s mode %d fragment %d: %v", kind, mode, n, err)
 					}
 				}
@@ -181,7 +179,7 @@ func TestPublicFlightIOFailuresCloseSocket(t *testing.T) {
 				if dial {
 					inbound = f.second
 				}
-				cuts := []int{0, 1, 2, 3, 3 + len(f.local.Addr), 3 + f.p.HandshakeInfo().PublicKeySize, 527, 528 % f.f.size, 1056 % f.f.size, 1584 % f.f.size, f.f.size - 17, f.f.size - 1}
+				cuts := []int{0, 1, 3, 32, 64, f.f.pub + headerSize, f.f.pub + headerSize + f.f.tag, 527, 528, 1056, 1584, 2095, 2096, 2111}
 				for _, cut := range cuts {
 					for _, cause := range []error{io.EOF, sentinel, timeoutFault{}} {
 						s := &scriptedSocket{input: bytes.Clone(inbound[:cut]), readErr: cause}
@@ -216,10 +214,13 @@ func TestHandshakeMetadataDoesNotProbeCryptography(t *testing.T) {
 	if n, err := FrameSize(p); err != nil || n != 528 {
 		t.Fatal("metadata frame size mismatch")
 	}
-	for k, want := range map[KEM]int{KEMDefault: 2112, KEMMLKEM1024: 2112, KEMNone: 528} {
-		if n, err := HandshakeSize(p, k); err != nil || n != want {
-			t.Fatalf("%s: a handshake message of %d bytes, %v; want %d", k, n, err, want)
+	for _, k := range []KEM{KEMDefault, KEMMLKEM1024, KEMNone} {
+		if n, err := HandshakeSize(p, k); err != nil || n != 2112 {
+			t.Fatalf("%s: a handshake message of %d bytes, %v; want 2112", k, n, err)
 		}
+	}
+	if n, err := HandshakeSize(p, KEM(9)); err == nil || n != 0 {
+		t.Fatalf("an unknown KEM has a handshake of %d bytes, %v", n, err)
 	}
 }
 

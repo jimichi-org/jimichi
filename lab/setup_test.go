@@ -39,11 +39,11 @@ func (c *countingLinks) Decapsulate(priv *secmem.Buffer, ct []byte) (*secmem.Buf
 
 // h links a circuit, each with one ML-KEM exchange: h of every operation a
 // circuit, none over the classical link. Only the handshakes of the links call
-// NoiseDH, each side once a token: NK has es and ee, 4 calls, and KK es, ss, ee
-// and se, 8, so a circuit of nk and h-1 kk makes 4 + 8(h-1). NK between the
-// relays would make 4h and NN 4 + 2(h-1). A client that closes right after its
-// echo breaks no circuit at a relay, and with the limits per source off no
-// relay refuses one of hundreds from one address
+// NoiseDH, each side once a token, that of the envelope included: NK has es, es
+// and ee, 6 calls, and KK es, es, ss, ee and se, 10, so a circuit of nk and h-1 kk
+// makes 6 + 10(h-1). NK between the relays would make 6h and NN 6 + 2(h-1). A
+// client that closes right after its echo breaks no circuit at a relay, and with
+// the limits per source off no relay refuses one of hundreds from one address
 func TestMeasureSetup(t *testing.T) {
 	long := 2 * time.Second
 	if testing.Short() {
@@ -86,7 +86,7 @@ func TestMeasureSetup(t *testing.T) {
 		if g, e, d := p.generate.Load(), p.encapsulate.Load(), p.decapsulate.Load(); g != want || e != want || d != want {
 			t.Errorf("%+v: %d generated, %d encapsulated, %d decapsulated, want %d of each", c, g, e, d, want)
 		}
-		if got, want := p.dh.Load(), n*int64(4+8*(c.hops-1)); got != want {
+		if got, want := p.dh.Load(), n*int64(6+10*(c.hops-1)); got != want {
 			t.Errorf("%+v: %d agreements of the links, want %d of %s", c, got, want, c.modes)
 		}
 		last := time.Duration(-1)

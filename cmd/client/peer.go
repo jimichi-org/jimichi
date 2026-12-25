@@ -44,9 +44,9 @@ const (
 	// not yet written adds its key and buffer, and a write while the session runs
 	// the key and the buffer of its read back: 27 at most, since the first write
 	// comes before the pairing. The link handshake of a rebuild at that point adds
-	// 3: 30, a sum of peaks, and one page is left over. An unlock or an init holds
-	// at most 20 before any circuit. The outbox is 23 pages for as long as the
-	// conversation runs, full or empty
+	// 3, 2 on GOST: 30, a sum of peaks, and one page is left over. An unlock or an
+	// init holds at most 20 before any circuit. The outbox is 23 pages for as long
+	// as the conversation runs, full or empty
 	minPeerMemlock = (31 + 23) * 4 << 10
 
 	// how often one process may draw new middle hops after the first chain;

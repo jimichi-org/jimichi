@@ -19,6 +19,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/link"
+	"github.com/jimichi-org/jimichi/noise"
 	"github.com/jimichi-org/jimichi/relay"
 	"github.com/jimichi-org/jimichi/wire"
 )
@@ -28,6 +29,7 @@ type node struct {
 	pub      []byte
 	identity []byte
 	r        *relay.Relay
+	link     *noise.KeyPair
 }
 
 func startNode(t *testing.T, p jcrypto.CryptoProvider, deliver relay.Deliver) *node {
@@ -68,7 +70,7 @@ func startRelayOn(t *testing.T, p jcrypto.CryptoProvider, cfg relay.Config, ln n
 		_ = ln.Close()
 	})
 
-	return &node{addr: ln.Addr().String(), pub: pub, identity: cfg.Identity, r: r}
+	return &node{addr: ln.Addr().String(), pub: pub, identity: cfg.Identity, r: r, link: noise.NewKeyPair(p, priv, pub)}
 }
 
 func chainOf(nodes ...*node) []client.Node {

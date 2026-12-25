@@ -7,9 +7,12 @@ import (
 	"sync"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/e2e"
 	"github.com/jimichi-org/jimichi/link"
+	"github.com/jimichi-org/jimichi/noise"
+	"github.com/jimichi-org/jimichi/wire"
 )
 
 // the registered series run over the classical link and, between -peer clients,
@@ -17,16 +20,20 @@ import (
 const (
 	linkKEM = link.KEMNone
 	e2eKEM  = e2e.KEMNone
+
+	// a handshake message of a link, and its header with the address field in full
+	flightSize   = 2112
+	flightHeader = 3 + wire.AddrSize
 )
 
-// the reassembler cuts a stream at 528 bytes from its first one and would take
-// a longer handshake for frames, so the size is checked before a run
+// the reassembler takes the first 2112 bytes of a stream for the handshake and
+// cuts the rest at 528, so the size is checked before a run
 func checkFlightSize(s jcrypto.Suite) error {
 	p, e := suite.New(s)
 	if e != nil {
 		return ErrInvalid
 	}
-	if n, e := link.HandshakeSize(p, linkKEM); e != nil || n != 528 {
+	if n, e := link.HandshakeSize(p, linkKEM); e != nil || n != flightSize {
 		return ErrInvalid
 	}
 	return nil
@@ -55,13 +62,13 @@ type reassembler struct {
 }
 
 func newReassembler(c *collector) reassembler {
-	zero := [528]byte{}
-	flight, frame := c.copy(zero[:]), c.copy(zero[:])
+	zero := [flightSize]byte{}
+	flight, frame := c.copy(zero[:]), c.copy(zero[:528])
 	return reassembler{flight: c.arena.bytes(flight), frame: c.arena.bytes(frame), flightRef: flight, frameRef: frame}
 }
 
 func (r *reassembler) add(b []byte, flight func([]byte), frame func([]byte)) {
-	if len(r.flight) != 528 || len(r.frame) != 528 {
+	if len(r.flight) != flightSize || len(r.frame) != 528 {
 		return
 	}
 	if !r.first {
@@ -125,18 +132,43 @@ func observeConn(raw net.Conn, c *collector, initiator bool) (*observedConn, err
 	}
 	return &observedConn{Conn: raw, c: c, generation: g, read: read, write: write}, nil
 }
-func (o *observedConn) flight(b []byte, in bool) {
+
+// flightReader gives a node the port of the peer that names itself in a first
+// message, and 0 for a client or a message that does not open. The envelope is
+// opened with the link key of the node, as the node does itself: what is on the
+// wire names nobody
+func flightReader(p jcrypto.CryptoProvider, priv *secmem.Buffer, pub []byte) func([]byte) uint16 {
+	// never closed: the key is the node's
+	static := noise.NewKeyPair(p, priv, pub)
+	prologue := append([]byte("jimichi/link/open/v1/"+p.Suite().String()), 0, wire.Version)
+	return func(flight []byte) uint16 {
+		hs, e := noise.NewNoise(noise.NoiseConfig{Provider: p, Pattern: noise.N, Prologue: prologue, Local: static})
+		if e != nil {
+			return 0
+		}
+		defer hs.Close()
+		plain, e := hs.ReadMessage(flight)
+		if e != nil {
+			return 0
+		}
+		defer secmem.Zero(plain)
+		if len(plain) < flightHeader || plain[1] != 2 || int(plain[2]) > wire.AddrSize {
+			return 0
+		}
+		return addressPort(plain[3 : 3+int(plain[2])])
+	}
+}
+
+func (o *observedConn) flight(b []byte) {
+	if o.c.readFlight == nil {
+		return
+	}
+	port := o.c.readFlight(b)
 	o.c.mu.Lock()
 	defer o.c.mu.Unlock()
 	for i := range o.c.view.connections {
-		v := &o.c.view.connections[i]
-		if v.generation != o.generation {
-			continue
-		}
-		if in && !v.initiator || !in && v.initiator {
-			if len(b) >= 3 && b[0] == 4 && b[1] == 2 && int(b[2]) <= len(b)-3 {
-				v.selectorPort = addressPort(b[3 : 3+int(b[2])])
-			}
+		if v := &o.c.view.connections[i]; v.generation == o.generation && !v.initiator {
+			v.selectorPort = port
 		}
 	}
 }
@@ -173,7 +205,7 @@ func (o *observedConn) Read(b []byte) (int, error) {
 	}
 	if n > 0 {
 		t := post
-		o.read.add(b[:n], func(v []byte) { o.flight(v, true) }, func(v []byte) { o.frame(v, 0, t) })
+		o.read.add(b[:n], o.flight, func(v []byte) { o.frame(v, 0, t) })
 	}
 	return n, e
 }
@@ -198,7 +230,7 @@ func (o *observedConn) Write(b []byte) (int, error) {
 	o.c.writeResult(argument, n, len(b), e != nil)
 	if n > 0 {
 		t := post
-		o.write.add(b[:n], func(v []byte) { o.flight(v, false) }, func(v []byte) { o.frame(v, 1, t) })
+		o.write.add(b[:n], func([]byte) {}, func(v []byte) { o.frame(v, 1, t) })
 	}
 	return n, e
 }
