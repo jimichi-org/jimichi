@@ -1027,6 +1027,44 @@ Rebuild:
 - The caller learns only the class of a circuit end: a reply refused by the client, the wait for
   a reply ran out, a failed send, or a close by the far side. No node is named.
 
+Lost request (one that does not reach the mailbox):
+
+- The links are lossless, so a request is lost only at a node or with its link. A broken link ends the
+  circuit at once.
+- A request lost at a node is noticed in one of two ways. The next request that arrives behind it is out of
+  turn, the node that takes it closes the circuit, and the client sees the end no later than a reply to that
+  request would have come. If nothing arrives behind it, the reply timeout ends the circuit.
+- The request is not repeated on its circuit. Until the end one request still goes on every tick with the next
+  tag. Once the window of puts is full, the requests carry none until the end (Window and sticky record). What the
+  lost requests carried goes on the next circuit (Unknown outcome, Rebuild), behind the records ahead of them
+  whose replies the end took: the first request leaves on the tick after the dial.
+
+| Case | From the tick of the lost request to the first request of the next circuit, at most |
+|---|---|
+| k requests lost in a row, a later one arrives | k x rate + round trip + 1 s + B + 2 rate |
+| nothing arrives any more | 10 s + 1 s + B + 4 rate |
+
+- 1 s is the first pause and B the mirror, the connection and the setup of the new circuit, as in the
+  parameter rule; the periods are the rounding up to a tick and, at the timeout, the second late tick. The
+  first row holds as long as it is the shorter one. Both take the first dial to succeed and no -jitter.
+- Why there is no repeat:
+
+| Who | What a repeat on the same circuit would show |
+|---|---|
+| nodes | nothing gets through a circuit that lost a request, so a repeat helps only if the nodes let a gap in the counters pass, and a gap is a mark on every later link. If the request was only held back, the repeat is a cell called for by whoever holds it, at a moment of their choice |
+| mailbox, the request was lost | a gap in the tags and then the repeat out of turn: that the client misses a reply, and for how long |
+| mailbox, only the reply is missing | two requests with one content, which shows the same. The second fetch takes another record, unless the mailbox kept the records it handed out and their tags |
+| observer of the entry | a cell beside the schedule; in place of the request of a tick, a tick without the seal of a new record |
+
+- The client cannot tell which of the two mailbox cases it is in: all it sees is that no reply comes.
+- A full window gives ticks without a seal in a long silence as well, so the decision does not rest on that sign
+  alone.
+- Without a repeat a loss shows as the end of the circuit and a new one, which the order of the counters
+  brings about in any case. A repeat would add marks and save neither, so the variant that shows less is
+  taken. The price is the delay above (LIMITATIONS).
+- Copies of a sticky record are not such a repeat: they go on every tick until 01, and no missing reply
+  calls for them.
+
 Parameter rule:
 
 - The round trip of a circuit of h hops, when the nodes send on their own clocks, is at most

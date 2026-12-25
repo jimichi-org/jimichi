@@ -402,7 +402,7 @@ func TestPerfOverBothLinksFromTheCommandLine(t *testing.T) {
 	dir := t.TempDir()
 	var out, errOut bytes.Buffer
 	args := []string{"-set", "perf", "-perf-parts", "setup,latency", "-link-kem", "none,mlkem1024", "-perf-setup-gap", "2ms", "-flows", "2",
-		"-duration", "1s", "-perf-warmup", "100ms", "-repeats", "1", "-perf-quiet", "50ms", "-perf-max-stall-latency", "500ms", "-rev", testRev, "-out", dir}
+		"-duration", "3s", "-perf-warmup", "100ms", "-repeats", "1", "-perf-quiet", "50ms", "-perf-max-stall-latency", "500ms", "-rev", testRev, "-out", dir}
 	if runtime.GOOS == "linux" {
 		args = append(args, "-perf-keymem", "nolock")
 	}

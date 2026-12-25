@@ -1313,7 +1313,8 @@ type linkTap struct {
 	p jcrypto.CryptoProvider
 	// the way on to the next relay; nil means a plain dial
 	next func(ctx context.Context, network, addr string) (net.Conn, error)
-	// forward data cells the tap swallows before it passes any on
+	// the tap passes on this many forward data cells, then swallows drop of them
+	keep    int
 	drop    int
 	mu      sync.Mutex
 	fwd     []uint64
@@ -1386,15 +1387,17 @@ func (lt *linkTap) run(rawFar, rawUp net.Conn) {
 	}
 	go func() {
 		defer out.Close()
-		dropped := 0
+		data := 0
 		for {
 			var c wire.Cell
 			if in.ReadCell(&c) != nil {
 				return
 			}
-			if h, err := c.Header(); err == nil && h.Kind == wire.KindData && dropped < lt.drop {
-				dropped++
-				continue
+			if h, err := c.Header(); err == nil && h.Kind == wire.KindData {
+				data++
+				if data > lt.keep && data <= lt.keep+lt.drop {
+					continue
+				}
 			}
 			lt.note(&c, &lt.fwd)
 			if h, err := c.Header(); err == nil && h.Kind == wire.KindData {
@@ -2255,6 +2258,68 @@ func TestLostFirstCellsEndTheCircuitAtTheExit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// cells lost between two nodes leave the circuit open and silent: the exit has no
+// cell to answer and the client no reply to check. The next cell that arrives is
+// out of turn at the node after the loss, which ends the circuit, and the client
+// learns it as an end with no class. Neither cell reaches the exit
+func TestALostCellEndsTheCircuitAtTheNextOne(t *testing.T) {
+	for _, lost := range []int{1, 3} {
+		for _, where := range []string{"entry to middle", "middle to exit"} {
+			t.Run(fmt.Sprintf("%d/%s", lost, where), func(t *testing.T) {
+				p := c25519.New()
+				delivered := make(chan []byte, 8)
+				exit := startNode(t, p, func(_ uint64, payload []byte) []byte {
+					delivered <- append([]byte(nil), payload...)
+					return payload
+				})
+				tap := newLinkTap(p)
+				tap.keep, tap.drop = 1, lost
+				var middle, entry, after *node
+				if where == "entry to middle" {
+					middle = startNode(t, p, nil)
+					entry = startRelay(t, p, relay.Config{Dial: tap.dial})
+					after = middle
+				} else {
+					middle = startRelay(t, p, relay.Config{Dial: tap.dial})
+					entry = startNode(t, p, nil)
+					after = exit
+				}
+				cl, err := client.Dial(client.Config{Provider: p, Chain: chainOf(entry, middle, exit)})
+				if err != nil {
+					t.Fatalf("Dial: %v", err)
+				}
+				defer cl.Close()
+				if err := cl.Send([]byte("before")); err != nil {
+					t.Fatal(err)
+				}
+				expectReplies(t, cl, "before")
+
+				for range lost {
+					if err := cl.Send([]byte("lost")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				select {
+				case got, open := <-cl.Replies():
+					t.Fatalf("after the loss alone the client got %q, the circuit open: %v", got, open)
+				case <-time.After(200 * time.Millisecond):
+				}
+				if err := cl.Send([]byte("next")); err != nil {
+					t.Fatal(err)
+				}
+				expectEnd(t, cl)
+				expectBroken(t, after, 1)
+				if cl.Refused() != nil {
+					t.Fatalf("the client refused a reply: %v", cl.Refused())
+				}
+				if got := len(delivered); got != 1 {
+					t.Fatalf("the exit delivered %d cells, want the one before the loss", got)
+				}
+			})
+		}
 	}
 }
 

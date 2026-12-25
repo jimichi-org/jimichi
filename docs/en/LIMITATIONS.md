@@ -248,6 +248,37 @@ English | [Русский](../ru/LIMITATIONS.md)
   chain can cause it: the client tolerates no such reply and keeps no count across restarts. A
   party on the wire cannot put a frame of its own on an authenticated link, but a frame it
   damages or a connection it breaks closes the circuit all the same. This is a denial of service.
+- A request lost before the mailbox is not repeated on its circuit and costs a rebuild (ARCHITECTURE,
+  subsection "Conversation", Lost request). These are rules of the design, in ticks and timeouts, not
+  measurements:
+  - What it carried goes again on the next circuit. The first request of that circuit leaves, if its first
+    dial succeeds and -jitter is not set (a failed dial doubles the pause, up to 60 s), after k requests
+    lost in a row, no later than k periods, a round trip, the pause of 1 s, the build of the circuit and 2
+    periods after the first lost one; when nothing passes any more, no later than 10 s, the pause, the build
+    and 4 periods. For example, at a period of 200 ms, a round trip of 4 periods and an immediate build one lost
+    request puts its message 11 ticks back, and a circuit that carries nothing 57, if the end took no reply with
+    it.
+  - The end of a circuit may come before the replies still on their way and take them with it. The records in
+    them are gone, and the records whose 01 was among them go again, ahead of the lost one. Without cover puts
+    each of these adds a round trip to its delay, until the copies end at the keepalive; after the reply timeout
+    they add one round trip in all. In the example an end that takes one reply puts the message 13 ticks back.
+    With cover puts, outside stall mode, they go one per tick, and the lost one still leaves within the time above.
+  - Every loss costs that much again. When every n-th request is lost, the lost one and those sent within the
+    round trip behind it do not get through, and none is sent during the rebuild: a side with a message on every
+    tick falls further behind with each loss. Every loss also shows as the end of one circuit and the
+    setup of another.
+  - With cover puts the messages behind the lost one are as late as it is. Without them the records in flight at
+    a close go as copies, one round trip each, and new messages wait behind them; after the reply timeout only
+    the first record takes a round trip, the others go one per tick.
+  - The messages of the contact wait for the first request of the new circuit. Without cover puts nothing is
+    left of the delay once the queue is empty. With them the contact goes on putting, so each tick without a
+    fetch keeps its later messages a tick later, up to 15 ticks at the default queue depth, until ticks without
+    a put drain the queue (the item on cover puts below).
+  - A loss while the session is set up holds the session back by the same time, if the end took no reply with a
+    record of the handshake. A kk1 or kk2 in such a reply, or one part of it, is gone: unless another stored
+    copy of it comes, that costs the wait of 60 s for kk2 and a new handshake.
+  - All this is about a loss on the way to the exit. An exit that takes a request, gives no reply of the mailbox
+    to it and goes on with the circuit keeps the outcome of the puts unknown (the item on delivery above).
 - NK from a client to its entry authenticates the pinned responder to the initiator; the entry
   does not authenticate the client. It neither authorises the client nor proves roster membership.
   KK uses static keys from verified roster entries but does not prove honest node behaviour.
