@@ -63,8 +63,8 @@ func TestPeersProveBothKeysAndKeepBorrowedStatics(t *testing.T) {
 			if srv == nil {
 				t.Fatal("no accepted peer")
 			}
-			if f := formatOn(p); rec.seen.Len() != f.size || !bytes.Equal(rec.seen.Bytes()[:3], []byte{f.version, 2, byte(len(i.Addr))}) || string(rec.seen.Bytes()[3:3+len(i.Addr)]) != i.Addr {
-				t.Fatal("KK flight lost its fixed size or roster selector")
+			if seen := rec.seen.Bytes(); len(seen) != 2112 || bytes.Contains(seen, []byte(i.Addr)) || bytes.Contains(seen, i.StaticPub) || bytes.Contains(seen, i.Identity) {
+				t.Fatalf("a KK flight of %d bytes, or one that names its initiator", len(seen))
 			}
 			go func() { _ = cli.WriteCell(sample(19)) }()
 			var got wire.Cell
@@ -85,7 +85,7 @@ func TestPeersProveBothKeysAndKeepBorrowedStatics(t *testing.T) {
 
 func TestPeerRefusesUntrustedKeysIdentitiesAndSelectors(t *testing.T) {
 	eachSuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
-		for _, name := range []string{"unknown", "expired", "wrong initiator key", "wrong initiator identity", "wrong responder identity", "changed selector"} {
+		for _, name := range []string{"unknown", "expired", "wrong initiator key", "wrong initiator identity", "wrong responder identity", "changed envelope"} {
 			t.Run(name, func(t *testing.T) {
 				i, r := peerLocals(t, p)
 				trusted := link.Peer{LinkPub: i.StaticPub, Identity: i.Identity}
@@ -105,8 +105,8 @@ func TestPeerRefusesUntrustedKeysIdentitiesAndSelectors(t *testing.T) {
 				_ = a.SetDeadline(time.Now().Add(3 * time.Second))
 				_ = b.SetDeadline(time.Now().Add(3 * time.Second))
 				m := &meter{Conn: a}
-				if name == "changed selector" {
-					m.flipWritten = map[int]byte{3: 's' ^ 't'}
+				if name == "changed envelope" {
+					m.flipWritten = map[int]byte{len(r.StaticPub) + 3: 's' ^ 't'}
 				}
 				done := make(chan error, 1)
 				go func() {
@@ -238,49 +238,6 @@ func TestProtectedListenerNeedsAPeerResolver(t *testing.T) {
 			t.Fatalf("untrusted peer accepted: %v", err)
 		}
 	})
-}
-
-// each header is refused on its three bytes: a foreign version before its mode is
-// looked at, and a mode or a length that does not fit under the right version.
-// The control shows that the version of this table is the one the listener takes
-func TestListenerRefusesLegacyAndMalformedHeaders(t *testing.T) {
-	for _, kem := range []link.KEM{link.KEMNone, link.KEMMLKEM1024} {
-		t.Run(kem.String(), func(t *testing.T) {
-			p := peerProvider(t)
-			_, r := peerLocals(t, p)
-			f := formats[kem]
-			try := func(header []byte) (read, sent int, err error) {
-				a, b := net.Pipe()
-				defer b.Close()
-				go func() { _, _ = a.Write(header); _, _ = a.Write(make([]byte, 1)); _ = a.Close() }()
-				m := &meter{Conn: b}
-				_, err = link.AcceptWithConfig(m, p, link.AcceptConfig{Local: r, KEM: kem, AllowAnonymous: true, Peers: func(string) (link.Peer, bool) {
-					t.Error("malformed header reached peer lookup")
-					return link.Peer{}, false
-				}})
-				read, sent = m.totals()
-				return read, sent, err
-			}
-			for _, header := range [][]byte{{f.version, 0, 0}, {f.version, 1, 0}, {f.version, 2, 9}, {f.version, 2, wire.AddrSize}} {
-				if read, _, err := try(header); read != 4 || !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-					t.Fatalf("header %x: %d bytes read, %v: want the wait for the rest", header, read, err)
-				}
-			}
-			refused := [][]byte{{0, 0, 0}, {1, 1, 0}, {2, 1, 0}, {3, 1, 0}, {6, 1, 0}, {0xff, 1, 0},
-				{f.version, 3, 0}, {f.version, 1, 1}, {f.version, 0, 1}, {f.version, 2, 0}, {f.version, 2, wire.AddrSize + 1}}
-			for other, g := range formats {
-				if other != kem {
-					refused = append(refused, []byte{g.version, 0, 0}, []byte{g.version, 1, 0}, []byte{g.version, 2, 9})
-				}
-			}
-			for _, header := range refused {
-				read, sent, err := try(header)
-				if !errors.Is(err, link.ErrHandshake) || read != 3 || sent != 0 {
-					t.Fatalf("header %x: %d bytes read, %d sent, %v; want a refusal on three bytes", header, read, sent, err)
-				}
-			}
-		})
-	}
 }
 
 func TestTransportShortWriteStaysFailed(t *testing.T) {

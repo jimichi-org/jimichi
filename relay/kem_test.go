@@ -65,8 +65,8 @@ func TestNeighboursMustAgreeOnTheKEM(t *testing.T) {
 				back.add(entry)
 
 				cl, err := client.Dial(client.Config{Provider: p, Chain: chainOf(entry, exit), LinkKEM: tc.client, Dial: dialled(&clientDials, &clientBytes)})
-				_, hello := relay.HelloFormat(p, tc.client)
-				if _, size := relay.HelloFormat(p, tc.entry); size != hello {
+				version, hello := relay.HelloFormat(p, tc.client)
+				if v, _ := relay.HelloFormat(p, tc.entry); v != version {
 					if cl != nil || !errors.Is(err, link.ErrHandshake) {
 						t.Fatalf("Dial = %v, want %v", err, link.ErrHandshake)
 					}
@@ -82,8 +82,8 @@ func TestNeighboursMustAgreeOnTheKEM(t *testing.T) {
 					t.Fatalf("Dial: %v", err)
 				}
 				defer cl.Close()
-				_, hello = relay.HelloFormat(p, tc.entry)
-				if _, size := relay.HelloFormat(p, tc.exit); size != hello {
+				version, hello = relay.HelloFormat(p, tc.entry)
+				if v, _ := relay.HelloFormat(p, tc.exit); v != version {
 					expectEnd(t, cl)
 					if n, b := relayDials.Load(), relayBytes.Load(); n != 1 || b != int64(hello) {
 						t.Fatalf("the entry dialled %d times and wrote %d bytes, want one hello of %d", n, b, hello)

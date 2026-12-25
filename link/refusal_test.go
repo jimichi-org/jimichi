@@ -19,12 +19,19 @@ import (
 // complete
 type badPointSender struct {
 	jcrypto.CryptoProvider
-	bad  []byte
-	priv *secmem.Buffer
+	bad []byte
+	// which of its keys is bad: an initiator makes that of the handshake first
+	// and that of the envelope second
+	at, made int
+	priv     *secmem.Buffer
 }
 
 func (p *badPointSender) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
-	priv, _, err := p.CryptoProvider.GenerateEphemeral()
+	priv, pub, err := p.CryptoProvider.GenerateEphemeral()
+	p.made++
+	if p.made-1 != p.at {
+		return priv, pub, err
+	}
 	p.priv = priv
 	return priv, bytes.Clone(p.bad), err
 }
@@ -75,13 +82,25 @@ func TestLinkRefusesABadPoint(t *testing.T) {
 				if !errors.Is(m.dialErr, ErrHandshake) || m.dial != nil || len(m.sent) != 1 {
 					t.Errorf("from the responder: %v after %d writes, want a refusal after the first message", m.dialErr, len(m.sent))
 				}
+				if mode == modeAnonymous {
+					return
+				}
+				envelope := func() *badPointSender { return &badPointSender{CryptoProvider: p, bad: pt.Raw, at: 1} }
+				// a zero key says that there is no envelope, so it fails without the check as well
+				if m := meet(t, mode, i, r, envelope(), &uncheckedPoints{p, pt.Raw}, KEMDefault, KEMDefault, nil); !allZero(pt.Raw) && (m.dialErr != nil || m.accErr != nil) {
+					t.Fatalf("the envelope of this test fails without the check as well: %v, %v", m.dialErr, m.accErr)
+				}
+				m = meet(t, mode, i, r, envelope(), p, KEMDefault, KEMDefault, nil)
+				if !errors.Is(m.accErr, ErrHandshake) || m.accept != nil || len(m.answered) != 0 {
+					t.Errorf("as the key of the envelope: %v and %d answers, want a refusal in silence", m.accErr, len(m.answered))
+				}
 			})
 		}
 	})
 }
 
-// the first byte of a classical message is the same in both suites, and so is
-// its size: the point and the transcript tell them apart
+// both suites have messages of one size, and nothing in them names the suite: the
+// point and the transcript tell them apart
 func TestSuitesDoNotMeet(t *testing.T) {
 	eachLinkMode(t, func(t *testing.T, mode byte) {
 		for _, tc := range []struct {

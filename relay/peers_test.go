@@ -305,6 +305,7 @@ func TestChainWithPeersDeliversOnEverySuite(t *testing.T) {
 			}
 			exitPeers, middlePeers := &peerBook{}, &peerBook{}
 			var peerFlights atomic.Int32
+			var nodes sync.Map
 			version, size := relay.HelloFormat(p, link.KEMDefault)
 			observe := func(ctx context.Context, network, addr string) (net.Conn, error) {
 				var d net.Dialer
@@ -312,7 +313,7 @@ func TestChainWithPeersDeliversOnEverySuite(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				return &modeRecorder{Conn: c, t: t, want: 2, version: version, size: size, seen: &peerFlights}, nil
+				return &modeRecorder{Conn: c, t: t, p: p, to: addr, nodes: &nodes, want: 2, version: version, size: size, seen: &peerFlights}, nil
 			}
 			exit := startRelay(t, p, relay.Config{
 				Deliver: func(_ uint64, payload []byte) []byte { return append([]byte("echo:"), payload...) },
@@ -322,6 +323,8 @@ func TestChainWithPeersDeliversOnEverySuite(t *testing.T) {
 			entry := startRelay(t, p, relay.Config{Peers: peersOf(middle), Dial: observe})
 			exitPeers.add(middle)
 			middlePeers.add(entry, exit)
+			nodes.Store(middle.addr, middle)
+			nodes.Store(exit.addr, exit)
 
 			cl, err := client.Dial(client.Config{Provider: p, Chain: chainOf(entry, middle, exit)})
 			if err != nil {
@@ -351,10 +354,14 @@ func TestChainWithPeersDeliversOnEverySuite(t *testing.T) {
 	}
 }
 
+// reads the header of a first flight with the link key of the node it goes to
 type modeRecorder struct {
 	net.Conn
-	t    *testing.T
-	want byte
+	t     *testing.T
+	p     jcrypto.CryptoProvider
+	to    string
+	nodes *sync.Map
+	want  byte
 	// of the suite's default format
 	version byte
 	size    int
@@ -365,8 +372,10 @@ type modeRecorder struct {
 func (m *modeRecorder) Write(b []byte) (int, error) {
 	if !m.first {
 		m.first = true
-		if len(b) != m.size || b[0] != m.version || b[1] != m.want {
-			m.t.Errorf("first flight has %d bytes and header %x, want %d, version %d and mode %d", len(b), b[:min(3, len(b))], m.size, m.version, m.want)
+		next, _ := m.nodes.Load(m.to)
+		header, err := relay.OpenHello(m.t, m.p, next.(*node).link, b)
+		if err != nil || len(b) != m.size || header[0] != m.version || header[1] != m.want {
+			m.t.Errorf("first flight has %d bytes and header %x, %v; want %d, version %d and mode %d", len(b), header, err, m.size, m.version, m.want)
 		}
 		m.seen.Add(1)
 	}

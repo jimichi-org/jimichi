@@ -83,9 +83,9 @@ func (c *counter) count(n int) {
 }
 
 // taps one link from the dialling side: out counts what it writes, in what it
-// reads, each after its half of the link handshake. A hybrid handshake is four
-// frames long, so a tap with the wrong KEM keeps its frames aligned and counts
-// three more in each direction without an error
+// reads, each after its half of the link handshake. A handshake message is four
+// frames long over any link, so a tap that skipped one frame would stay aligned
+// and count three more in each direction without an error
 func newTapper(p jcrypto.CryptoProvider, kem link.KEM) (func(conn net.Conn, out, in *Trace) net.Conn, error) {
 	frame, err := link.FrameSize(p)
 	if err != nil {

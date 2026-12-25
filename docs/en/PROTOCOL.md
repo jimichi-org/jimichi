@@ -9,7 +9,7 @@ implementation against: "Test vectors" at the end.
 
 | Layer | Between | Unit | Version now |
 |---|---|---|---|
-| link | neighbours | handshake message of 2112 or 528 bytes, frame of 528 | 5 hybrid, 4 classical |
+| link | neighbours | handshake message of 2112 bytes, frame of 528 | 7 hybrid, 6 classical |
 | cell | client and the nodes of a circuit | 512 bytes | 2 |
 | mailbox | client and the exit | request of 427 bytes, reply of 396 | 1 |
 | end-to-end | two clients | record of 392 bytes | card 2 with a KEM, 1 without; prologue 3 |
@@ -92,9 +92,16 @@ initiator is the side that dialled. A link carries one circuit.
 
 ### First message
 
+Both messages of every link have S = 2112 bytes, whatever the suite, the mode and the KEM.
+
 ```
-u8 version | u8 mode | u8 n | address, n bytes | Noise message
+header = u8 version | u8 mode | u8 n | address, n bytes | 0^(64 - n)        67 bytes
+first  = E0 | AEAD(header | M1)          modes 1 and 2: the envelope, a Noise message to the responder's link key
+first  = 0^P | header | M1 | 0^16        mode 0
+second = M2
 ```
+
+M1 and M2 are the two messages of "Handshake"; M1 has S - P - 16 - 67 bytes, M2 has S.
 
 | Mode | Pattern | Used | Address |
 |---|---|---|---|
@@ -102,10 +109,12 @@ u8 version | u8 mode | u8 n | address, n bytes | Noise message
 | 1 | NK | a client to its entry | n = 0 |
 | 2 | KK | a node to a node | the initiator's address from the roster, n = 1 to 64 |
 
-| Version | Handshake | Size of each message | Suite |
-|---|---|---|---|
-| 5 | hybrid, hfs with ML-KEM-1024 | 2112 | c25519 |
-| 4 | classical | 528 | gost; c25519 with the KEM of the link off |
+| Version | Handshake | Suite |
+|---|---|---|
+| 7 | hybrid, hfs with ML-KEM-1024 | c25519 |
+| 6 | classical | gost; c25519 with the KEM of the link off |
+
+Versions 0, 1, 3, 4 and 5 are those of former formats and are refused.
 
 The address is `host:port`, at most 64 bytes, in one spelling; any other is refused.
 
@@ -118,7 +127,23 @@ The address is `host:port`, at most 64 bytes, in one spelling; any other is refu
 
 The address names the key the responder should expect and proves nothing.
 
-The second message is a Noise message with no header, of the same size.
+### Envelope
+
+In modes 1 and 2 the initiator knows the link key S_R of the responder beforehand and encrypts the header
+and M1 to it with the pattern N of Noise: the pre-message `<- s` and one message `e, es`, with E0 a fresh key
+of its own and the payload `header | M1`. The steps are those of "Handshake", the names are
+
+```
+Noise_N_25519_JimichiXChaChaPoly_SHA256
+Noise_N_JimichiVKO1_JimichiKuznyechikMGM_Streebog256
+prologue = "jimichi/link/open/v1/" || suite || 00 || 02
+```
+
+02 is the cell version. There is no KEM in the envelope, on a hybrid link either. No value of it enters the
+handshake inside or the keys of the frames. The private key of E0 is erased once the message is made.
+
+In mode 0 the initiator knows no key to encrypt to: E0 is zeroes, which no suite takes for a key, and the
+rest is in the clear.
 
 ### Handshake
 
@@ -163,19 +188,19 @@ prologue = "jimichi/link/v1/" || suite || "/" || <"nn"|"nk"|"kk"> || 00 || 02
            || 01 || u16be(len(idI)) || idI || 02 || u16be(len(idR)) || idR
 ```
 
-- header is `version | mode | n | address`, 02 is the cell version.
+- header is all 67 bytes of it, 02 is the cell version.
 - idI and idR are the identity keys of the initiator and the responder: the signing keys their
   certificates certify, 32 bytes on c25519 and 64 on gost. idI is empty in NN and NK, idR in NN.
   Without node authentication an identity is empty on both sides. The sides do not tell each other
   what they put here: a difference is a failed handshake.
 
-Sizes, with D the length of the header:
+Sizes:
 
 | | NN | NK, KK |
 |---|---|---|
-| zero bytes, first message, classical | 528 - D - P | 528 - D - P - 16 |
-| zero bytes, first message, hybrid | 2112 - D - 32 - 1568 | 2112 - D - 32 - 1584 - 16 |
-| zero bytes, second message, classical | 528 - P - 16 | 528 - P - 16 |
+| zero bytes, first message, classical | 2112 - 83 - 2·P | 2112 - 83 - 2·P - 16 |
+| zero bytes, first message, hybrid | 2112 - 83 - 64 - 1568 | 2112 - 83 - 64 - 1584 - 16 |
+| zero bytes, second message, classical | 2112 - P - 16 | 2112 - P - 16 |
 | zero bytes, second message, hybrid | 2112 - 32 - 1584 - 16 | 2112 - 32 - 1584 - 16 |
 
 ### Frames
@@ -194,13 +219,13 @@ drops it after opening it.
 |---|---|---|---|
 | initiator | start | wrote the first message | waits for the second |
 | initiator | waits | the second message opened, its payload is zeroes | open: may write and read |
-| responder | start | read 3 bytes of a known version and mode with a fitting n | reads the rest |
-| responder | reads | the first message opened, its payload is zeroes | writes the second, then unconfirmed |
+| responder | start | read all 2112 bytes | looks at them, not before |
+| responder | looks | the envelope opened and its E0 is new, or E0 is zeroes and mode 0 is allowed; the header is good; M1 opened, its payload is zeroes | writes the second, then unconfirmed |
 | responder | unconfirmed | a frame opened, padding included | open |
 | either | any | a refusal, a short read or write, a deadline | closed for good |
 
-An unconfirmed responder reads and does not write: a first message of KK or NK can be a copy, and
-only the first frame proves that the initiator holds the keys.
+An unconfirmed responder reads and does not write: a first message of KK or NK can be a copy the
+responder no longer remembers, and only the first frame proves that the initiator holds the keys.
 
 ### Refusals
 
@@ -208,15 +233,23 @@ The answer to each is to close the connection. Nothing is written before that an
 
 | Who | What |
 |---|---|
-| responder, after 3 bytes | another version; mode above 2; n above 64; n = 0 in mode 2 or n > 0 in modes 0 and 1 |
-| responder | an address out of form or not in its roster; mode 0 where it is not allowed; mode 1 or 2 without a static key of its own |
+| responder, in this order and only after 2112 bytes | E0 of zeroes where mode 0 is not allowed, or with a mode other than 0 or a last 16 bytes that are not zeroes; another E0 without a link key of its own; an envelope that does not open, which is never read as mode 0 |
+| responder | an envelope that opened under an E0 it has seen, before the header is looked at |
+| responder | a header of another version; mode 0 in an envelope; mode above 2; n above 64; n = 0 in mode 2 or n > 0 in modes 0 and 1; bytes after the address that are not zeroes |
+| responder | an address out of form or not in its roster |
 | responder | a bad ephemeral key; ek that fails the modulus check of FIPS 203, 7.2; a tag that does not verify; a payload that is not zeroes |
 | initiator | a bad ephemeral key; a tag that does not verify; a payload that is not zeroes. A hybrid initiator does not try another second message: its ML-KEM key serves one |
 | both | a frame that does not open: altered, copied, lost, reordered or of the other direction |
 | both | a message or a frame cut short |
 | both | a frame past the limit of the key of its direction; a sender does not seal it |
 
-A side never tries again with a weaker mode or without the KEM.
+A side never tries again with a weaker mode or without the KEM. A responder knows its suite and its KEM and
+tries no other. Up to the header the work is one agreement and one tag, however long the roster is.
+
+A responder remembers the E0 of the envelopes that opened, in memory only: at least of the last 131072, by the
+first 16 bytes, for all its listeners under one link key. It drops the oldest when full. The set lives as
+long as the link key: a responder that starts with an empty set starts with a new link key. E0 of zeroes and an
+envelope that did not open are not remembered.
 
 ## Cell
 
@@ -715,7 +748,8 @@ implementation in Python, and no published set is run.
 
 | File | What it holds |
 |---|---|
-| [link/testdata/link.json](../../link/testdata/link.json) | the three modes of the three links: keys, prologue, both messages, h, the Split keys, two frames each way |
+| [link/testdata/link.json](../../link/testdata/link.json) | the three modes of the three links: keys, both prologues, the header, M1, both messages, h, the Split keys, two frames each way |
+| [noise/testdata/oneway.json](../../noise/testdata/oneway.json) | the pattern N on both suites, with h and k after the agreement |
 | [noise/testdata/hybrid.json](../../noise/testdata/hybrid.json) | the hybrid patterns step by step, with the ML-KEM values the link vectors use |
 | [wire/testdata/chain.json](../../wire/testdata/chain.json) | three circuits, the longest of each suite among them: the keys of every hop, the setup cell on every link, data and cover cells both ways on every link |
 | [e2e/vectors_test.go](../../e2e/vectors_test.go) | the card, the handshake and the first records with every value in between; the records as hashes |

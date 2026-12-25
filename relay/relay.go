@@ -106,7 +106,8 @@ type Relay struct {
 	onion *OnionRing
 	// onwardTimeout, held here so that a test need not wait it out; read without
 	// a lock, so it is set before the relay serves and never after
-	onward time.Duration
+	onward  time.Duration
+	replays *link.Replays
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -278,6 +279,7 @@ func New(cfg Config) (*Relay, error) {
 		lim:       lim,
 		onion:     onion,
 		onward:    onwardTimeout,
+		replays:   link.NewReplays(),
 		ctx:       ctx,
 		cancel:    cancel,
 		circuits:  make(map[uint64]*circuit),
@@ -438,6 +440,7 @@ func (r *Relay) handle(conn net.Conn, src netip.Addr) {
 	lc, err := link.AcceptWithConfig(conn, r.cfg.Provider, link.AcceptConfig{
 		Local: link.Local{StaticPriv: r.cfg.StaticPriv, StaticPub: r.cfg.StaticPub, Identity: r.cfg.Identity, Addr: r.cfg.Addr},
 		Peers: r.cfg.Peers, AllowAnonymous: r.cfg.AllowAnonymous, KEM: r.cfg.LinkKEM,
+		Replays: r.replays,
 	})
 	r.handshakeDone(src)
 	if err != nil {

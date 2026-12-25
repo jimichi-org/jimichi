@@ -441,7 +441,7 @@ func (c *providerIOConn) SetReadDeadline(time.Time) error  { return nil }
 func (c *providerIOConn) SetWriteDeadline(time.Time) error { return nil }
 
 func providerIOBytes() []byte {
-	b := make([]byte, 3*528)
+	b := make([]byte, flightSize+2*528)
 	for i := range b {
 		b[i] = byte(i/528*37 + i%528)
 	}
@@ -484,7 +484,7 @@ func TestProviderIOConnEverySplitPreservesNErrorAndPartialTail(t *testing.T) {
 			t.Fatalf("frame total changed at %d", split)
 		}
 		for i, frame := range c.view.frames {
-			if frame.direction != uint8(i/2) || !bytes.Equal(c.arena.bytes(frame.data), all[528*(1+i%2):528*(2+i%2)]) {
+			if frame.direction != uint8(i/2) || !bytes.Equal(c.arena.bytes(frame.data), all[flightSize+528*(i%2):flightSize+528*(1+i%2)]) {
 				t.Fatalf("captured bytes changed at %d", split)
 			}
 		}
@@ -524,12 +524,12 @@ func TestProviderIOPartialAndFullNErrorKeepActualCompletion(t *testing.T) {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
 			c := providerIOCollector(t)
 			sentinel := errors.New("fixed write failure")
-			raw := &providerIOConn{local: 1001, remote: 1002, writeCounts: []int{528, n}, writeErrors: []error{nil, sentinel}}
+			raw := &providerIOConn{local: 1001, remote: 1002, writeCounts: []int{flightSize, n}, writeErrors: []error{nil, sentinel}}
 			o, e := observeConn(raw, c, true)
 			if e != nil {
 				t.Fatal(e)
 			}
-			if got, e := o.Write(make([]byte, 528)); got != 528 || e != nil {
+			if got, e := o.Write(make([]byte, flightSize)); got != flightSize || e != nil {
 				t.Fatal("handshake delegation changed")
 			}
 			frame := bytes.Repeat([]byte{71}, 528)
@@ -549,7 +549,7 @@ func TestProviderIOPartialAndFullNErrorKeepActualCompletion(t *testing.T) {
 }
 
 func TestProviderIOCloseWipesPartialDirectionalBacking(t *testing.T) {
-	for _, size := range []int{200, 528 + 200} {
+	for _, size := range []int{200, flightSize + 200} {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
 			c := providerIOCollector(t)
 			partial := bytes.Repeat([]byte{83}, size)
@@ -566,7 +566,7 @@ func TestProviderIOCloseWipesPartialDirectionalBacking(t *testing.T) {
 			}
 			backing := [][]byte{o.read.flight[:], o.read.frame[:], o.write.flight[:], o.write.frame[:]}
 			active := 0
-			if size > 528 {
+			if size > flightSize {
 				active = 1
 			}
 			if bytes.Equal(backing[active], make([]byte, len(backing[active]))) || bytes.Equal(backing[active+2], make([]byte, len(backing[active+2]))) {

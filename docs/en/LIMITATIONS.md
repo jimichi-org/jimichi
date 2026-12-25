@@ -84,12 +84,43 @@ English | [Русский](../ru/LIMITATIONS.md)
   but no protection class is claimed.
 - The two suites do not mix. A node runs one suite, and a client refuses an anchor or descriptor
   of the other one, so GOST and c25519 users form separate networks and anonymity sets. The
-  transport frames are 528 bytes on both suites, but the suite is not hidden: a handshake message
-  takes 2112 bytes and starts with 0x05 on c25519 with the KEM of the link, 528 and 0x04 on GOST,
-  public-key encoding depends on the suite, and descriptors travel over plain
-  HTTP with its name. The NN/NK/KK mode and KK initiator address are clear in the header. Hiding
-  the suite and role in the first message is planned
-  ([#57](https://github.com/jimichi-org/jimichi/issues/57)).
+  transport frames are 528 bytes and the handshake messages 2112 on both suites, with the KEM of the link
+  and without, but the suite is not hidden: either message starts with a public key, and whoever tries it
+  against the equation of the curve knows the suite for sure
+  ([#74](https://github.com/jimichi-org/jimichi/issues/74)). Descriptors travel over plain HTTP with its name.
+- The envelope of the first message (ARCHITECTURE, "Link encryption") hides the role, the address of the node
+  that dials, the version and with it the KEM setting. A test of lab compares the messages of clients and
+  nodes and of both suites by length, first bytes, entropy and the share of ones; it is a check for a large
+  difference and no measurement. Still visible:
+  - the addresses and ports of both hosts. The list of the nodes is public, so whoever knows it knows the
+    role by the address. The envelope helps where an address does not say it: a client behind one address
+    with a node, a node missing from the observer's list, a recording without addresses;
+  - time: from the opening of the connection to the first message and from it to the second. KK makes more
+    agreements than NK, the suites differ in work, and so do a hybrid and a classical link. The time of the
+    answer is not evened out;
+  - the time of an answer to a recorded message sent again, but rarely. A node answers a first message once and
+    refuses a copy after one agreement whatever it holds. It remembers a bounded number of messages
+    (ARCHITECTURE, "Link encryption"), so once enough later messages have come, a copy is answered once more,
+    and one more time of an answer is seen, from which the role can be guessed. Anyone can send such later
+    messages; only the limits on connections slow them. A restart does not bring the answer back: the node
+    forgets the messages but has another link key, to which they do not open. The work of NK and KK is not
+    made equal. If a copy comes before the original, the original is the one refused;
+  - the key at the start of the second message too, and so the suite;
+  - what follows the handshake: the number and the rate of frames, the life of the link, whether it was
+    closed at once;
+  - everything about NN, whose header is in the clear behind a key of zeroes: the baseline claims nothing
+    here;
+  - the header of a recorded message to whoever takes the link key of the responder later or breaks its
+    curve: the envelope has no forward secrecy and no KEM
+    ([#263](https://github.com/jimichi-org/jimichi/issues/263)). The frames stay closed.
+- Link keys are public, so anyone can make an envelope that opens. A node answers none of the wrong ones
+  and closes the connection after 2112 bytes or at the deadline, but that behaviour is itself visible to
+  whoever probes it ([#74](https://github.com/jimichi-org/jimichi/issues/74)). The time of a refusal differs by
+  how far the message got: an envelope that does not open, a header, version or address the node does not take,
+  a message inside that does not open. So it shows which version the node runs and whether the named address is
+  in its current list with a verified key; the roster itself is public.
+- The set of seen first messages is in the memory of a node: whoever has an image of it can check which
+  recorded messages this node opened. It holds neither roles nor addresses nor times.
 - As a whole neither suite is post-quantum: all signatures and all key agreement, except the hybrid
   handshakes of the link and of the end-to-end layer on c25519, rest on one 256-bit elliptic curve per
   suite. If it fails later, what is recorded now opens in spite of the ephemeral keys, the rotation of the
@@ -298,12 +329,13 @@ English | [Русский](../ru/LIMITATIONS.md)
   certificate certifies the address, and its bytes change on renewal. The setup transcript binds
   an identity only with -auth. The client does not compare bundles of different nodes; enroll
   compares addresses, signing keys and onion keys, but not link keys.
-- The first KK message is replayable, and responder static-key compromise permits forging it
-  as a selected initiator (KCI). Acceptance proves no initiator freshness. Handshake payloads
-  contain only zeroes, no setup or application data. A responder starts unconfirmed: WriteCell
-  before the first authenticated initiator frame returns nonfatal ErrUnconfirmed without I/O or
-  a nonce change. Padding also confirms the key and is then discarded. A first message alone
-  creates no circuit or setup effect.
+- A copy of the first KK message is refused only while the node remembers it (at least the last 131072;
+  after a restart it does not open, the link key is another one), and responder static-key compromise
+  permits forging one as a selected initiator (KCI). Acceptance proves no initiator freshness. Handshake
+  payloads contain only zeroes, no setup or application data. A responder starts unconfirmed: WriteCell
+  before the first authenticated initiator frame returns nonfatal ErrUnconfirmed without I/O or a nonce
+  change. Padding also confirms the key and is then discarded. A first message alone creates no circuit
+  or setup effect.
 - The answer confirms the responder to the initiator; only the first authenticated initiator
   frame confirms transport keys to the responder. A fresh responder ephemeral prevents old
   transport from opening. Under the Noise payload-property model, responder outbound transport
@@ -311,8 +343,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   required secrets remain safe and ephemerals are handled correctly. Applying those properties
   to the custom primitive combinations is a composition assumption, without an independent
   proof. The responder sends no transport before confirmation. The first NN message carries
-  clear unauthenticated padding; the mode and KK selector are visible
-  ([#57](https://github.com/jimichi-org/jimichi/issues/57)).
+  a clear header and clear unauthenticated padding.
 - The hybrid link handshake (CRYPTO, "Hybrid link handshake") acts only on c25519 with the KEM of the
   link on: a recording of such a link does not open while at least one of the two halves, X25519 or
   ML-KEM-1024, holds, under the assumptions of CRYPTO; there is no ready proof of these exact patterns.
@@ -323,19 +354,24 @@ English | [Русский](../ru/LIMITATIONS.md)
     authenticated by X25519 keys and Ed25519 signatures
     ([#259](https://github.com/jimichi-org/jimichi/issues/259)), and it takes both post-quantum
     signatures and a static KEM ([#263](https://github.com/jimichi-org/jimichi/issues/263));
-  - it does not hide static keys from whoever broke the curve: ek is encrypted under the key from es, and
-    the tag tests a candidate node key;
+  - it does not hide static keys from whoever broke the curve: the envelope opens, ek is encrypted under the
+    key from es, and the tag tests a candidate node key;
   - once the seed is released, copies made by the library remain in memory: σ, which gives back the
     decapsulation key, m' and K' (CRYPTO, "Known gaps"), until the memory is reused. A node has no
     measure secret, so an image of its memory can open the KEM half of a recent handshake. The heap
     copies of the handshake ck, its PRK and the last derived block open a recorded link on their own,
     with neither half broken, hybrid or classical, until the memory is reused;
   - the strength of the generator of the OS is not checked and conformance to FIPS 203 is not claimed;
+  - any 2112 bytes cost the responder one agreement and the check of one tag, on either suite; before the
+    envelope a foreign version cost nothing and a valid header, open to anyone, the same agreement. A good
+    envelope around a foreign message costs one agreement more than that message did. The buffer of the
+    message is held from the start of the connection;
   - a valid foreign NN or NK message costs the responder one more encapsulation, and an NN one can be
-    composed by anyone, without a key of the node. A recorded first message replayed to the same node
-    costs as much, KK included: the responder does not remember first messages. The replay gives no
-    link. A foreign setup costs a node one more key generation and decapsulation. The cost is not
-    measured; the existing limits on connections, handshakes and setups hold it back;
+    composed by anyone, without a key of the node. A copy of a first message costs one agreement and gets no
+    answer while the node remembers the message; once it does not, the copy costs as much as the message, KK
+    included, and gives no link. A copy of an NN message is not told apart. A foreign setup costs a node one
+    more key generation and decapsulation. The cost is not measured; the existing limits on connections,
+    handshakes and setups hold it back;
   - the measurement series ran over the classical link, and the effect of the hybrid one on circuit setup
     is not measured.
 - The hybrid end-to-end handshake (CRYPTO, "Hybrid KK handshake") acts only on c25519 with -e2e-kem suite or
@@ -398,7 +434,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   of at most 65535 bytes; a 16-byte tag permits at most 65519 transport plaintext bytes. The bound
   includes keys and tags, not associated data; oversize input changes no state or nonce. link
   accepts only its own sizes: a frame of 528 bytes (a 512-byte cell and tag) and a handshake message
-  of 2112 or 528 bytes, by the KEM setting of the link. A nonce is a
+  of 2112 bytes. A nonce is a
   zero prefix followed by LE64(n); MaxUint64 is not used. Success advances the counter;
   authentication failure does not.
 - A failed noise message or Split preserves prior state and ownership, but for a refusal of the
@@ -412,8 +448,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   required I/O deadline failure and a key at its message limit close the entire link and both ciphers.
   Later calls return the first terminal error without I/O. ErrUnconfirmed is a nonfatal
   exception. These failures give no availability against a neighbour that breaks the connection.
-- There is no version negotiation or automatic fallback. A link takes one first byte, 0x05 with the
-  KEM or 0x04 without it, and rejects the other of the two, the former 0 and 1 and draft version 3. A
+- There is no version negotiation or automatic fallback. A link takes one version, 7 with the
+  KEM or 6 without it, and rejects the other of the two and the former 0, 1, 3, 4 and 5. A
   node or a client with another -link-kem builds no link with the network. Nodes, clients, helpers and
   observers update together;
   the cell version, cards and end-to-end records do not change. A full rollout, suite switch
