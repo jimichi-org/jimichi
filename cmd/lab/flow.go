@@ -29,7 +29,10 @@ const (
 	flowBlindSchema  = "flow-blind-v1"
 	flowTruthSchema  = "flow-truth-v1"
 	flowFrozenSchema = "flow-frozen-v1"
+	flowScoresSchema = "flow-scores-v1"
+	flowReportSchema = "flow-report-v1"
 
+	phaseScore  = "score"
 	variantReal = "real"
 )
 
@@ -59,6 +62,10 @@ type flowTruth struct {
 	// SHA-256 of the plan
 	Plan   string       `json:"plan_sha256"`
 	Traces []flowSource `json:"traces"`
+	// SHA-256 of the files of shared/ this export wrote, by name
+	Exports map[string]string `json:"exports_sha256"`
+	// null for a first attempt
+	First *flowFirst `json:"first_attempt"`
 	// runs recorded more than once, of which the first was taken
 	Repeated []flowRepeated `json:"repeated"`
 	// runs of the plan that were not clean, which no file of shared/ has
@@ -89,16 +96,20 @@ type flowUnclean struct {
 }
 
 type flowTruthRow struct {
-	Run       string    `json:"run"`
-	Part      string    `json:"part"`
-	Level     string    `json:"level"`
-	Variant   string    `json:"variant"`
-	Repeat    int       `json:"repeat"`
-	BaseSeed  int64     `json:"base_seed"`
-	Seed      int64     `json:"seed"`
-	StartedAt string    `json:"started_at"`
-	Truth     []int     `json:"truth"`
-	Load      *loadMark `json:"load"`
+	Run       string `json:"run"`
+	Part      string `json:"part"`
+	Level     string `json:"level"`
+	Variant   string `json:"variant"`
+	Repeat    int    `json:"repeat"`
+	BaseSeed  int64  `json:"base_seed"`
+	Seed      int64  `json:"seed"`
+	StartedAt string `json:"started_at"`
+	// the run the exits are of; another one for the broken pairs
+	ExitRepeat   int       `json:"exit_repeat"`
+	ExitBaseSeed int64     `json:"exit_base_seed"`
+	Truth        []int     `json:"truth"`
+	Load         *loadMark `json:"load"`
+	ExitLoad     *loadMark `json:"exit_load"`
 }
 
 // written by whoever trains, after the model is chosen
@@ -107,6 +118,7 @@ type flowFrozen struct {
 	Plan    string              `json:"plan_sha256"`
 	Fit     string              `json:"fit_sha256"`
 	Choose  string              `json:"choose_sha256"`
+	Code    map[string]string   `json:"code_sha256"`
 	Weights map[string]string   `json:"weights_sha256"`
 	Losses  map[string]*float64 `json:"choose_loss"`
 	Chosen  []flowChosen        `json:"chosen"`
@@ -125,10 +137,10 @@ type flowChosen struct {
 }
 
 type flowFlags struct {
-	phase, plan string
-	traces      string
-	work, rev   string
-	revGiven    bool
+	phase, plan     string
+	traces, first   string
+	work, rev, out  string
+	revGiven, outTo bool
 }
 
 // the two directories of a work directory; only the first goes to the attacker
@@ -137,6 +149,7 @@ type flowWork struct{ shared, private string }
 func (w flowWork) plan() string    { return filepath.Join(w.shared, "plan.json") }
 func (w flowWork) frozen() string  { return filepath.Join(w.shared, "frozen.json") }
 func (w flowWork) scores() string  { return filepath.Join(w.shared, "scores.jsonl.gz") }
+func (w flowWork) report() string  { return filepath.Join(w.private, "report.json") }
 func (w flowWork) weights() string { return filepath.Join(w.shared, "weights") }
 func (w flowWork) part(p string) string {
 	return filepath.Join(w.shared, p+".jsonl.gz")
@@ -149,8 +162,16 @@ func (w flowWork) truth(phase string) string {
 }
 
 func (f flowFlags) check() (flowWork, []string, error) {
-	if f.phase != partFit && f.phase != partTest {
-		return flowWork{}, nil, fmt.Errorf("-flow-phase %q: fit or test", f.phase)
+	if f.phase != partFit && f.phase != partTest && f.phase != phaseScore {
+		return flowWork{}, nil, fmt.Errorf("-flow-phase %q: fit, test or score", f.phase)
+	}
+	switch {
+	case f.outTo && f.phase != phaseScore:
+		return flowWork{}, nil, errors.New("-out is read by the score phase alone")
+	case f.first != "" && f.phase != partFit:
+		return flowWork{}, nil, errors.New("-flow-first is read by the fit phase alone")
+	case f.traces != "" && f.phase == phaseScore:
+		return flowWork{}, nil, errors.New("the score phase reads the exports, not -flow-traces")
 	}
 	work := path.Clean(filepath.ToSlash(f.work))
 	if !strings.HasPrefix(work, "artifacts/") {
@@ -159,7 +180,12 @@ func (f flowFlags) check() (flowWork, []string, error) {
 	// unknown in words is that of a pilot recorded without -rev, which only the
 	// plan of a pilot takes
 	if f.rev == "" || !f.revGiven {
-		return flowWork{}, nil, errors.New("the flow set needs -rev, the revision of the traces")
+		return flowWork{}, nil, errors.New("the flow set needs -rev, the revision of the traces, in the score phase that of the code")
+	}
+	dir := filepath.FromSlash(work)
+	dirs := flowWork{shared: filepath.Join(dir, "shared"), private: filepath.Join(dir, "private")}
+	if f.phase == phaseScore {
+		return dirs, nil, nil
 	}
 	var traces []string
 	for _, name := range strings.Split(f.traces, ",") {
@@ -175,8 +201,7 @@ func (f flowFlags) check() (flowWork, []string, error) {
 	if f.phase == partFit && f.plan == "" {
 		return flowWork{}, nil, errors.New("the fit phase needs -flow-plan, the plan of the series")
 	}
-	dir := filepath.FromSlash(work)
-	return flowWork{shared: filepath.Join(dir, "shared"), private: filepath.Join(dir, "private")}, traces, nil
+	return dirs, traces, nil
 }
 
 func flowCommand(f flowFlags, stdout, stderr io.Writer) int {
@@ -185,11 +210,15 @@ func flowCommand(f flowFlags, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	export := exportFit
-	if f.phase == partTest {
-		export = exportTest
+	switch f.phase {
+	case partFit:
+		err = exportFit(f, work, traces, stdout)
+	case partTest:
+		err = exportTest(f, work, traces, stdout)
+	default:
+		err = scoreFlows(f, work, stdout)
 	}
-	if err := export(f, work, traces, stdout); err != nil {
+	if err != nil {
 		fmt.Fprintf(stderr, "flow %s: %v\n", f.phase, err)
 		return 1
 	}
@@ -261,14 +290,19 @@ func exportFit(f flowFlags, w flowWork, traces []string, stdout io.Writer) error
 	if err != nil {
 		return err
 	}
+	first, err := plan.firstAttempt(f.first)
+	if err != nil {
+		return err
+	}
 	x, err := collect(plan, raw, []string{partFit, partChoose}, traces, f.rev, time.Time{})
 	if err != nil {
 		return err
 	}
+	x.truth.First = first
 	files := pending{}
 	defer files.drop()
 	for _, part := range []string{partFit, partChoose} {
-		if err := files.lines(w.part(part), 0o644, x.write(part)); err != nil {
+		if err := x.lines(&files, w.part(part), part); err != nil {
 			return err
 		}
 	}
@@ -292,22 +326,15 @@ func exportTest(f flowFlags, w flowWork, traces []string, stdout io.Writer) erro
 	if err := errors.Join(w.sharedHolds(w.plan(), w.part(partFit), w.part(partChoose), w.frozen(), w.weights()), w.keepsOut(traces)); err != nil {
 		return err
 	}
-	plan, raw, err := readFlowPlan(w.plan())
-	if err != nil {
-		return err
-	}
-	if f.plan != "" {
-		if given, err := os.ReadFile(f.plan); err != nil {
-			return err
-		} else if !bytes.Equal(given, raw) {
-			return fmt.Errorf("%s is not the plan of this directory", f.plan)
-		}
-	}
-	frozenAt, err := w.checkFrozen(plan, raw)
+	plan, raw, err := w.readPlan(f.plan)
 	if err != nil {
 		return err
 	}
 	fitted, err := w.readTruth(partFit)
+	if err != nil {
+		return err
+	}
+	_, frozenAt, err := w.checkFrozen(plan, raw, fitted)
 	if err != nil {
 		return err
 	}
@@ -318,8 +345,13 @@ func exportTest(f flowFlags, w flowWork, traces []string, stdout io.Writer) erro
 	if err != nil {
 		return err
 	}
-	files := pending{}
+	x.truth.First = fitted.First
+	blind, files := pending{}, pending{}
+	defer blind.drop()
 	defer files.drop()
+	if err := x.lines(&blind, w.part(partTest), partTest); err != nil {
+		return err
+	}
 	// the truth first: an export that fell between the two left it alone, and
 	// this one must come to the same bytes
 	var truth bytes.Buffer
@@ -336,80 +368,92 @@ func exportTest(f flowFlags, w flowWork, traces []string, stdout io.Writer) erro
 	case !bytes.Equal(left, truth.Bytes()):
 		return fmt.Errorf("%s was left by an export of other traces", w.truth(partTest))
 	}
-	if err := files.lines(w.part(partTest), 0o644, x.write(partTest)); err != nil {
+	if err := errors.Join(files.commit(), absent(w.part(partTest))); err != nil {
 		return err
 	}
-	if err := files.commit(); err != nil {
+	if err := blind.commit(); err != nil {
 		return err
 	}
 	x.print(stdout, w)
 	return nil
 }
 
-// the model was chosen on this plan and these exports, and its weights are
-// still those; returns when it was frozen
-func (w flowWork) checkFrozen(plan flowPlan, raw []byte) (time.Time, error) {
-	var none time.Time
+// the copy of the plan the fit phase left, and no other is taken
+func (w flowWork) readPlan(given string) (flowPlan, []byte, error) {
+	plan, raw, err := readFlowPlan(w.plan())
+	if err != nil || given == "" {
+		return plan, raw, err
+	}
+	b, err := os.ReadFile(given)
+	if err == nil && !bytes.Equal(b, raw) {
+		err = fmt.Errorf("%s is not the plan of this directory", given)
+	}
+	return plan, raw, err
+}
+
+// the models were chosen by the rule of this plan on the exports of the fit
+// phase, and their weights are still those; returns when they were frozen
+func (w flowWork) checkFrozen(plan flowPlan, raw []byte, fitted flowTruth) (flowFrozen, time.Time, error) {
+	var z flowFrozen
+	fail := func(format string, a ...any) (flowFrozen, time.Time, error) {
+		return flowFrozen{}, time.Time{}, fmt.Errorf(format, a...)
+	}
 	b, err := os.ReadFile(w.frozen())
 	if err != nil {
-		return none, err
+		return z, time.Time{}, err
 	}
-	var z flowFrozen
 	if err := decodeStrict(b, &z); err != nil {
-		return none, fmt.Errorf("frozen.json: %w", err)
+		return fail("frozen.json: %w", err)
 	}
 	if z.Schema != flowFrozenSchema {
-		return none, fmt.Errorf("frozen.json: schema %q, want %s", z.Schema, flowFrozenSchema)
+		return fail("frozen.json: schema %q, want %s", z.Schema, flowFrozenSchema)
+	}
+	if len(z.Code) == 0 {
+		return fail("frozen.json: no code_sha256, the code of the network")
 	}
 	at, err := time.Parse(time.RFC3339Nano, z.Frozen)
 	if err != nil {
-		return none, fmt.Errorf("frozen.json: %w", err)
+		return fail("frozen.json: %w", err)
+	}
+	for part, sum := range map[string]string{partFit: z.Fit, partChoose: z.Choose} {
+		if made := fitted.Exports[filepath.Base(w.part(part))]; made != sum {
+			return fail("frozen.json: the part %s has the SHA-256 %s, the export wrote %s", part, sum, made)
+		}
 	}
 	want := map[string]string{w.part(partFit): z.Fit, w.part(partChoose): z.Choose}
 	for name, sum := range z.Weights {
 		if name != filepath.Base(name) || !strings.HasSuffix(name, ".npz") {
-			return none, fmt.Errorf("frozen.json: weights %q", name)
+			return fail("frozen.json: weights %q", name)
 		}
 		want[filepath.Join(w.weights(), name)] = sum
 	}
 	if got, err := sha256Of(raw); err != nil {
-		return none, err
+		return z, time.Time{}, err
 	} else if got != z.Plan {
-		return none, fmt.Errorf("plan.json: SHA-256 %s, the model was frozen on %s", got, z.Plan)
+		return fail("plan.json: SHA-256 %s, the model was frozen on %s", got, z.Plan)
 	}
 	for name, sum := range want {
 		got, err := fileSHA256(name)
 		if err != nil {
-			return none, err
+			return z, time.Time{}, err
 		}
 		if got != sum {
-			return none, fmt.Errorf("%s: SHA-256 %s, the model was frozen on %s", name, got, sum)
+			return fail("%s: SHA-256 %s, the model was frozen on %s", name, got, sum)
 		}
 	}
 	weights, err := os.ReadDir(w.weights())
 	if err != nil {
-		return none, err
+		return z, time.Time{}, err
 	}
 	for _, e := range weights {
 		if _, ok := z.Weights[e.Name()]; !ok || !e.Type().IsRegular() {
-			return none, fmt.Errorf("%s is not of the frozen weights", filepath.Join(w.weights(), e.Name()))
+			return fail("%s is not of the frozen weights", filepath.Join(w.weights(), e.Name()))
 		}
 	}
-	chosen := map[string]bool{}
-	for _, c := range z.Chosen {
-		if _, ok := z.Weights[c.Weights]; !ok {
-			return none, fmt.Errorf("frozen.json: the weights %q of %s are not listed", c.Weights, c.Level)
-		}
-		if c.Variant == variantReal {
-			chosen[c.Level] = true
-		}
+	if err := plan.checkChosen(z); err != nil {
+		return fail("frozen.json: %w", err)
 	}
-	for _, l := range plan.levelNames() {
-		if !chosen[l] {
-			return none, fmt.Errorf("frozen.json: no model of %s", l)
-		}
-	}
-	return at, nil
+	return z, at, nil
 }
 
 func (w flowWork) readTruth(phase string) (flowTruth, error) {
@@ -428,11 +472,14 @@ func (w flowWork) readTruth(phase string) (flowTruth, error) {
 	return t, nil
 }
 
-// one run of the export: its place in the traces and the name it goes by
+// one row of the export: its place in the traces and the name it goes by. The
+// exits are of the run itself except with broken pairs
 type flowRun struct {
-	ref  traceRef
-	part string
-	name string
+	ref, exits traceRef
+	variant    string
+	plant      flowPlant
+	part       string
+	name       string
 	// place[j] is the flow whose exit stands at j
 	place []int
 }
@@ -452,7 +499,7 @@ func collect(plan flowPlan, raw []byte, parts, traces []string, rev string, afte
 		return nil, err
 	}
 	x := &flowExport{plan: plan, runs: map[string][]flowRun{}, truth: flowTruth{Schema: flowTruthSchema, Phase: parts[0], Rev: rev,
-		Plan: planSum, Traces: []flowSource{}, Repeated: []flowRepeated{}, Unclean: []flowUnclean{}, Runs: []flowTruthRow{}}}
+		Plan: planSum, Traces: []flowSource{}, Exports: map[string]string{}, Repeated: []flowRepeated{}, Unclean: []flowUnclean{}, Runs: []flowTruthRow{}}}
 	partOf := map[flowRunKey]string{}
 	for _, part := range parts {
 		runs, err := plan.runs(part)
@@ -522,9 +569,7 @@ func (x *flowExport) take(part string, partOf map[flowRunKey]string, found map[f
 			missing++
 		}
 	}
-	slices.SortFunc(keys, func(a, b flowRunKey) int {
-		return cmp.Or(cmp.Compare(a.baseSeed, b.baseSeed), cmp.Compare(a.repeat, b.repeat), cmp.Compare(a.level, b.level))
-	})
+	slices.SortFunc(keys, compareRuns)
 	var runs []flowRun
 	for _, k := range keys {
 		refs := found[k]
@@ -540,23 +585,29 @@ func (x *flowExport) take(part string, partOf map[flowRunKey]string, found map[f
 			x.truth.Unclean = append(x.truth.Unclean, flowUnclean{k.level, k.baseSeed, k.repeat, ref.head.Reasons})
 			continue
 		}
-		runs = append(runs, flowRun{ref: ref, part: part})
+		runs = append(runs, flowRun{ref: ref, exits: ref, variant: variantReal, part: part})
 	}
 	if len(runs) == 0 {
 		return fmt.Errorf("no clean run of the part %s", part)
 	}
-	// no model can be chosen for a level without one; in the test the other
-	// levels stand on their own, and print shows the count of each
+	// no model can be chosen for a level without one, nor a broken pair be made
+	// out of a single run; in the test the other levels stand on their own, and
+	// print shows the count of each
 	if part != partTest {
-		for _, k := range keys {
-			if !slices.ContainsFunc(runs, func(r flowRun) bool { return r.ref.head.Traffic == k.level }) {
-				return fmt.Errorf("no clean run of %s in the part %s", k.level, part)
+		clean := map[string]int{}
+		for _, r := range runs {
+			clean[r.ref.head.Traffic]++
+		}
+		for _, l := range x.plan.levelNames() {
+			if clean[l] < 2 {
+				return fmt.Errorf("%d clean runs of %s in the part %s, at least 2", clean[l], l, part)
 			}
 		}
 	}
+	runs = x.plan.variants(part, runs)
 	lines := make([]string, len(runs))
 	for i, r := range runs {
-		lines[i] = r.ref.sum
+		lines[i] = r.secret()
 	}
 	names, err := hiddenPerm(lab.StreamFlowNames, len(runs), lines...)
 	if err != nil {
@@ -567,8 +618,9 @@ func (x *flowExport) take(part string, partOf map[flowRunKey]string, found map[f
 		r.name = fmt.Sprintf("%s-%04d", part, names[i])
 		// the levels of a repeat share its seed and its schedule, by which their
 		// entries are matched: with one permutation for all, the pairs of an easy
-		// level would name those of the others
-		if r.place, err = hiddenPerm(lab.StreamFlowPermute, r.ref.head.Flows, r.ref.sum); err != nil {
+		// level would name those of the others. A variant has its own for the same
+		// reason
+		if r.place, err = hiddenPerm(lab.StreamFlowPermute, r.ref.head.Flows, r.secret()); err != nil {
 			return err
 		}
 		named[names[i]] = r
@@ -576,8 +628,9 @@ func (x *flowExport) take(part string, partOf map[flowRunKey]string, found map[f
 	x.runs[part] = named
 	for _, r := range named {
 		h := r.ref.head
-		x.truth.Runs = append(x.truth.Runs, flowTruthRow{Run: r.name, Part: part, Level: h.Traffic, Variant: variantReal, Repeat: h.Repeat,
-			BaseSeed: h.BaseSeed, Seed: h.Seed, StartedAt: stamp(r.ref.started), Truth: r.truth(), Load: r.ref.load})
+		x.truth.Runs = append(x.truth.Runs, flowTruthRow{Run: r.name, Part: part, Level: h.Traffic, Variant: r.variant, Repeat: h.Repeat,
+			BaseSeed: h.BaseSeed, Seed: h.Seed, StartedAt: stamp(r.ref.started), ExitRepeat: r.exits.head.Repeat, ExitBaseSeed: r.exits.head.BaseSeed,
+			Truth: r.truth(), Load: r.ref.load, ExitLoad: r.exits.load})
 	}
 	return nil
 }
@@ -586,7 +639,7 @@ func (x *flowExport) take(part string, partOf map[flowRunKey]string, found map[f
 // never does: the setups, the way back, the moment of the run. The plan with its
 // seeds is in shared, and an order drawn from those anyone could draw again.
 // ChaCha8 takes the whole hash, a source of math/rand 31 bits of a seed
-func hiddenPerm(stream uint64, n int, lines ...string) ([]int, error) {
+func hiddenRand(stream uint64, lines ...string) (*rand.Rand, error) {
 	sum, err := sha256Of(fmt.Appendf(nil, "%d %s", stream, strings.Join(lines, " ")))
 	if err != nil {
 		return nil, err
@@ -595,7 +648,15 @@ func hiddenPerm(stream uint64, n int, lines ...string) ([]int, error) {
 	if _, err := hex.Decode(key[:], []byte(sum)); err != nil {
 		return nil, err
 	}
-	return rand.New(rand.NewChaCha8(key)).Perm(n), nil
+	return rand.New(rand.NewChaCha8(key)), nil
+}
+
+func hiddenPerm(stream uint64, n int, lines ...string) ([]int, error) {
+	rng, err := hiddenRand(stream, lines...)
+	if err != nil {
+		return nil, err
+	}
+	return rng.Perm(n), nil
 }
 
 func (r flowRun) truth() []int {
@@ -612,22 +673,31 @@ func (r flowRun) truth() []int {
 // setups, one flow after another in the order of the truth, and those after it
 // hang on the drain
 func (c traceConfig) readable(frames []int64) []int64 {
-	shift := lab.NodeOffset(lab.Config{Hops: c.Hops, RelayPeriod: time.Duration(c.RelayPeriod) * time.Microsecond, RelayDelay: time.Duration(c.RelayDelay) * time.Microsecond})
 	from, _ := slices.BinarySearch(frames, 0)
-	to, _ := slices.BinarySearch(frames, c.Duration+shift.Microseconds())
+	to, _ := slices.BinarySearch(frames, c.Duration+c.nodeOffset().Microseconds())
 	return append([]int64{}, frames[from:to]...)
 }
 
 func (r flowRun) blind() (flowBlindRow, error) {
-	row, err := r.ref.read()
+	row, err := r.frames()
 	if err != nil {
 		return flowBlindRow{}, err
 	}
-	out := flowBlindRow{Schema: flowBlindSchema, Run: r.name, Level: row.Traffic, Variant: variantReal, Entry: make([][]int64, row.Flows), Exit: make([][]int64, row.Flows)}
+	out := flowBlindRow{Schema: flowBlindSchema, Run: r.name, Level: row.Traffic, Variant: r.variant, Entry: make([][]int64, row.Flows), Exit: make([][]int64, row.Flows)}
 	for i := range row.Entry {
 		out.Entry[i], out.Exit[i] = row.readable(row.Entry[i]), row.readable(row.Exit[r.place[i]])
 	}
 	return out, nil
+}
+
+// the file of a part, its hash kept with the truth
+func (x *flowExport) lines(files *pending, name, part string) error {
+	if err := files.lines(name, 0o644, x.write(part)); err != nil {
+		return err
+	}
+	sum, err := fileSHA256((*files)[len(*files)-1].tmp)
+	x.truth.Exports[filepath.Base(name)] = sum
+	return err
 }
 
 // the lines of a part in the order of the names, which is not that of the runs
@@ -664,11 +734,15 @@ func (x *flowExport) print(w io.Writer, work flowWork) {
 	}
 	for _, part := range flowParts {
 		if runs, ok := x.runs[part]; ok {
-			fmt.Fprintf(w, "%s: %d clean runs in %s\n", part, len(runs), work.part(part))
 			clean, asked := map[string]int{}, map[string]int{}
+			total := 0
 			for _, r := range runs {
-				clean[r.ref.head.Traffic]++
+				if r.variant == variantReal {
+					clean[r.ref.head.Traffic]++
+					total++
+				}
 			}
+			fmt.Fprintf(w, "%s: %d clean runs and %d rows of controls in %s\n", part, total, len(runs)-total, work.part(part))
 			planned, _ := x.plan.runs(part)
 			for k := range planned {
 				asked[k.level]++

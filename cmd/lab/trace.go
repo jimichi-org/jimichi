@@ -41,7 +41,7 @@ const (
 var (
 	traceSets      = []string{"main", "rates", "paced"}
 	traceSetFlags  = []string{"set", "levels", "flows", "hops", "duration", "send", "repeats", "first-repeat", "seed", "rev", "out", "trace-pilot", "host-load", "host-clock"}
-	flowSetFlags   = []string{"set", "flow-phase", "flow-plan", "flow-traces", "flow-work", "rev"}
+	flowSetFlags   = []string{"set", "flow-phase", "flow-plan", "flow-traces", "flow-first", "flow-work", "rev", "out"}
 	traceOnlyFlags = []string{"levels", "first-repeat", "trace-pilot"}
 )
 

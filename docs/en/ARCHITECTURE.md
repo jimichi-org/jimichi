@@ -2583,16 +2583,20 @@ A valid certificate alone does not add a roster position: the operator chooses n
 | benchmarks | the go test -bench text of the packages `-bench-packages` names: relay and wire by default, link, crypto/suite, crypto/gost and e2e can be named too, one file per call; `lab -set bench` only reads it |
 | host load | `scripts/hostload.ps1` on a Windows host (EXPERIMENT, "Host load"): every 2 s the cumulative processor time of the host (GetSystemTimes), of the VM processes and of itself (NtQuerySystemInformation) and the monotonic clock; the record holds only counters and the names and pids of the VM processes, no other process name, no command lines and no process contents. The sets with the load mark read the record after their last run and measure the guest from /proc/stat in quiet windows around each run |
 
-Only cmd/lab writes to artifacts/, as JSON reports: rows that carry the run configuration, the seeds
+With the exceptions named below, only cmd/lab writes to artifacts/: the exports for the trained linking attack in
+`<work>/shared` and `<work>/private` (EXPERIMENT, "Recorded traces") and JSON reports: rows that carry the run configuration, the seeds
 and the code revision (`correlation-*.json`, `paths-*.json`, `cells-cover-*.json`, `perf-*.json`), the frame counts
 per window and the score matrix of the first repeat (`detail-*.json`), the moments of the frames of every run with their index
-(`traces-*.jsonl.gz`, `trace-*.json`, only with `-traces` and from the trace set; EXPERIMENT, "Recorded traces"), the descriptive comparison of network profiles with lan (`compare-*.json`), and the medians across the
+(`traces-*.jsonl.gz`, `trace-*.json`, only with `-traces` and from the trace set; EXPERIMENT, "Recorded traces"), the judgement of a trained linking attack
+(`flow-*.json`, by the plan `flownet/plan.json`; EXPERIMENT, "Learned correlator"), the descriptive comparison of network profiles with lan (`compare-*.json`), and the medians across the
 repeats in which no circuit closed and no node limit acted (`summary-*.json`; `summary-cover-*.json`
 leaves out runs whose labels disagree as well, `summary-perf-*.json` noisy and stalled runs too;
 on an abort failure.error carries the stderr of the child node or of the heartbeat up to 64 KiB
 and up to its first stack, aggregated output with no keys and no flow identifiers), the benchmark
 summary of block 6 (`bench-*.json`), and the verdicts of the forged conversation with the
-assumption and the records in hex, without a byte of a secret key (`deny-*.json`). Three exceptions: the
+assumption and the records in hex, without a byte of a secret key (`deny-*.json`). Four exceptions: the
+container of flownet/ writes the weights, the record of the freeze and the scores of that attack
+(`weights/*.npz`, `frozen.json`, `scores.jsonl.gz`) into `<work>/shared` alone; the
 raw go test -bench text is put into `artifacts/bench-raw-<rev>/` by the procedure of block 6, and
 cmd/lab -set bench only reads it; scripts/netem.sh writes the snapshot of the netns holder with the
 tc configuration, the netem counters and the loss verdict (`netns-<stamp>.txt`) and the list of
@@ -2672,6 +2676,7 @@ statistical conditions and model-release limits.
 | lab/metrics | scores of correlation, lag and tick lateness, AUC and its bootstrap interval, traffic multiplier and latency percentiles, rates, goodput, core-nanoseconds per cell, foreign cores by idle time and the noise verdict, foreign cores of the host from its record, the host clock window and the load mark, the stall meter of the heartbeat, timer lateness, pooled rank correlation, share of compromised chains, cell features, discriminant, KS and TV, degrees of anonymity, container area features, D1 and password search time | standard library only |
 | lab/scenario | experiments that act on the system: a recipient forging a conversation of the end-to-end layer with the production session (Genuine, Forge, Verify, a recording and injecting provider wrapper), run by `cmd/lab -set deny`; block 5 on the client container (a sample through vault and vault/profile, controls, trace, integrity, cost), run by `cmd/lab -set vault` | crypto, crypto/secmem, e2e, lab/cputime, lab/metrics, mailbox, noise, vault, vault/profile |
 | lab/report | an empty package reserved for a report writer; today cmd/lab writes the reports | nothing yet |
+| flownet | not a Go package: the learned correlator of block 1 in Python, its training, freeze and scores in a container without a network ([flownet/README.md](../../flownet/README.md)) | the files of `cmd/lab -set flow` in shared; no code of the system |
 | web | planned: testbed dashboard ([#21](https://github.com/jimichi-org/jimichi/issues/21)); an empty package today | nothing yet |
 | cmd/relay, cmd/client, cmd/lab | entry points and configuration; cmd/client -peer with the admin port, the rebuild of the circuit and, with -vault, the container | the packages above |
 | cmd/jimichi | testbed CLI: certificate issuance, the card of a key that is thrown away at once, the hash of a card, creating and showing a client container (vault init, vault show) | pki, e2e, mailbox, crypto, crypto/suite, crypto/secmem, vault, vault/profile |

@@ -1,0 +1,46 @@
+name: flownet
+
+on:
+  pull_request:
+    paths:
+      - flownet/**
+      - cmd/lab/flow*.go
+      - cmd/lab/trace.go
+      - .github/workflows/flownet.yml
+  push:
+    branches: [main]
+    paths:
+      - flownet/**
+      - cmd/lab/flow*.go
+      - cmd/lab/trace.go
+      - .github/workflows/flownet.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flownet-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flownet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: known answers in the container
+        run: bash flownet/run.sh test
+      - name: the whole path on 4 flows
+        env:
+          JIMICHI_FLOWNET: "1"
+        run: |
+          sudo prlimit --pid "$$" --memlock=536870912:536870912
+          log="$RUNNER_TEMP/flownet.log"
+          go test -count=1 -v -timeout=40m -run '^TestFlowPathThroughTheContainer$' ./cmd/lab > "$log" || { cat "$log"; exit 1; }
+          cat "$log"
+          grep -q -- '--- PASS: TestFlowPathThroughTheContainer' "$log"

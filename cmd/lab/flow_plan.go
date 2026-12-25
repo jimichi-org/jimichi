@@ -32,10 +32,12 @@ var (
 // what is fixed before the series. A part may stand in several entries, the
 // levels of a test recorded in different numbers; no run seed is in two parts
 type flowPlan struct {
-	Schema string                 `json:"schema"`
-	Pilot  bool                   `json:"pilot"`
-	Parts  []flowPart             `json:"parts"`
-	Levels map[string]traceConfig `json:"levels"`
+	Schema  string                 `json:"schema"`
+	Pilot   bool                   `json:"pilot"`
+	Attempt int                    `json:"attempt"`
+	Parts   []flowPart             `json:"parts"`
+	Levels  map[string]traceConfig `json:"levels"`
+	flowRules
 }
 
 type flowPart struct {
@@ -118,7 +120,7 @@ func (p flowPlan) check() error {
 			return fmt.Errorf("level %s: net_profile %q, only lan", name, c.NetProfile)
 		}
 	}
-	return nil
+	return p.checkRules()
 }
 
 // the runs of a part, each asked for once

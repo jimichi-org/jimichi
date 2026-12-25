@@ -1,0 +1,229 @@
+{
+  "schema": "flow-plan-v1",
+  "pilot": false,
+  "attempt": 1,
+  "parts": [
+    {
+      "part": "fit",
+      "base_seed": 671,
+      "first_repeat": 0,
+      "repeats": 24,
+      "levels": [
+        "none",
+        "fixed-70ms",
+        "relay-70ms",
+        "both-70ms"
+      ]
+    },
+    {
+      "part": "choose",
+      "base_seed": 672,
+      "first_repeat": 0,
+      "repeats": 8,
+      "levels": [
+        "none",
+        "fixed-70ms",
+        "relay-70ms",
+        "both-70ms"
+      ]
+    },
+    {
+      "part": "test",
+      "base_seed": 673,
+      "first_repeat": 0,
+      "repeats": 30,
+      "levels": [
+        "none",
+        "fixed-70ms"
+      ]
+    },
+    {
+      "part": "test",
+      "base_seed": 673,
+      "first_repeat": 0,
+      "repeats": 120,
+      "levels": [
+        "relay-70ms",
+        "both-70ms"
+      ]
+    }
+  ],
+  "levels": {
+    "both-70ms": {
+      "suite": "c25519",
+      "link_kem": "none",
+      "flows": 128,
+      "hops": 3,
+      "duration_us": 30000000,
+      "rate_us": 70000,
+      "cover_us": 0,
+      "relay_period_us": 66500,
+      "relay_delay_us": 0,
+      "send_us": 200000,
+      "arrivals_us": 0,
+      "net_profile": "lan"
+    },
+    "fixed-70ms": {
+      "suite": "c25519",
+      "link_kem": "none",
+      "flows": 128,
+      "hops": 3,
+      "duration_us": 30000000,
+      "rate_us": 70000,
+      "cover_us": 0,
+      "relay_period_us": 0,
+      "relay_delay_us": 0,
+      "send_us": 200000,
+      "arrivals_us": 0,
+      "net_profile": "lan"
+    },
+    "none": {
+      "suite": "c25519",
+      "link_kem": "none",
+      "flows": 128,
+      "hops": 3,
+      "duration_us": 30000000,
+      "rate_us": 0,
+      "cover_us": 0,
+      "relay_period_us": 0,
+      "relay_delay_us": 0,
+      "send_us": 200000,
+      "arrivals_us": 0,
+      "net_profile": "lan"
+    },
+    "relay-70ms": {
+      "suite": "c25519",
+      "link_kem": "none",
+      "flows": 128,
+      "hops": 3,
+      "duration_us": 30000000,
+      "rate_us": 0,
+      "cover_us": 0,
+      "relay_period_us": 66500,
+      "relay_delay_us": 0,
+      "send_us": 200000,
+      "arrivals_us": 0,
+      "net_profile": "lan"
+    }
+  },
+  "attacks": [
+    "network",
+    "pearson-10ms",
+    "pearson-100ms",
+    "lag",
+    "tick",
+    "tick-lag"
+  ],
+  "claims": [
+    "relay-70ms",
+    "both-70ms"
+  ],
+  "controls": {
+    "unprotected": "none",
+    "known_leak": "fixed-70ms",
+    "broken": [
+      "fixed-70ms",
+      "relay-70ms",
+      "both-70ms"
+    ],
+    "planted": {
+      "both-70ms": {
+        "shift_percent": 30,
+        "late_us": 500
+      },
+      "relay-70ms": {
+        "shift_percent": 10,
+        "late_us": 100
+      }
+    },
+    "planted_test_runs": 40
+  },
+  "strengths": {
+    "shift_percent": [
+      1,
+      3,
+      10,
+      30
+    ],
+    "late_us": [
+      10,
+      20,
+      50,
+      100,
+      500
+    ]
+  },
+  "thresholds": {
+    "alpha": 0.05,
+    "broken_alpha": 0.01,
+    "corridor": [
+      0.45,
+      0.55
+    ],
+    "quantiles": [
+      0.2,
+      0.8
+    ],
+    "planted_outside": [
+      0.4,
+      0.6
+    ],
+    "unprotected": {
+      "median_auc": 0.999,
+      "auc_margin": 0.001,
+      "tpr_margin": 0.005
+    },
+    "known_leak": {
+      "median_auc": 0.99,
+      "auc_margin": 0.005,
+      "tpr_margin": 0.005
+    },
+    "claim_test_runs": 110,
+    "control_test_runs": 25,
+    "fit_runs": 20,
+    "choose_runs": 6,
+    "fpr": [
+      0.01,
+      0.001,
+      0.0001
+    ],
+    "base_rate": 0.001,
+    "power_spread": 1.2,
+    "power_runs": 120,
+    "pilot_clean_share": 0.95
+  },
+  "training": {
+    "views": [
+      "counts",
+      "late"
+    ],
+    "seeds": [
+      1,
+      2,
+      3
+    ],
+    "control_seeds": [
+      1
+    ],
+    "bin_us": 10000,
+    "segment_us": 20000000,
+    "block_flows": 16,
+    "epochs": 20,
+    "learning_rate": 0.002,
+    "weight_decay": 0.001,
+    "gradient_clip": 1,
+    "tower_channels": [
+      32,
+      16
+    ],
+    "tower_kernel": 21,
+    "lags": [
+      -5,
+      39
+    ],
+    "correlation_scale": 10,
+    "head_channels": 8,
+    "head_kernel": 5,
+    "threads": 7
+  }
+}
