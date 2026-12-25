@@ -308,6 +308,50 @@ func TestVaultClientNotStarted(t *testing.T) {
 	}
 }
 
+// a client that cannot give up its files ends with code 1: before the
+// conversation when the container is there, else once the first contact wrote it
+func TestVaultClientThatKeepsItsFilesEnds(t *testing.T) {
+	bed := newPeerBed(t, jcrypto.SuiteC25519)
+	env := []string{failDropVar + "=1"}
+	contact := newPeerID(t, bed.p, bed.addrs[2]).card.String()
+	path := vaultPath(t)
+	ended := func(t *testing.T, pr *peerProc, path string) {
+		t.Helper()
+		if code := pr.exit(t, time.Minute); code != 1 || !exists(path) || !strings.Contains(pr.out.String(), " sandbox: test\n") {
+			t.Fatalf("exit code %d, file %v:\n%s", code, exists(path), pr.out.String())
+		}
+	}
+	for _, c := range []struct{ name, route, body string }{
+		{"init with a card", "/vault/init", vaultPassword + "\n" + contact + "\n"},
+		{"unlock", "/vault/unlock", vaultPassword + "\n"},
+	} {
+		pr := bed.startVault(t, c.name, path, env)
+		code, text := httpCall(t, http.MethodPut, pr.locked(t)+c.route, c.body)
+		if want := notStarted + "sandbox, " + onDisk + "\n"; code != http.StatusServiceUnavailable || text != want {
+			t.Fatalf("%s: %d %q, want %q", c.name, code, text, want)
+		}
+		ended(t, pr, path)
+		if strings.Contains(pr.out.String(), " circuit of ") {
+			t.Fatalf("%s: a circuit with the files still held:\n%s", c.name, pr.out.String())
+		}
+	}
+
+	path = vaultPath(t)
+	pr := bed.startVault(t, "the first contact", path, env)
+	admin := pr.locked(t)
+	mustCall(t, http.MethodPut, admin+"/vault/init", vaultPassword+"\n\n", http.StatusNoContent)
+	mustCall(t, http.MethodGet, admin+"/card", "", http.StatusOK)
+	req, err := http.NewRequest(http.MethodPut, admin+"/contact", strings.NewReader(contact))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the end of the process races with this answer, so it may be any or none
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		_ = resp.Body.Close()
+	}
+	ended(t, pr, path)
+}
+
 // a SIGTERM ends a locked client and an open that waits for its first chain
 // alike with code 0; meanwhile the routes of the running client say the
 // volume is opening

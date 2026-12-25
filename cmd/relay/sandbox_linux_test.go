@@ -5,7 +5,6 @@ package main
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -14,16 +13,12 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"runtime/debug"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -32,6 +27,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/internal/sandbox"
+	"github.com/jimichi-org/jimichi/internal/sandboxtest"
 	"github.com/jimichi-org/jimichi/mailbox"
 	"github.com/jimichi-org/jimichi/pki"
 )
@@ -39,62 +35,16 @@ import (
 const (
 	asTrappedNode  = "JIMICHI_TEST_AS_TRAPPED_NODE"
 	trappedLockAll = "JIMICHI_TEST_TRAPPED_LOCKALL"
-	withoutCalls   = "JIMICHI_TEST_WITHOUT_LANDLOCK"
 	sandboxedStart = `harden=true, sandbox=strict, landlock=[1-9][0-9]*, seccomp=on, period=`
 )
-
-// the relay as the image builds it, whatever this test was built with
-func buildRelay(t *testing.T, cgo string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "relay")
-	cmd := exec.Command("go", "build", "-o", path, ".")
-	cmd.Env = append(os.Environ(), "CGO_ENABLED="+cgo, "GOFLAGS=")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build with CGO_ENABLED=%s: %v\n%s", cgo, err, out)
-	}
-	return path
-}
 
 // every port on loopback and free; without lockall where a limit forbids it
 func nodeArgs(t *testing.T, more ...string) []string {
 	args := []string{"-listen", "127.0.0.1:0", "-info", "127.0.0.1:0", "-stats", "127.0.0.1:0"}
-	if !mayLockAll(t) {
+	if !sandboxtest.MayLockAll(t) {
 		args = append(args, "-keymem", "all")
 	}
 	return append(args, more...)
-}
-
-func mayLockAll(t *testing.T) bool {
-	t.Helper()
-	var lim unix.Rlimit
-	if err := unix.Getrlimit(unix.RLIMIT_MEMLOCK, &lim); err != nil {
-		t.Fatal(err)
-	}
-	return lim.Max == unix.RLIM_INFINITY
-}
-
-func threadStatus(t *testing.T, pid int, field string) []string {
-	t.Helper()
-	files, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/status", pid))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no threads of %d: %v", pid, err)
-	}
-	var out []string
-	for _, file := range files {
-		raw, err := os.ReadFile(file)
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH) {
-			continue
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		m := regexp.MustCompile(`(?m)^` + field + `:\s*(\S+)$`).FindSubmatch(raw)
-		if m == nil {
-			t.Fatalf("no %s in %s", field, file)
-		}
-		out = append(out, string(m[1]))
-	}
-	return out
 }
 
 func startNode(t *testing.T, cmd *exec.Cmd) *logBuffer {
@@ -126,91 +76,24 @@ func stopNode(t *testing.T, cmd *exec.Cmd, out *logBuffer) {
 
 // the binary under its default level, seen from outside the process
 func TestRelayRunsSandboxed(t *testing.T) {
-	cmd := exec.Command(buildRelay(t, "0"), nodeArgs(t, "-auth=false")...)
+	cmd := exec.Command(sandboxtest.Build(t, "0"), nodeArgs(t, "-auth=false")...)
 	out := startNode(t, cmd)
 	if !regexp.MustCompile(sandboxedStart).MatchString(out.String()) {
 		t.Errorf("no %q in the line of the start:\n%s", sandboxedStart, out.String())
 	}
-	// what the kernel already holds on this process it holds on the child, so
-	// only the difference is the relay's own
-	mine, err := strconv.Atoi(threadStatus(t, os.Getpid(), "Seccomp_filters")[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	for field, want := range map[string]string{"NoNewPrivs": "1", "Seccomp": "2", "Seccomp_filters": strconv.Itoa(mine + 1)} {
-		for _, got := range threadStatus(t, cmd.Process.Pid, field) {
-			if got != want {
-				t.Errorf("%s is %s on a thread, want %s", field, got, want)
-			}
-		}
-	}
+	sandboxtest.CheckFilters(t, cmd.Process.Pid, 1)
 	stopNode(t, cmd, out)
-}
-
-// a container profile without landlock_*, for what this process runs next
-func withoutLandlock(t *testing.T) {
-	prog := []unix.SockFilter{
-		{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS},
-		{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jf: 1, K: unix.SYS_LANDLOCK_CREATE_RULESET},
-		{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ERRNO | uint32(unix.ENOSYS)},
-		{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW},
-	}
-	runtime.LockOSThread()
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		t.Fatal(err)
-	}
-	fprog := unix.SockFprog{Len: uint16(len(prog)), Filter: &prog[0]}
-	if _, _, e := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, 0, uintptr(unsafe.Pointer(&fprog))); e != 0 {
-		t.Fatal(e)
-	}
 }
 
 // under strict a relay that cannot hold the measure ends with one line, before
 // it has an identity to print and a port; under auto it says so and works
 func TestRelayRefusesWhatItCannotHold(t *testing.T) {
-	if argv := os.Getenv(withoutCalls); argv != "" {
-		withoutLandlock(t)
-		t.Fatal(unix.Exec(strings.Fields(argv)[0], strings.Fields(argv), nil))
-	}
-	bare := func(cmd *exec.Cmd) *exec.Cmd {
-		wrapped := exec.Command(os.Args[0], "-test.run=^TestRelayRefusesWhatItCannotHold$")
-		wrapped.Env = append(os.Environ(), withoutCalls+"="+strings.Join(cmd.Args, " "))
-		return wrapped
-	}
-	relay := buildRelay(t, "0")
-	file, err := os.Create(filepath.Join(t.TempDir(), "relay.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-
+	sandboxtest.BecomeCommand(t)
+	relay := sandboxtest.Build(t, "0")
 	args := nodeArgs(t, "-name", "relay-1", "-advertise", "127.0.0.1:9000")
-	for _, c := range []struct {
-		name, want string
-		cmd        *exec.Cmd
-	}{
-		{"output to a file", "sandbox: descriptor 1 writes to a file: ", exec.Command(relay, args...)},
-		{"a build with cgo", "sandbox: this build uses cgo: ", exec.Command(buildRelay(t, "1"), args...)},
-		{"no Landlock", "sandbox: Landlock is not available (ENOSYS): ", bare(exec.Command(relay, args...))},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			var out []byte
-			if strings.HasPrefix(c.name, "output") {
-				c.cmd.Stdout = file
-				_ = c.cmd.Run()
-				out, _ = os.ReadFile(file.Name())
-			} else {
-				out, _ = c.cmd.CombinedOutput()
-			}
-			// the swap of the host may take a line of its own before
-			lines := slices.DeleteFunc(strings.Split(strings.TrimSpace(string(out)), "\n"), func(line string) bool { return strings.Contains(line, "swap is on") })
-			if c.cmd.ProcessState.ExitCode() != 1 || len(lines) != 1 || !strings.Contains(lines[0], c.want) {
-				t.Errorf("%v, want code 1 and one line with %q:\n%s", c.cmd.ProcessState, c.want, out)
-			}
-		})
-	}
+	sandboxtest.CheckRefusals(t, relay, args)
 
-	cmd := bare(exec.Command(relay, append(args, "-sandbox", "auto")...))
+	cmd := sandboxtest.WithoutLandlock(t, exec.Command(relay, append(args, "-sandbox", "auto")...))
 	out := startNode(t, cmd)
 	for _, want := range []string{
 		"WARNING: -sandbox auto, landlock is not applied: Landlock is not available (ENOSYS)\n",
@@ -313,7 +196,7 @@ func TestNoCallOutsideTheList(t *testing.T) {
 	// under lockall the runtime cannot give pages back by madvise and maps
 	// them anew instead
 	t.Run("lockall", func(t *testing.T) {
-		if !mayLockAll(t) {
+		if !sandboxtest.MayLockAll(t) {
 			t.Skip("needs an unlimited RLIMIT_MEMLOCK")
 		}
 		trappedChain(t, jcrypto.SuiteC25519, trappedLockAll+"=yes")

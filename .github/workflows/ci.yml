@@ -321,16 +321,17 @@ jobs:
       # the measure needs a build without cgo, so the jobs with the race detector
       # skip these; here every one has to pass. The replaced resolv.conf takes a
       # mount namespace and the DNS port, so root runs it
-      - name: sandbox of a node
+      - name: sandbox of a node and a client
         env:
           CGO_ENABLED: "0"
+          GOEXPERIMENT: runtimesecret
         run: |
           sudo prlimit --pid "$$" --memlock=unlimited:unlimited
           log="$RUNNER_TEMP/sandbox.log"
-          go test -count=1 -v -run '^(TestEachRefusal|TestFatalCalls|TestEveryThread|TestApplySaysWhatItCannotHold|TestTrapUnlisted|TestFilterProgram|TestFilterKnownAnswers|TestHandledRights|TestContainerProfileHoldsTheList|TestRelayRunsSandboxed|TestRelayRefusesWhatItCannotHold|TestNoCallOutsideTheList)$' ./internal/sandbox ./cmd/relay > "$log" || { cat "$log"; exit 1; }
+          go test -count=1 -v -run '^(TestEachRefusal|TestKeptFiles|TestDropReachesEveryThread|TestKeptFilesMustBeThere|TestFatalCalls|TestEveryThread|TestApplySaysWhatItCannotHold|TestTrapUnlisted|TestFilterProgram|TestFilterKnownAnswers|TestHandledRights|TestContainerProfileHoldsTheList|TestRelayRunsSandboxed|TestRelayRefusesWhatItCannotHold|TestNoCallOutsideTheList|TestClientRunsSandboxed|TestClientWantsADirectoryOfItsOwn|TestClientRefusesWhatItCannotHold|TestNoClientCallOutsideTheList)$' ./internal/sandbox ./cmd/relay ./cmd/client > "$log" || { cat "$log"; exit 1; }
           cat "$log"
           if grep -Fq -- '--- SKIP' "$log"; then exit 1; fi
-          test "$(grep -c -- '^--- PASS' "$log")" -eq 12
+          test "$(grep -c -- '^--- PASS' "$log")" -eq 19
           go test -c -o "$RUNNER_TEMP/sandbox.test" ./internal/sandbox
           sudo "$RUNNER_TEMP/sandbox.test" -test.count=1 -test.v -test.run '^TestReplacedResolvConf$' > "$log" || { cat "$log"; exit 1; }
           cat "$log"

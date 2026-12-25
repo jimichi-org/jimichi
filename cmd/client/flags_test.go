@@ -71,6 +71,8 @@ func TestRemovedModesAreRefused(t *testing.T) {
 		{"a message past the record", []string{"-message", secret + strings.Repeat("x", maxText)}, "-message: "},
 		{"more hops than nodes", []string{"-hops", "4"}, "-nodes lists 3 nodes"},
 		{"an unknown suite", []string{"-suite", "none"}, ""},
+		{"an unknown level of the sandbox", []string{"-sandbox", "on"}, `-sandbox "on": want strict`},
+		{"no level of the sandbox", []string{"-sandbox="}, `-sandbox "": want strict`},
 		{"an unknown link KEM", []string{"-link-kem", "x"}, "-link-kem "},
 	} {
 		t.Run(c.name, func(t *testing.T) {

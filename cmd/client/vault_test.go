@@ -27,6 +27,7 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/crypto/suite"
 	"github.com/jimichi-org/jimichi/e2e"
+	"github.com/jimichi-org/jimichi/internal/sandbox"
 	"github.com/jimichi-org/jimichi/vault"
 	"github.com/jimichi-org/jimichi/vault/profile"
 )
@@ -39,7 +40,13 @@ const cheapStretchVar = "JIMICHI_TEST_CHEAP_STRETCH"
 // container before the link, after the content took the contact
 const failFirstWriteVar = "JIMICHI_TEST_FAIL_FIRST_WRITE"
 
+// a client process started with this variable cannot give up its files
+const failDropVar = "JIMICHI_TEST_FAIL_DROP"
+
 func init() {
+	if os.Getenv(failDropVar) != "" {
+		dropFiles = func(*sandbox.Kept) error { return errors.New("sandbox: test") }
+	}
 	if os.Getenv(failFirstWriteVar) != "" {
 		var failed atomic.Bool
 		writeDraft = func(d *vault.Draft, path string, fill vault.Fill) error {
@@ -417,6 +424,58 @@ func TestVaultLockedAnswers(t *testing.T) {
 	withFile.expect(t, http.MethodGet, "/card", "", http.StatusServiceUnavailable)
 	if lines := append(b.lines(), withFile.lines()...); len(lines) != 0 {
 		t.Fatalf("lines while locked: %q", lines)
+	}
+}
+
+// the rights to files of a client: the file alone once it is there
+func TestVaultFiles(t *testing.T) {
+	path := filepath.Join("kept", "client.vault")
+	if got, want := vaultFiles(path, true), (sandbox.Files{Read: path}); got != want {
+		t.Errorf("a container that is there: %+v, want %+v", got, want)
+	}
+	if got, want := vaultFiles(path, false), (sandbox.Files{Create: "kept"}); got != want {
+		t.Errorf("a container still to be created: %+v, want %+v", got, want)
+	}
+}
+
+func TestVaultDirHoldsNothingElse(t *testing.T) {
+	const (
+		refusal    = lineShared + ": give the container a directory of its own, or pass -sandbox auto"
+		warning    = "WARNING: -sandbox auto, " + lineShared + "\n"
+		unreadable = "the directory of the vault cannot be read"
+	)
+	empty, withFile, withDir := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(withFile, "notes"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(withDir, "lost+found"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		dir    string
+		levels []sandbox.Level
+		err    string
+		log    string
+	}{
+		{empty, []sandbox.Level{sandbox.Strict, sandbox.Landlock, sandbox.Auto, sandbox.Seccomp, sandbox.Off}, "", ""},
+		// no directory is asked for once the container is there
+		{"", []sandbox.Level{sandbox.Strict, sandbox.Landlock, sandbox.Auto}, "", ""},
+		{withFile, []sandbox.Level{sandbox.Strict, sandbox.Landlock}, refusal, ""},
+		{withDir, []sandbox.Level{sandbox.Strict, sandbox.Landlock}, refusal, ""},
+		{withFile, []sandbox.Level{sandbox.Auto}, "", warning},
+		{withFile, []sandbox.Level{sandbox.Seccomp, sandbox.Off}, "", ""},
+		{filepath.Join(empty, "none"), []sandbox.Level{sandbox.Strict, sandbox.Landlock, sandbox.Auto}, unreadable, ""},
+	} {
+		for _, l := range c.levels {
+			var out bytes.Buffer
+			got := ""
+			if err := checkVaultDir(c.dir, l, log.New(&out, "", 0)); err != nil {
+				got = err.Error()
+			}
+			if got != c.err || out.String() != c.log {
+				t.Errorf("%v, %q: %q, log %q; want %q, log %q", l, filepath.Base(c.dir), got, out.String(), c.err, c.log)
+			}
+		}
 	}
 }
 

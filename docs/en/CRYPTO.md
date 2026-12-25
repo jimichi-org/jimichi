@@ -1550,15 +1550,15 @@ multiplication. The cost is the same as for a check by the tag of a region: one 
 - Release: zeroing, munlock, munmap. A second Release does not panic.
 - Process: prctl(PR_SET_DUMPABLE, 0), RLIMIT_CORE=0. This closes ptrace and /proc/pid/mem for the
   same uid and does nothing against root.
-- On a node the sandbox (-sandbox, ARCHITECTURE) then keeps the process from turning dumps back on
+- On a node and a client the sandbox (-sandbox, ARCHITECTURE) then keeps the process from turning dumps back on
   through prctl or prlimit and from calling munlockall or ptrace. munlock stays allowed, a key buffer
   needs it on release: against foreign code in the process lockall is no bound (LIMITATIONS).
 - Off-heap pages, locking, dump exclusion and process hardening work in the Linux build only. On
   other systems a buffer is a slice on the Go heap that reports itself as not locked, and release
   does nothing but zero it, and that only with zeroing on. Process hardening returns an error
   there: with the default flags a node, a client and jimichi enroll refuse to start and run only
-  with -harden=false and a -keymem without lock and lockall. A node there also needs -sandbox off, or
-  auto, which only warns.
+  with -harden=false and a -keymem without lock and lockall. A node and a client there also
+  need -sandbox off, or auto, which only warns.
 - In a container mlock is bounded by RLIMIT_MEMLOCK. A node without lockall checks the budget at
   start, before it makes its first key, and refuses to run below 80 KiB, or when locking was asked for and
   failed. A rotating node holds one locked page per onion key, two at most, and, when memory

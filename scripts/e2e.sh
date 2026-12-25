@@ -5,10 +5,11 @@
 # a client holding a foreign anchor refuses to build a chain, each client
 # asked one relay alone for descriptors, a client that pinned its contact
 # refuses another card and stays stopped until it is introduced again, no
-# relay wrote a byte to a disk all the while, the kernel holds every process to
-# its measures, no kubelet checkpoints a container, relays on a chain send
-# padding, the info ports serve their documented paths and no admin or debug
-# path, and no other pod reaches a cell port
+# relay wrote a byte to a disk all the while and no client since its last
+# introduction, the kernel holds every process to its measures, no kubelet
+# checkpoints a container, relays on a chain send padding, the info ports serve
+# their documented paths and no admin or debug path, and no other pod reaches a
+# cell port
 set -euo pipefail
 
 . "$(dirname "$0")/lib.sh"
@@ -50,7 +51,7 @@ for relay in $relay_list; do
   kubectl -n "$NAMESPACE" rollout status "deployment/$relay" --timeout=180s
 done
 assert_suite_pods relay 5
-writes_0=$(relay_writes) || exit 1
+writes_0=$(disk_writes $relay_list) || exit 1
 net_apply || exit 1
 if ! bash scripts/enroll.sh; then
   echo "enrollment failed" >&2
@@ -186,13 +187,13 @@ overrides=$(cat <<JSON
 {
   "apiVersion": "v1",
   "spec": {
-    "securityContext": {"runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532, "seccompProfile": {"type": "RuntimeDefault"}},
+    "securityContext": {"runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532, "seccompProfile": {"type": "Localhost", "localhostProfile": "jimichi/client.json"}},
     "dnsConfig": {"options": [{"name": "ndots", "value": "1"}]},
     "containers": [{
       "name": "badca",
       "image": "jimichi/client:dev",
       "imagePullPolicy": "Never",
-      "args": ["-nodes", "$nodes", "-suite", "$SUITE", "-link-kem", "$LINK_KEM", "-keymem", "all,lockall", "-ca", "$foreign", "-peer", "-mailbox", "$mailbox"],
+      "args": ["-nodes", "$nodes", "-suite", "$SUITE", "-link-kem", "$LINK_KEM", "-keymem", "all,lockall", "-ca", "$foreign", "-sandbox", "strict", "-peer", "-mailbox", "$mailbox"],
       "securityContext": {"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": {"drop": ["ALL"]}}
     }]
   }
@@ -248,10 +249,11 @@ check_paced "$stats_0" "$stats" || exit 1
 # conversation back after the refusal
 refuse_other_cards || exit 1
 JIMICHI="$jimichi" bash scripts/introduce.sh || exit 1
+writes_1=$(disk_writes client-a client-b) || exit 1
 net_apply || exit 1
 await_round_trip || exit 1
 
-check_confined "$writes_0" || exit 1
+check_confined "$writes_0"$'\n'"$writes_1" || exit 1
 check_hardened || exit 1
 # after the last reading of the counters, which its requests change
 check_info_ports || exit 1

@@ -311,20 +311,23 @@ assert_suite_anchor() {
 }
 
 # the kubelet takes a Localhost profile from its own directory on the node, so
-# every node gets the profile of the relays before one of them starts
+# every node gets the profiles of the relays and the clients before one of
+# them starts
 install_seccomp() {
-  local node profile
-  profile="$(dirname "${BASH_SOURCE[0]}")/../deploy/seccomp/relay.json"
-  [ -s "$profile" ] || { echo "no seccomp profile of the relays at $profile" >&2; return 1; }
-  [ -n "${JIMICHI_HEALTHY_NODES:-}" ] || { echo "no nodes to put the seccomp profile of the relays on" >&2; return 1; }
-  for node in $JIMICHI_HEALTHY_NODES; do
-    MSYS_NO_PATHCONV=1 docker exec -i "$node" sh -ec '
-      dir=/var/lib/kubelet/seccomp/jimichi
-      mkdir -p "$dir"
-      cat >"$dir/relay.json.new"
-      test -s "$dir/relay.json.new"
-      mv "$dir/relay.json.new" "$dir/relay.json"' <"$profile" || {
-      echo "the seccomp profile of the relays could not be put on $node" >&2; return 1;
-    }
+  local node name profile
+  [ -n "${JIMICHI_HEALTHY_NODES:-}" ] || { echo "no nodes to put the seccomp profiles on" >&2; return 1; }
+  for name in relay client; do
+    profile="$(dirname "${BASH_SOURCE[0]}")/../deploy/seccomp/$name.json"
+    [ -s "$profile" ] || { echo "no seccomp profile at $profile" >&2; return 1; }
+    for node in $JIMICHI_HEALTHY_NODES; do
+      MSYS_NO_PATHCONV=1 docker exec -i "$node" sh -ec '
+        dir=/var/lib/kubelet/seccomp/jimichi
+        mkdir -p "$dir"
+        cat >"$dir/$1.new"
+        test -s "$dir/$1.new"
+        mv "$dir/$1.new" "$dir/$1"' sh "$name.json" <"$profile" || {
+        echo "the seccomp profile $name.json could not be put on $node" >&2; return 1;
+      }
+    done
   done
 }

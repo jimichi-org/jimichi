@@ -18,6 +18,7 @@ English | [Русский](../ru/GLOSSARY.md)
 | Fixed chain | the first nodes of the list in the listed order instead of a random choice, for measurements that need a known path |
 | Ephemeral key | a key that lives for one session; its buffer is zeroed afterwards, while the copies the libraries made stay on the heap until that memory is reused (CRYPTO, "Known gaps") |
 | Node sandbox | the rights a node gives up once started: files through Landlock, system calls through seccomp (ARCHITECTURE) |
+| Client sandbox | the same for the client, which keeps its container file until it is read or written (ARCHITECTURE) |
 | KEM | key encapsulation mechanism: from the public key of the recipient the sender makes a secret and a ciphertext, and the recipient gets the same secret out of the ciphertext with the private key (CRYPTO, "KEM") |
 | ML-KEM | the lattice KEM of FIPS 203; ML-KEM-1024 in the c25519 suite, the GOST suite has no KEM |
 | Hybrid | an exchange whose key is derived from two secrets, a classical agreement and a KEM, so that exposing the key takes breaking both halves |
