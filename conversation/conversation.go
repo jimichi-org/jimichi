@@ -216,6 +216,8 @@ type Conversation struct {
 	again  bool
 	owed   int
 	sealed uint64
+	// the last record sealed fresh took its place for a part of a renewal
+	partLast bool
 	// the responder's ask after a lost fetch and when the mailbox stored the
 	// last one, the initiator's last answer, and how many of each this epoch
 	ask            bool
@@ -339,6 +341,10 @@ func newConversation(cfg Config) (*Conversation, error) {
 		return nil, fmt.Errorf("conversation: a handshake timeout of %v, want at least %v for a request period of %v with a KEM", timeout, least, cfg.Rate)
 	}
 
+	if every := cfg.Session.RenewEvery; every != 0 && every < MinRenewEvery(own.KEM, cfg.Rate) {
+		return nil, fmt.Errorf("conversation: keys renewed every %v, want 0 or at least %v for a request period of %v", every, MinRenewEvery(own.KEM, cfg.Rate), cfg.Rate)
+	}
+
 	opts := cfg.Session
 	if opts.StaleFetches <= 0 {
 		opts.StaleFetches = max(1, int(cfg.StaleAfter/cfg.Rate))
@@ -393,6 +399,16 @@ func MinHandshakeTimeout(kem e2e.KEM, rate time.Duration) time.Duration {
 		return 40 * rate
 	}
 	return 0
+}
+
+// MinRenewEvery keeps the pause between two renewals no shorter than a renewal on
+// a circuit of few periods, whose parts take turns with messages: with a KEM five
+// records each way, without one a record each way
+func MinRenewEvery(kem e2e.KEM, rate time.Duration) time.Duration {
+	if kem == e2e.KEMMLKEM1024 {
+		return 40 * rate
+	}
+	return 20 * rate
 }
 
 // a kk1 behind records the mailbox had when it was written is stored within the

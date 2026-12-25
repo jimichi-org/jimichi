@@ -74,7 +74,9 @@ func probeRate(t *testing.T, s jcrypto.Suite) time.Duration {
 	}
 	const step = 10 * time.Millisecond
 	r := max(50*time.Millisecond, 4*roundTrip)
-	return (r + step - 1) / step * step
+	// a busy machine may ask for more than a client takes, and the longest period
+	// it takes still holds several round trips
+	return min((r+step-1)/step*step, conversation.MaxRate(conversation.DefaultStaleAfter))
 }
 
 func conversationConfig(rate time.Duration, flows int, duration time.Duration, cv ConversationConfig) Config {
@@ -435,7 +437,9 @@ func TestConversationBothSuites(t *testing.T) {
 		t.Skip("runs three conversations of GOST over a live chain")
 	}
 	r := probeRate(t, jcrypto.SuiteGOST)
-	cfg := conversationConfig(r, 3, 2*time.Second, ConversationConfig{CoverPuts: true})
+	// the probe may find a period longer than two seconds, and a message goes on
+	// every fourth one on average
+	cfg := conversationConfig(r, 3, max(2*time.Second, 12*r), ConversationConfig{CoverPuts: true})
 	cfg.Suite, cfg.Hops = jcrypto.SuiteGOST, 3
 	run := runConversation(t, cfg)
 	if run.Conversation.Unready != 0 || run.Conversation.SentA == 0 {

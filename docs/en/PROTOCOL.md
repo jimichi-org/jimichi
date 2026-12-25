@@ -12,7 +12,7 @@ implementation against: "Test vectors" at the end.
 | link | neighbours | handshake message of 2112 or 528 bytes, frame of 528 | 5 hybrid, 4 classical |
 | cell | client and the nodes of a circuit | 512 bytes | 2 |
 | mailbox | client and the exit | request of 427 bytes, reply of 396 | 1 |
-| end-to-end | two clients | record of 392 bytes | card 2 with a KEM, 1 without; prologue 2 |
+| end-to-end | two clients | record of 392 bytes | card 2 with a KEM, 1 without; prologue 3 |
 
 - Not here: how a client gets the keys of the nodes (certificates, descriptors, roster, mirror:
   ARCHITECTURE, "Formats") and the client container (ARCHITECTURE, "Client container").
@@ -469,15 +469,15 @@ KK of Noise over the derivation of this document and not that of the link. MixHa
 
 | Step | Computation |
 |---|---|
-| start | `h = H(T("noise/e2e/kk", 02, card of the initiator, card of the responder))`; MixHash(S_I); MixHash(S_R) |
+| start | `h = H(T("noise/e2e/kk", 03, card of the initiator, card of the responder))`; MixHash(S_I); MixHash(S_R) |
 | kk1 | MixHash(01); MixHash(E_I); es, ss; c1 = Seal |
 | kk2 | MixHash(02); MixHash(E_R); ee, se; c2 = Seal |
 | a DH token | `th = H(T("noise/dh", h, u8(token)))`; `s = Agree(own, theirs, th)`; the first time ck = s, later `ck = Mix(ck, s, th)`. Tokens: ee 3, es 4, se 5, ss 6 |
 | Seal | `k = Derive(ck, "noise/key", H(T("noise/key", h)))`; `c = AEAD(k, 0^nonce, 0^(375 - P), associated data h)`; MixHash(c) |
 | Split | `th = H(T("noise/split", h))`; `i2r = Derive(ck, "noise/split/i2r", th)`, `r2i = Derive(ck, "noise/split/r2i", th)`; SID = h |
 
-The first byte of the prologue is the version of the session: 02 is the key tree below. A side of
-another version fails at kk1.
+The first byte of the prologue is the version of the session: 03 is the key tree and the renewal of the keys
+below. A side of another version fails at kk1.
 
 ### Hybrid handshake
 
@@ -485,7 +485,7 @@ KKhfs exactly as in the link ("Handshake" there: the tokens, Enc, the KEM, Split
 
 ```
 name      = Noise_KKhfs_25519+MLKEM1024_JimichiXChaChaPoly_SHA256
-prologue  = T("e2e/kkhfs", 02, card of the initiator, card of the responder)     the transcript, not its hash
+prologue  = T("e2e/kkhfs", 03, card of the initiator, card of the responder)     the transcript, not its hash
 payload   = 0^110 in both messages
 
 m1 = E_I || Enc(ek) || Enc(0^110)        32 + 1584 + 126 = 1742 bytes
@@ -496,7 +496,7 @@ SID = h after the second message;  i2r, r2i = Split
 The static keys are those of the cards. There is no header. A message goes as five records, one per part:
 
 ```
-fk      = Agree(own static, static of the peer, H(T("e2e/part/key", 02, card of the initiator, card of the responder)))
+fk      = Agree(own static, static of the peer, H(T("e2e/part/key", 03, card of the initiator, card of the responder)))
 part_i  = u8 kind || E || u8(i) || m[32 + 342·i : 374 + 342·i]          376 bytes
 kk1     = part_i || Derive(fk, "e2e/part/tag", H(T("e2e/part", part_i)), 16)
 kk2     = part_i || Derive(fk, "e2e/part/tag", H(T("e2e/part", E_I, part_i)), 16)
@@ -545,8 +545,73 @@ inner  = u8 flags || u16be(length) || body || zeroes, 371 bytes
 | 0 | a message, 0 to 368 bytes |
 | 1 | a dummy, length 0 |
 | 3 | a dummy that asks for a record; only from a responder not yet confirmed |
+| 5 | a dummy with a part of a renewal of the keys, length 6 to 368 |
 
 Numbers end at 2^32 - 2; after that the initiator starts a new handshake. No number is used twice.
+
+### Renewal of the keys
+
+Inside a session the initiator runs the same handshake with the responder again once every P, and the keys of
+both directions change. P is 10 s to 10 min, 60 s by default. SID here is that of the present keys, t the
+number of the attempt, u32, the first one 1, each next one of the session larger.
+
+Without a KEM, by the table of "Classical handshake", with three differences: another start, no MixHash(01)
+and MixHash(02), an empty payload:
+
+```
+h = H(T("noise/e2e/kk/renew", 03, card of the initiator, card of the responder, SID, u32be(t)))
+A = E_I || Seal(empty)        48 bytes on c25519, 80 on gost
+B = E_R || Seal(empty)        as many
+```
+
+With a KEM, by "Hybrid handshake", with another prologue and an empty payload, without the tags and the
+records of that section:
+
+```
+prologue = T("e2e/kkhfs/renew", 03, card of the initiator, card of the responder, SID, u32be(t))
+A = E_I || Enc(ek) || Enc(empty)        32 + 1584 + 16 = 1632 bytes
+B = E_R || Enc(ct) || Enc(empty)        1632 bytes
+```
+
+A pair whose cards have a KEM renews with it only, a pair without one without it only.
+
+Split gives the new i2r and r2i, and h the new SID. The trees are the same under the new SID, and the numbers of
+the records go on: from each new tree the nodes that cover a number below the next one of its direction are
+erased at once.
+
+A message M goes in parts inside dummies with flags 5, the body of each being
+
+```
+u32be(t) || u8(i) || M[363·i : 363·(i + 1)]        i from 0; the last part is shorter, the others are 363 exactly
+```
+
+- The parts go round, each in a new record under a number of its own. Every part once is a pass: in it a part
+  goes before a waiting message, but in turn with the messages. A pass begins no sooner than 10 s after the last
+  one began; between passes a part goes in the place of a dummy that would have gone anyway.
+- A receiver puts together the parts of one attempt; a part of another attempt starts the assembly over. A part
+  is dropped, and its record stays a dummy taken, if i is past the last one, the length is wrong, the part is
+  there already, at a responder t is not above the last attempt it is done with, at an initiator t is not that
+  of its present attempt or it waits for no B.
+
+| Side | State | Event | Next |
+|---|---|---|---|
+| initiator | at rest | P passed since the session was made or a renewal ended, and a record of the responder with flags other than 3 has opened | writes A under a new E_I, puts the parts |
+| initiator | waits for B | the first part of B | puts no more parts of A |
+| initiator | waits for B | B is whole and opened | sends under the new keys; receives under the old and the new ones; owes a record |
+| initiator | waits for B | B did not open | E_I and the seed are erased, a new attempt with t + 1 no sooner than 10 s later |
+| initiator | sends under the new keys | a record under the new ones opened | the old keys are erased, at rest |
+| responder | any but stale | A is whole, 10 s have passed since it read one | reads it; if it opened, an earlier answer and its keys are erased, t is done with, the new keys are built, puts the parts of B; sends under the old keys, receives under the old and the new ones |
+| responder | answered | a record under the new keys opened | the old keys of both directions are erased, no more parts of B; owes a record |
+
+- A record is tried under the old keys first, then under the new ones. To owe a record is to put one, a dummy
+  if there is no message, also by a client that does not put in every request.
+- Every key is erased P + 15 min after its material was made: at the initiator from the writing of A, for the
+  first keys from the writing of kk1, at the responder from the reading of A or kk1. The wall clock and the
+  running time of the host count, whichever comes first. A session ends with the oldest key it still holds, and
+  the initiator starts a new handshake. A side whose P is 0 starts no renewal and erases no key for its age, but
+  answers an A.
+- Going stale cancels no renewal: a responder keeps the parts and the keys it has, but until a record opens it
+  reads no A and puts no part.
 
 ### States
 
@@ -556,11 +621,12 @@ Numbers end at 2^32 - 2; after that the initiator starts a new handshake. No num
 | initiator | handshaking | 7.5 min since it wrote kk1, stored or not | a new kk1 with a fresh E_I; the old key pair and the KEM seed are erased |
 | initiator | handshaking | the five parts of a hybrid kk2 are there, and the message does not open | a new kk1 at once: the KEM key serves one attempt |
 | initiator | handshaking | kk2 opened | established: puts a data record at once, a dummy if there is no message |
-| responder | none, unconfirmed or stale | a new kk1 opened | established, not confirmed: puts kk2 until it is stored or a data record came; may send dummies, each with flags 3 |
+| responder | none, unconfirmed, stale or with keys older than P + 7.5 min | a new kk1 opened | established, not confirmed: puts kk2 until it is stored or a data record came; may send dummies, each with flags 3 |
 | responder | not confirmed | a data record opened | confirmed: may send messages |
-| responder | confirmed | a new kk1 opened | refuses it and keeps the session, but sends dummies only until a data record opens: the initiator may hold the session no more. At most 3 times per session, the parts below included |
+| responder | confirmed, the keys younger | a new kk1 opened | refuses it and keeps the session, but sends dummies only until a data record opens: the initiator may hold the session no more. At most 3 times per session, the parts below included |
 | both | established or confirmed | no data record of the peer opened for 90 s of answered fetches; a part of a handshake does not count | stale: seals nothing |
 | initiator | stale, or out of numbers | | handshaking with a new kk1 |
+| both | any with a session | the keys are P + 15 min old ("Renewal of the keys") | no session, the keys erased; the initiator is handshaking with a new kk1 |
 | both | stale | a record opened | as before it went stale |
 
 ### Putting records
@@ -634,7 +700,7 @@ told nothing.
 | kk1, whole | the bytes of the accepted one, as a copy; an E_I among those of the last 64 that opened, as a replay; a bad key; an ek that fails the modulus check of FIPS 203, 7.2; a tag; a payload that is not zeroes |
 | kk2, whole | after the session is up; a bad key; a tag; a payload that is not zeroes. A classical initiator goes on waiting for the genuine one, a hybrid one starts over |
 | data | a number below the next expected: a copy or a late one, the keys are gone; the number 2^32 - 1; a tag |
-| inner | flags other than 0, 1 and 3; 3 from the initiator; a length above 368; a dummy with a length; bytes after the body that are not zeroes |
+| inner | flags other than 0, 1, 3 and 5; 3 from the initiator; a length above 368; a dummy with a length, but for flags 5; flags 5 with a length below 6; bytes after the body that are not zeroes |
 
 A record with a number above the expected one is taken, however far it is. Go down the tree on a copy and
 keep the result only if the record opens: a forged number must change nothing. The numbers in between are
@@ -654,10 +720,11 @@ implementation in Python, and no published set is run.
 | [wire/testdata/chain.json](../../wire/testdata/chain.json) | three circuits, the longest of each suite among them: the keys of every hop, the setup cell on every link, data and cover cells both ways on every link |
 | [e2e/vectors_test.go](../../e2e/vectors_test.go) | the card, the handshake and the first records with every value in between; the records as hashes |
 | [e2e/hybrid_vectors_test.go](../../e2e/hybrid_vectors_test.go) | the cards with a KEM, the hybrid handshake, fk, the tags and the first data records; the ten parts as hashes |
+| [e2e/renew_test.go](../../e2e/renew_test.go) | the renewal of the keys on both suites and with the KEM: the parts under a fixed SID and fixed trees, the new SID, the Split keys, record keys and records under them; the records as hashes |
 | [e2e/tree_test.go](../../e2e/tree_test.go) | record keys of a tree from a fixed root and SID, the last number among them |
 | [mailbox/codec_test.go](../../mailbox/codec_test.go) | queue identifiers and the layout of requests and replies |
 | [crypto/c25519/testdata](../../crypto/c25519/testdata) | Wycheproof for X25519, Ed25519 and ML-KEM-1024; XChaCha20-Poly1305: the example of its draft and cases of a separate Python implementation, among them ones that must not open |
 | [crypto/providertest](../../crypto/providertest) | Agree, Mix and Derive on both suites; public keys that must be refused (points.go) |
 
 An implementation that reproduces link.json and chain.json talks to the nodes; with the values of
-vectors_test.go and hybrid_vectors_test.go it talks to a client.
+vectors_test.go, hybrid_vectors_test.go and renew_test.go it talks to a client.

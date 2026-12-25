@@ -27,9 +27,10 @@ from the base seed and the repeat number (stream 32), the permutation of the exi
 runs of the flow set and the frames its planted leak moves from streams 37, 38 and 39, over hashes of the
 recorded runs and not a seed.
 The events set takes the arrivals, the target and the moment of the event, the order of the links for
-the detectors and the delays of the linger model from streams 34, 35 and 36 of the seed of a block; the arrivals with `-arrivals` are stream 33, the order of the conditions in a block stream 32. The
-phases of node clocks and the draws of the node delay come from
-the node's own generator, not from the seed, as in a real deployment. Every
+the detectors and the delays of the linger model from streams 34, 35 and 36 of the seed of a block; the
+arrivals with `-arrivals` are stream 33, the order of the conditions in a block stream 32. The renewal set
+takes the moments of the copies from stream 40. The phases of node clocks and the draws of the node delay come
+from the node's own generator, not from the seed, as in a real deployment. Every
 report row records the configuration, the seeds, the code revision, the run window, loadavg before
 and after and the load mark (section "Host load") for these traffic sets.
 Block 4 records its own schedule and environment without seeded secrets.
@@ -289,7 +290,7 @@ Fields:
 | order_index, kernel | the run's place in the invocation, the kernel |
 
 Sets: main, rates and paced take several profiles, cover and perf one (perf other than lan only
-with the latency part); mark, events, keymem, vault, paths, deny, bench, conversation and the nodeview
+with the latency part); mark, events, keymem, vault, paths, deny, renewal, bench, conversation and the nodeview
 sets refuse an explicit `-net`.
 
 ### Recorded series over the profiles
@@ -747,9 +748,16 @@ part.
 - The conversation report carries the field `e2e_kem` in its rows, lines and summary, always `none` now; an
   earlier report without the field reads as `none`. Rows with different e2e_kem never share a line, and
   with a KEM the print and the names of the summary's tests carry `e2e_kem=mlkem1024`.
-- The events report carries `e2e_kem` in its rows and summary, always `none`.
+- The events report carries `e2e_kem` in its rows and summary, always `none`, and `e2e_renew` beside it.
 - The deny set is no measurement and runs both handshakes: four rows on c25519, `none` and `mlkem1024` with
-  the recipient in both roles, and two on GOST; `e2e_kem` is in every row.
+  the recipient in both roles, and two on GOST; `e2e_kem` is in every row. Its conversation goes through one
+  renewal of the keys, and the records with its parts are marked `part`.
+- The conversations of the lab testbed, those of the events set included, run without a renewal of the keys
+  (-renew-every 0 of the client), as in the recorded series. The conversation and events reports say so in
+  the field `e2e_renew` beside `e2e_kem`, always `0s` now; an earlier report without the field reads as
+  `0s`, and in the conversation report rows with different pauses never share a line. The deny and the
+  renewal sets (block 4) have renewals, and the report of the second one has the same field. So no set
+  measures yet how late a request goes after a tick with the work of a renewal.
 - The `lab/nodeview` report, the e2e target of keymem and the vault set have no such field: the plan of the
   first is frozen, the second names the handshake in the limitations of its manifest, and in the third the
   card lies encrypted in a region of constant size.
@@ -1211,7 +1219,7 @@ In repeat r every level runs on the seed of repeat r in a random order from stre
 position of the level is written in the row. Before the first run comes a memlock preflight: under
 a policy that locks, a page that cannot be locked is an error of the call that wanted it, which may
 come mid-window from the ratchet, and a failed seal leaves the message in the queue without a
-counter. The estimate 2K x 212 KiB for the clients (the bound of cmd/client -peer, which covers the
+counter. The estimate 2K x 216 KiB for the clients (the bound of cmd/client -peer, which covers the
 hybrid link and the hybrid end-to-end handshake; the contacts here run the classical one, so it is an
 upper bound) plus Hops x 2K x 6 pages of circuit keys on
 the relays is compared with RLIMIT_MEMLOCK, and a shortage gives code 2. Series run in the lab image
@@ -1226,7 +1234,7 @@ removal, the sums S and the K x K score matrix).
 
 | Row field group | Fields |
 |---|---|
-| configuration | topology, traffic, role (claim or control), bin, span_bins, span, period_bins_a, period_bins_b, repeat, position, seeds, suite, link_kem, e2e_kem, hops, conversations, clients, duration, send_mean_gap, rate_a, rate_b, cover_puts, leak, relay_period, jitter, payload_bytes, claims, rev, host load, memlock_budget |
+| configuration | topology, traffic, role (claim or control), bin, span_bins, span, period_bins_a, period_bins_b, repeat, position, seeds, suite, link_kem, e2e_kem, e2e_renew, hops, conversations, clients, duration, send_mean_gap, rate_a, rate_b, cover_puts, leak, relay_period, jitter, payload_bytes, claims, rev, host load, memlock_budget |
 | feature | direction, deseasoned |
 | score | auc and its BCa interval over the K groups of A, tpr_at_fpr_0.01, top1_accuracy, pairs, undefined_pairs, ci_degenerate, true_rank, rank_counts, null_auc_sd |
 | readiness | sessions_ready, ready_after, unready_conversations |
@@ -2163,6 +2171,8 @@ an instrumented production workload; it does not validate the full A5 model.
 The stretch target ([#158](https://github.com/jimichi-org/jimichi/issues/158)): the series is recorded at
 revision cae1ad0, 720 of 720 trials evaluated, the results are in "Results of the stretch target"
 below. The e2e target ([#254](https://github.com/jimichi-org/jimichi/issues/254)) is implemented, its series is planned.
+The renewal set ([#136](https://github.com/jimichi-org/jimichi/issues/136)), about a copy of the session state, is
+implemented, its series is planned too.
 
 | Component | Method |
 |---|---|
@@ -2523,6 +2533,69 @@ The directory `keymem-e2e-*` below `-out` holds `manifest.json`, `trials.jsonl` 
 A build whose end-to-end handshake or drain differs is another workload: its rows are not pooled with
 these.
 
+#### The renewal set: how long a copy of the session state serves
+
+Status: implemented, the series is planned ([#136](https://github.com/jimichi-org/jimichi/issues/136)). The
+documents hold no numbers of it until a series is recorded.
+
+`lab -set renewal` (lab/scenario) measures up to which moment a copy of the session state of one client
+opens records of the conversation, once access to the client is lost and the keys are renewed. The claim and
+its bounds are in CRYPTO, "Renewal of the keys". The clients, the keys and the records are its own, made
+for the run.
+
+| Component | Method |
+|---|---|
+| Conversation | two production sessions of e2e; each side puts a record on every tick, as with cover puts, and a tick does its work in the order of the client. The time is a model: the harness moves the clock |
+| Copy | `session-replay-v1`: a third session repeats every step of the chosen side with the same random draws. Up to the copy its records must equal the real ones byte for byte, or the run is void. No memory of a process is read |
+| After the copy | the third session draws for itself, gets the records the side gets and does with them what a session does. The records of the side itself are tried with the key the copy would seal a record of that number with. The copy only reads |
+| Phases | `rest`: neither side has a renewal under way; `handshake`: the initiator waits for the answer; `next`: the side holds keys the peer has not shown yet. A responder has no `handshake`: it reads and answers in one piece |
+| Identity key | `identity_key`: in the copy (a copy of the whole process) or not |
+| Moment of the copy | uniform over the ticks of the phase, from a stream of its own of the seed (40) |
+| Control | `e2e_renew` = `0s`: no renewals, so the copy must open every record of the window |
+| Unit | a new conversation with new keys for every copy |
+
+There are 12 cells a handshake: two controls and five pairs of a side and a phase, each with the identity key
+and without it. On c25519 that is 24, for KEM none and mlkem1024, on GOST 12. A moment when the side holds
+only the current keys while a renewal is under way at the other one is no cell of its own: a test of package
+e2e checks a copy at every tick of a renewal.
+
+| Field | Meaning |
+|---|---|
+| `last_opened_ms` | from the copy to the seal of the last record that opened; in a row by direction (`sent`, `received`) and the larger of the two |
+| `records_to_last_opened` | how many records of the direction were sealed after the copy up to the last opened one, itself included |
+| `records`, `opened` | the records of the direction in the window and how many of them opened |
+| `renewals`, `renewal_worst_ms` | the renewals the side finished in the window, and S, the longest renewal of the run |
+| `bound_ms`, `within_bound` | the bound of CRYPTO: P + S for `rest`, P + 2S for `handshake` and `next`; whether it was kept. Null in the control |
+| `opened_all` | whether every record of the window opened |
+
+`cells` gives for each cell the median and the maximum over the copies, how many copies kept the bound and how
+many opened everything. There are no p-values. The set exits with 1 if a copy opened a record past the bound
+or a control missed one. A run with a lost record, a failed renewal or a window below 2(P + S) does not count
+and stops the set.
+
+Bounds:
+- whether somebody who reads the memory of a process would find the session state is not measured here: that is a
+  deferred scenario below;
+- an adversary who substitutes records is outside the set. Its bound, and the case with the identity key, are
+  in CRYPTO;
+- the copy holds no state of the random generator (`generator_in_copy` = false). One with it would know the
+  draws of the next minute: LIMITATIONS;
+- a time says what the code of the session itself opens and proves nothing about another reader;
+- no tick is late, no record is lost, and a record comes after `delay_ticks` ticks. What a renewal costs the
+  time of a client is not measured by the set.
+
+The copies per cell, the period, the delay and the seed are fixed before the series. The time is a model, so
+the load of the host does not change the result:
+
+```
+lab -set renewal -suite c25519 -repeats 30 -seed 1 -rev <sha> -out artifacts
+lab -set renewal -suite gost   -repeats 30 -seed 1 -rev <sha> -out artifacts
+```
+
+Flags: `-renew-every` (P, 60 s), `-renew-period` (the request period, 200 ms), `-renew-delay` (ticks to the
+peer, 2), `-renew-messages` (a message of each side once in so many ticks, 5; 0 for none), `-renew-window`
+(the window, 150 s).
+
 The broader scenarios below remain unimplemented and unmeasured, deferred beyond v0.4.0
 ([#192](https://github.com/jimichi-org/jimichi/issues/192)). Existing node/client `-keymem` and
 `-harden` switches do not supply these measurements.
@@ -2803,7 +2876,7 @@ more than three layers into a setup cell, so the block has no level above three 
 | Key from a password | go test -bench (BenchmarkPasswordKey), wall and processor time per call, Argon2id against PBKDF2 with Streebog-512 |
 | Pair from a secret | go test -bench (BenchmarkDerivePair), wall and processor time per call, GOST against X25519 |
 
-The end-to-end layer has six benchmarks in e2e. BenchmarkKK times one handshake of both sides: two
+The end-to-end layer has seven benchmarks in e2e. BenchmarkKK times one handshake of both sides: two
 sessions with their card checks, kk1 and kk2, five records each in the hybrid; on c25519 it is
 `BenchmarkKK/c25519/kem=<none|mlkem1024>`, on GOST `BenchmarkKK/gost/kem=none`, and the suites compare at
 none. `BenchmarkPart/c25519/<stranger|own|last>` times the receiving of one record of the hybrid
@@ -2811,9 +2884,13 @@ handshake at the responder: a stranger's (`stranger`), one of its own first four
 (`last`), which reads kk1 and writes kk2. BenchmarkRatchetStep times one record with a 368-byte body: a
 descent and a Seal at the sender, a descent and an Open at the receiver. The cost of a descent depends on
 the record number, so the mean over many records is taken; BenchmarkRecordSeal times the seal with its
-leaf prepared, BenchmarkPrepare the preparation apart, BenchmarkRecordOpen the descent and the Open. No
-measurement of any is recorded yet, and there is no earlier one to compare with: the layer is new. Their
-numbers are a planned measurement and will be published only from a recorded run.
+leaf prepared, BenchmarkPrepare the preparation apart, BenchmarkRecordOpen the descent and the Open.
+BenchmarkRenew times one piece of a renewal of the keys:
+`BenchmarkRenew/<suite>/<start|answer|finish>/kem=<none|mlkem1024>`, the start at the initiator, the
+answer of the responder and the finish at the initiator; the cost of the two last depends on the record
+number, so they are means as well. No measurement of any is recorded yet, and there is no earlier one to
+compare with: the layer is new. Their numbers are a planned measurement and will be published only from a
+recorded run.
 
 The binding of every derived key to the transcript, the suite and the scheme version has no
 switch, like the setup replay tag and the link confirmation frame: a build without it would be a

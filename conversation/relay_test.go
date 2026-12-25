@@ -431,6 +431,45 @@ func conversationOverRelays(t *testing.T, p jcrypto.CryptoProvider, period time.
 	}
 }
 
+// the keys are renewed over real relays under one session, at the shortest pause,
+// and messages go on both ways before and after it
+func TestARenewalOverRelays(t *testing.T) {
+	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
+		t.Run(s.String(), func(t *testing.T) {
+			if testing.Short() && s == jcrypto.SuiteGOST {
+				t.Skip("a rate of several slow round trips")
+			}
+			p := mustSuite(t, s)
+			r := newRelayNet(t, p, 0)
+			pi, pr := parties(t, p)
+			change := func(c *Config) {
+				c.CoverPuts = true
+				c.Session.RenewEvery = MinRenewEvery(kemOf(p), c.Rate)
+			}
+			ini, resp := r.join(t, "initiator", pi, change), r.join(t, "responder", pr, change)
+			for _, x := range [][2]*livePeer{{ini, resp}, {resp, ini}} {
+				if err := x[0].c.Pair(x[1].party.id.Card()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, when := range []string{"before", "after"} {
+				ini.send(t, when)
+				resp.expect(t, when, r.legs(4))
+				resp.send(t, when)
+				ini.expect(t, when, r.legs(1))
+				r.wait(t, "a renewal", r.legs(40), func() bool {
+					return ini.c.Stats().Session.Renewals > 0 && resp.c.Stats().Session.Renewals > 0
+				})
+			}
+			for _, x := range []*livePeer{ini, resp} {
+				if s := x.c.Stats().Session; s.Handshakes != 1 || s.StepFailures+s.Expired+s.Bad+s.Late != 0 {
+					t.Fatalf("%s: %+v", x.name, s)
+				}
+			}
+		})
+	}
+}
+
 // a contact card that changes after pinning ends the conversation in its own
 // loop: Pair answers ErrContactChanged and Done closes
 func TestAnotherCardEndsTheLoop(t *testing.T) {

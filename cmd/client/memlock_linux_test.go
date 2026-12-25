@@ -138,10 +138,34 @@ func lockedPages(t *testing.T) int {
 	return 0
 }
 
+// an agreement of the initiator that fails once on demand, so its renewal starts
+// over
+type balky struct {
+	jcrypto.CryptoProvider
+	refuse bool
+}
+
+func (p *balky) refused() bool { was := p.refuse; p.refuse = false; return was }
+
+func (p *balky) Agree(priv *secmem.Buffer, pub []byte, ctx jcrypto.Context) (*secmem.Buffer, error) {
+	if p.refused() {
+		return nil, errEntryRefuses
+	}
+	return p.CryptoProvider.Agree(priv, pub, ctx)
+}
+
+func (p *balky) NoiseDH(priv *secmem.Buffer, pub []byte) (*secmem.Buffer, error) {
+	if p.refused() {
+		return nil, errEntryRefuses
+	}
+	return p.CryptoProvider.NoiseDH(priv, pub)
+}
+
 // the share of a session in minPeerMemlock, the identity apart: the two trees it
 // holds and 5 of the handshake that replaces it, 6 on GOST and 8 in the hybrid
-// one. The initiator of that one takes 9, but has no trees by then. A descent
-// adds 3 to the trees, so it is never the peak
+// one. The initiator of that one takes 9, but has no trees by then. In a hybrid
+// renewal it has them, so there the end of one is the peak. A descent adds 3 to the
+// trees, so it is never one
 func TestSessionPeakOfLockedPages(t *testing.T) {
 	if !lockingIsBounded(t) {
 		t.Skip("locked memory is not bounded by RLIMIT_MEMLOCK here")
@@ -165,18 +189,20 @@ func TestSessionPeakOfLockedPages(t *testing.T) {
 		waiting, want int
 	}{
 		{jcrypto.SuiteC25519, e2e.KEMNone, 2, 7},
-		{jcrypto.SuiteC25519, e2e.KEMMLKEM1024, 4, 10},
+		{jcrypto.SuiteC25519, e2e.KEMMLKEM1024, 4, 11},
 		{jcrypto.SuiteGOST, e2e.KEMNone, 2, 8},
 	} {
 		t.Run(c.suite.String()+"/"+c.kem.String(), func(t *testing.T) {
 			p := provider(t, c.suite)
+			own := &balky{CryptoProvider: p}
+			now := time.Now()
 			a, b := newPeerIDOf(t, p, c.kem, testMailbox), newPeerIDOf(t, p, c.kem, testMailbox)
 			if bytes.Compare(a.card.Static, b.card.Static) > 0 {
 				a, b = b, a
 			}
 			var open []*e2e.Session
 			session := func(self, peer peerID) (*e2e.Session, error) {
-				s, err := e2e.NewSession(p, self.id, peer.card, e2e.Options{StaleFetches: 1})
+				s, err := e2e.NewSession(own, self.id, peer.card, e2e.Options{StaleFetches: 1, RenewEvery: time.Minute, Now: func() time.Time { return now }})
 				if err == nil {
 					open = append(open, s)
 				}
@@ -222,6 +248,38 @@ func TestSessionPeakOfLockedPages(t *testing.T) {
 				must(err)
 				return rec
 			}
+			// a piece of a renewal fails without an error of its own
+			piece := func(s *e2e.Session) func() error {
+				return func() error {
+					failed := s.Stats().StepFailures
+					if s.Renew(); s.Stats().StepFailures > failed {
+						return secmem.ErrNotLocked
+					}
+					return nil
+				}
+			}
+			// the initiator is about to start a renewal
+			due := func() (ini, resp *e2e.Session) {
+				ini, resp = fresh()
+				shake(ini, resp)
+				must(receive(resp, seal(ini))())
+				must(receive(ini, seal(resp))())
+				now = now.Add(time.Minute)
+				return ini, resp
+			}
+			// starts one and hands the whole message to the other side
+			parts := func(from, to *e2e.Session) {
+				from.Renew()
+				for _, part := from.Due(); part; _, part = from.Due() {
+					must(receive(to, seal(from))())
+				}
+			}
+			answered := func() (ini, resp *e2e.Session) {
+				ini, resp = due()
+				parts(ini, resp)
+				parts(resp, ini)
+				return ini, resp
+			}
 			// held is what the side holds of the session when the step begins
 			peak := 0
 			for _, step := range []struct {
@@ -262,6 +320,39 @@ func TestSessionPeakOfLockedPages(t *testing.T) {
 					for range 5 {
 						seal(ini)
 					}
+					return receive(resp, seal(ini))
+				}},
+				{"a renewal started", 2, func() func() error {
+					ini, _ := due()
+					return piece(ini)
+				}},
+				{"a renewal answered", 2, func() func() error {
+					ini, resp := due()
+					parts(ini, resp)
+					return piece(resp)
+				}},
+				{"a renewal finished", 2 + c.waiting, func() func() error {
+					ini, _ := answered()
+					return piece(ini)
+				}},
+				{"the next attempt answered over the next trees", 4, func() func() error {
+					ini, resp := answered()
+					own.refuse = true
+					ini.Renew()
+					now = now.Add(e2e.StepRetry)
+					parts(ini, resp)
+					return piece(resp)
+				}},
+				{"kk1 taken over the next trees", 4, func() func() error {
+					_, resp := answered()
+					resp.Fetched()
+					again, err := session(a, b)
+					must(err)
+					return receive(resp, message(again, resp))
+				}},
+				{"the first record under the next trees", 4, func() func() error {
+					ini, resp := answered()
+					ini.Renew()
 					return receive(resp, seal(ini))
 				}},
 			} {
@@ -348,8 +439,8 @@ func TestTheOutboxLocksItsPagesAtTheStart(t *testing.T) {
 }
 
 // two clients at the minimum of the binary, each in a process of its own with
-// every key memory measure on: both start, are introduced, hold a handshake
-// and talk without a page they could not lock
+// every key memory measure on: both start, are introduced, hold a handshake,
+// talk and renew their keys without a page they could not lock
 func TestPeersTalkAtTheMemlockMinimum(t *testing.T) {
 	if !lockingIsBounded(t) {
 		t.Skip("locked memory is not bounded by RLIMIT_MEMLOCK here")
@@ -361,13 +452,18 @@ func TestPeersTalkAtTheMemlockMinimum(t *testing.T) {
 	for _, s := range suites {
 		t.Run(s.String(), func(t *testing.T) {
 			bed := newPeerBed(t, s)
-			env := []string{asBoundClient + "=" + strconv.Itoa(minPeerMemlock)}
+			env := []string{asBoundClient + "=" + strconv.Itoa(minPeerMemlock), reportEveryVar + "=" + bed.reportEvery().String()}
 			interval := (messageTicks * bed.rate).String()
-			a := bed.start(t, "a", env, "-interval", interval, "-count", "3", "-respond")
-			b := bed.start(t, "b", env, "-interval", interval, "-count", "3", "-respond")
+			every := max(minRenewEvery, 40*bed.rate)
+			talk := []string{"-interval", interval, "-count", "3", "-respond", "-renew-every", every.String()}
+			a, b := bed.start(t, "a", env, talk...), bed.start(t, "b", env, talk...)
 			bed.introduce(t, a, b)
 			bed.wait(t, "three round trips each", bed.legs(handshakeLegs+2)+3*messageTicks, func() bool {
 				return roundTrips(a.out.String()) >= 3 && roundTrips(b.out.String()) >= 3
+			})
+			renewed := regexp.MustCompile(` renewals=[1-9]\d* step_failures=0 expired=0 `)
+			bed.wait(t, "a renewal", bed.legs(8)+ticksOf(every, bed.rate), func() bool {
+				return renewed.MatchString(a.out.String()) && renewed.MatchString(b.out.String())
 			})
 			time.Sleep(200 * time.Millisecond)
 			for _, pr := range []*peerProc{a, b} {
@@ -506,8 +602,8 @@ func vaultAtTheMinimum(t *testing.T, s jcrypto.Suite, rebuilding bool) bool {
 		t.Fatalf("the first write: %d %q", code, text)
 	}
 	// the initiator's handshake starts at the pin and waits for kk2, which b
-	// cannot send before its own pin: the repeat of the write now is the peak
-	// of a draft
+	// cannot send before its own pin, so the write repeats over a handshake. A
+	// repeat during a renewal takes more and is only a sum, see minPeerMemlock
 	if st := vaultStatus(t, adminA); st.State != "handshaking" {
 		t.Fatalf("the write repeats in the state %s", st.State)
 	}

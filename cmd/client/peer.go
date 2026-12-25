@@ -36,18 +36,18 @@ import (
 const (
 	exitFlags = 2
 
-	// a client at its peak locks about 22 pages besides its outbox: the circuit
-	// and its link about 10, the identity and F 2, a session 10, its two key trees
-	// and 8 of a hybrid handshake over them; about 25 while a hybrid entry link is
-	// rebuilt. GOST has no KEM and takes 20, a session of its 8, since its MixKey
-	// holds its seed and its output at once. With -vault a draft not yet written
-	// adds its key and buffer, and a write while the session runs the key and the
-	// buffer of its read back: 26 at most, since the first write comes before the
-	// pairing. The link handshake of a rebuild at that point adds 3: 29, a sum of
-	// peaks, and one page is left over. An unlock or an init holds at most 20 before
-	// any circuit. The outbox is 23 pages for as long as the conversation runs, full
-	// or empty
-	minPeerMemlock = (30 + 23) * 4 << 10
+	// a client at its peak locks about 23 pages besides its outbox: the circuit and
+	// its link about 10, the identity and F 2, a session 11, its two key trees and 9
+	// of the initiator that finishes a hybrid renewal over them; about 26 while a
+	// hybrid entry link is rebuilt. GOST has no KEM and takes 20, a session of its
+	// 8, since its MixKey holds its seed and its output at once. With -vault a draft
+	// not yet written adds its key and buffer, and a write while the session runs
+	// the key and the buffer of its read back: 27 at most, since the first write
+	// comes before the pairing. The link handshake of a rebuild at that point adds
+	// 3: 30, a sum of peaks, and one page is left over. An unlock or an init holds
+	// at most 20 before any circuit. The outbox is 23 pages for as long as the
+	// conversation runs, full or empty
+	minPeerMemlock = (31 + 23) * 4 << 10
 
 	// how often one process may draw new middle hops after the first chain;
 	// past this it dials its last chain again however often that fails
@@ -64,6 +64,9 @@ const (
 	maxText     = e2e.MaxBody - bodyHeader
 	// sent messages waiting for their reply; past this the oldest is forgotten
 	maxWaiting = 1024
+
+	minRenewEvery = 10 * time.Second
+	maxRenewEvery = 10 * time.Minute
 )
 
 // variables so that a test can shorten them in a client process of its own
@@ -95,6 +98,7 @@ type peerFlags struct {
 	coverPuts, respond              bool
 	rate, jitter, interval          time.Duration
 	skew, handshakeTimeout          time.Duration
+	renewEvery                      time.Duration
 	// the zero level is off, for the clients the tests run in their own process
 	sandbox sandbox.Level
 }
@@ -156,7 +160,7 @@ func runPeer(f peerFlags, logger *log.Logger, stop <-chan os.Signal) int {
 		logger.Printf("refusing to build the circuit: %s", peerCause(err))
 		return 1
 	}
-	logger.Printf("circuit of %d hops among %d listed nodes to the mailbox, request period %v, link_kem=%s, e2e_kem=%s", f.hops, len(set.addrs), f.rate, set.kem, set.e2eKEM)
+	logger.Print(openedLine(f, len(set.addrs), set.kem, set.e2eKEM))
 
 	conv, err := startConversation(p, f, logger, id, capability, first, r.rebuild)
 	if err != nil {
@@ -201,6 +205,11 @@ func serveAdmin(ln net.Listener, h http.Handler, logger *log.Logger) *http.Serve
 		}
 	}()
 	return srv
+}
+
+func openedLine(f peerFlags, listed int, kem link.KEM, e2eKEM e2e.KEM) string {
+	return fmt.Sprintf("circuit of %d hops among %d listed nodes to the mailbox, request period %v, link_kem=%s, e2e_kem=%s, renew=%gs",
+		f.hops, listed, f.rate, kem, e2eKEM, f.renewEvery.Seconds())
 }
 
 // the port is open minutes before the conversation it serves
@@ -324,6 +333,9 @@ func prelude(f peerFlags, logger *log.Logger) (*peerSetup, int) {
 		logger.Print(err)
 		return nil, exitFlags
 	}
+	if f.renewEvery == 0 {
+		logger.Print("WARNING: -renew-every 0, a copy of the keys opens every later record of the session")
+	}
 	if !f.auth {
 		logger.Print("WARNING: -auth=false, node keys are taken unverified from whoever answers the descriptor request")
 	}
@@ -368,7 +380,7 @@ func startConversation(p jcrypto.CryptoProvider, f peerFlags, logger *log.Logger
 		Keepalive:  keepalive,
 		StaleAfter: staleAfter,
 		RebuildFor: rebuildFor,
-		Session:    e2e.Options{HandshakeTimeout: f.handshakeTimeout},
+		Session:    e2e.Options{HandshakeTimeout: f.handshakeTimeout, RenewEvery: f.renewEvery},
 		Events: func(ev conversation.Event) {
 			switch ev.Kind {
 			case conversation.CircuitEnded:
@@ -469,6 +481,10 @@ func checkPeer(p jcrypto.CryptoProvider, kem e2e.KEM, f peerFlags) (addrs []stri
 		return nil, 0, fmt.Errorf("-handshake-timeout %v: must be positive", f.handshakeTimeout)
 	case f.handshakeTimeout < conversation.MinHandshakeTimeout(kem, f.rate):
 		return nil, 0, fmt.Errorf("-handshake-timeout %v: want at least %v, 40 periods of -rate %v with -e2e-kem %s, and 40 periods of a slower peer", f.handshakeTimeout, conversation.MinHandshakeTimeout(kem, f.rate), f.rate, kem)
+	case f.renewEvery != 0 && (f.renewEvery < minRenewEvery || f.renewEvery > maxRenewEvery):
+		return nil, 0, fmt.Errorf("-renew-every %v: want 0 or %v to %v", f.renewEvery, minRenewEvery, maxRenewEvery)
+	case f.renewEvery != 0 && f.renewEvery < conversation.MinRenewEvery(kem, f.rate):
+		return nil, 0, fmt.Errorf("-renew-every %v: want 0 or at least %v for -rate %v with -e2e-kem %s", f.renewEvery, conversation.MinRenewEvery(kem, f.rate), f.rate, kem)
 	case f.drainEvery != 0 && f.drainEvery != 4 && f.drainEvery != 8 && f.drainEvery != 16:
 		return nil, 0, fmt.Errorf("-drain-every %d: want 0, 4, 8 or 16", f.drainEvery)
 	case f.drainEvery != 0 && !f.coverPuts:

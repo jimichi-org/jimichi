@@ -126,7 +126,8 @@ func TestDenySetWritesItsReport(t *testing.T) {
 }
 
 // kk1 by the initiator, kk2 by the responder, five records each in the hybrid
-// handshake, the initiator's confirming dummy when the script opens with the responder, then the script; every record 392
+// handshake, the initiator's confirming dummy when the script opens with the responder, then the script, where a renewal
+// is as many dummies of each side as the handshake has records and one more under the new keys; every record 392
 // bytes in hex, the forged ones as long as the genuine ones and not the same
 func checkDenyRecords(t *testing.T, r denyRow) {
 	t.Helper()
@@ -143,6 +144,13 @@ func checkDenyRecords(t *testing.T, r denyRow) {
 		want = append(want, denyRecord{From: ini, Kind: "data", Dummy: true})
 	}
 	for _, l := range denyScript {
+		if l.Renewal {
+			for _, from := range []string{ini, resp} {
+				want = append(want, slices.Repeat([]denyRecord{{From: from, Kind: "data", Dummy: true, Part: true}}, handshake)...)
+			}
+			want = append(want, denyRecord{From: ini, Kind: "data", Dummy: true}, denyRecord{From: resp, Kind: "data", Dummy: true})
+			continue
+		}
 		from := "recipient"
 		if l.FromSender {
 			from = "sender"
@@ -156,7 +164,7 @@ func checkDenyRecords(t *testing.T, r denyRow) {
 		for i, rec := range records {
 			w := want[i]
 			raw, err := hex.DecodeString(rec.Hex)
-			if err != nil || rec.From != w.From || rec.Kind != w.Kind || rec.Dummy != w.Dummy || rec.Body != w.Body ||
+			if err != nil || rec.From != w.From || rec.Kind != w.Kind || rec.Dummy != w.Dummy || rec.Part != w.Part || rec.Body != w.Body ||
 				rec.Size != e2e.RecordSize || len(raw) != e2e.RecordSize {
 				t.Fatalf("recipient %s, record %d: %+v, want %+v of %d bytes", r.RecipientRole, i, rec, w, e2e.RecordSize)
 			}
@@ -293,7 +301,7 @@ var (
 		"structure_equal", "control_rejected", "control_refused_at_record", "sender_private_key_used",
 		"sender_private_key_seen_in_genuine", "recipient_private_key_seen_in_forgery", "genuine", "forged",
 		"sender_messages_read_from_genuine", "sender_messages_read_from_forged"}
-	denyRecordFields = []string{"from", "kind", "dummy", "size", "body", "hex"}
+	denyRecordFields = []string{"from", "kind", "dummy", "part", "size", "body", "hex"}
 )
 
 func onlyFields(t *testing.T, what string, obj map[string]any, allowed []string, required ...string) {
@@ -383,6 +391,9 @@ func checkClosedReport(t *testing.T, raw []byte, p jcrypto.CryptoProvider, run *
 				}
 				if dummy, ok := rec["dummy"]; ok && dummy != true || ok != r.Dummy {
 					t.Fatalf("%s: dummy %v, the run %v", where, dummy, r.Dummy)
+				}
+				if part, ok := rec["part"]; ok && part != true || ok != r.Part {
+					t.Fatalf("%s: part %v, the run %v", where, part, r.Part)
 				}
 				if !slices.Contains([]any{"sender", "recipient"}, rec["from"]) || !slices.Contains([]any{"kk1", "kk2", "data"}, rec["kind"]) {
 					t.Fatalf("%s: from %v, kind %v", where, rec["from"], rec["kind"])

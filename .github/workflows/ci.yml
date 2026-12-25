@@ -46,13 +46,13 @@ jobs:
       # linux is the target platform: this is where mlock and dump prevention
       # actually run, so the race detector and the real secmem path go together
       # the client's build has runtime/secret; the fallback without it is
-      # checked apart, and so is conversation, in a job of its own
+      # checked apart, and so are the longest packages, in a job of their own
       - name: unit and integration tests
         env:
           GOEXPERIMENT: runtimesecret
         run: |
           sudo prlimit --pid "$$" --memlock=536870912:536870912
-          go test -race -count=1 -timeout=20m $(go list ./... | grep -v -e /lab/nodeview -e /cmd/lab$ -e /jimichi/conversation$)
+          go test -race -count=1 -timeout=20m $(go list ./... | grep -v -e /lab/nodeview -e /cmd/lab$ -e /jimichi/lab$ -e /lab/scenario$ -e /cmd/client$ -e /jimichi/conversation$ -e /jimichi/e2e$)
       # nodeview and cmd/lab account memory to the byte on the plain runtime of
       # the published series; the fallback: Secret calls f as it is, and the
       # binaries with work under Secret refuse the measure
@@ -379,11 +379,17 @@ jobs:
           swapon --show
           bash scripts/swapcheck.sh
 
-  # the model of a conversation takes minutes of every core. Without the race
-  # detector every matrix is whole; with it those on GOST and the sweeps over
-  # single ticks are smaller, see underRace and costly in its tests
-  conversation:
+  # these take minutes of every core and slow each other down on one runner, so
+  # each part has its own; the model of a conversation is cut in three, by the files
+  # silent_test.go and renew_test.go and the rest. Without the race detector every
+  # matrix is whole; with it those on GOST and the sweeps over single ticks are
+  # smaller or left out, see underRace and costly in the tests
+  long:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [conversation, silence, renewal, e2e, client, lab, scenario]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -391,18 +397,38 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # -run and -skip take the same names, so every test is in one part
+      - name: tests of the part
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          names() { sed -n 's/^func \(Test[A-Za-z0-9_]*\)(.*/\1/p' "conversation/$1_test.go" | paste -sd '|'; }
+          silence="$(names silent)" renewal="$(names renew)"
+          test -n "$silence" && test -n "$renewal"
+          case "$PART" in
+            conversation) tests="-skip=^($silence|$renewal)\$ ./conversation" ;;
+            silence) tests="-run=^($silence)\$ ./conversation" ;;
+            renewal) tests="-run=^($renewal)\$ ./conversation" ;;
+            e2e) tests="./e2e" ;;
+            client) tests="./cmd/client" ;;
+            lab) tests="./lab" ;;
+            scenario) tests="./lab/scenario" ;;
+            *) exit 1 ;;
+          esac
+          echo "TESTS=$tests" >> "$GITHUB_ENV"
       - name: whole matrices
+        if: ${{ !contains(fromJSON('["client", "lab", "scenario"]'), matrix.part) }}
         env:
           GOEXPERIMENT: runtimesecret
         run: |
           sudo prlimit --pid "$$" --memlock=536870912:536870912
-          go test -count=1 -timeout=20m ./conversation
+          go test -count=1 -timeout=20m $TESTS
       - name: race detector
         env:
           GOEXPERIMENT: runtimesecret
         run: |
           sudo prlimit --pid "$$" --memlock=536870912:536870912
-          go test -race -count=1 -timeout=20m ./conversation
+          go test -race -count=1 -timeout=20m $TESTS
 
   # a few seconds of every fuzz target over its corpus; fuzz.yml runs them long
   fuzz:
@@ -457,14 +483,14 @@ jobs:
           "$bin" scan source --no-call-analysis=go --lockfile=go.mod
 
   # a required check that is skipped counts as passed, so this one runs after a
-  # failure too and fails with it: conversation is no required check of its own
+  # failure too and fails with it: long is no required check of its own
   cluster:
     runs-on: ubuntu-latest
-    needs: [lint, test, conversation]
+    needs: [lint, test, long]
     if: ${{ !cancelled() }}
     steps:
       - name: the jobs before passed
-        run: test "${{ needs.lint.result }} ${{ needs.test.result }} ${{ needs.conversation.result }}" = "success success success"
+        run: test "${{ needs.lint.result }} ${{ needs.test.result }} ${{ needs.long.result }}" = "success success success"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
