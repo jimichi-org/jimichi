@@ -53,10 +53,12 @@ const (
 	StreamEvents
 	StreamEventView
 	StreamEventLinger
-	// the flow set of cmd/lab: the order it gives the exits of a run in and the
-	// names of the runs of a part, drawn from hashes of the traces and no seed
+	// the flow set of cmd/lab: the order it gives the exits of a run in, the
+	// names of the runs of a part and the frames a planted leak moves, drawn from
+	// hashes of the traces and no seed
 	StreamFlowPermute
 	StreamFlowNames
+	StreamFlowPlant
 )
 
 // Derive mixes the parts into the seed with splitmix64, so neighbouring seeds,

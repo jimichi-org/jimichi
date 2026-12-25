@@ -5,7 +5,7 @@ LINK_KEM ?= suite
 NET_PROFILE ?= lan
 export CLUSTER NAMESPACE SUITE LINK_KEM NET_PROFILE
 
-.PHONY: check test fuzz lint formal images kind-up kind-load deploy enroll introduce up redeploy start stop down logs stats sweep vault-demo netem-image netem netem-check netem-clear netem-lab-up netem-lab-down sweep-profiles
+.PHONY: check test fuzz lint formal flownet images kind-up kind-load deploy enroll introduce up redeploy start stop down logs stats sweep vault-demo netem-image netem netem-check netem-clear netem-lab-up netem-lab-down sweep-profiles
 
 # the client runs its secrets under runtime/secret; nodeview and cmd/lab, whose
 # accounting is exact to the plain runtime of the published series, and the
@@ -35,6 +35,10 @@ lint:
 formal:
 	docker build -t jimichi/formal:dev formal
 	docker run --rm jimichi/formal:dev
+
+flownet:
+	bash flownet/run.sh test
+	JIMICHI_FLOWNET=1 GOEXPERIMENT= go test -count=1 -timeout=40m -run '^TestFlowPathThroughTheContainer$$' ./cmd/lab
 
 images:
 	docker build --build-arg TARGET=relay -t jimichi/relay:dev .

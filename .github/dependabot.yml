@@ -24,3 +24,17 @@ updates:
     groups:
       docker:
         patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /flownet
+    schedule:
+      interval: monthly
+    groups:
+      flownet-docker:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /flownet
+    schedule:
+      interval: monthly
+    groups:
+      flownet-pip:
+        patterns: ["*"]

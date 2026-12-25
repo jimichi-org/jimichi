@@ -317,7 +317,11 @@ func TestTraceFlagRefusals(t *testing.T) {
 		{"-set main -flow-work x", "-flow-work requires -set flow"},
 		{"-set flow -seed 1", "-seed is not read by the flow set"},
 		{"-set flow -host-load x", "-host-load is not read by the flow set"},
-		{"-set flow -flow-phase score", `-flow-phase "score": fit or test`},
+		{"-set flow -flow-phase train", `-flow-phase "train": fit, test or score`},
+		{"-set flow -flow-phase score -flow-traces a", "not -flow-traces"},
+		{"-set flow -flow-phase score -flow-work artifacts/x", "needs -rev"},
+		{"-set flow -flow-phase score -flow-first a", "-flow-first is read by the fit phase alone"},
+		{"-set flow -flow-phase test -out x", "-out is read by the score phase alone"},
 		{"-set flow -flow-phase fit -flow-work elsewhere", "want a directory under artifacts"},
 		{"-set flow -flow-phase fit -flow-work artifacts/../x", "want a directory under artifacts"},
 		{"-set flow -flow-phase fit -flow-work artifacts", "want a directory under artifacts"},
@@ -325,7 +329,7 @@ func TestTraceFlagRefusals(t *testing.T) {
 		{"-set flow -flow-phase fit -flow-work artifacts/x -rev a", "want a comma list of files"},
 		{"-set flow -flow-phase fit -flow-work artifacts/x -rev a -flow-traces a,./a", "given twice"},
 		{"-set flow -flow-phase fit -flow-work artifacts/x -rev a -flow-traces a", "needs -flow-plan"},
-		{"-set flow -out x", "-out is not read by the flow set"},
+		{"-set trace -flow-first x", "-flow-first is not read by the trace set"},
 	} {
 		dir := t.TempDir()
 		args := strings.Fields(c.args)
@@ -664,8 +668,8 @@ func (modeless) Chmod(os.FileMode) error { return syscall.EPERM }
 // export, which no one else may read, is not written on it
 func TestOnlyPrivateFilesNeedTheirMode(t *testing.T) {
 	recordNoise(t)
-	flowStand(t, testPlanOf("none"))
-	fit, choose := recordTraces(t, 671, 2, "none"), recordTraces(t, 672, 1, "none")
+	flowStand(t, flowTestPlan())
+	fit, choose := recordTraces(t, 671, 2, fourLevels), recordTraces(t, 672, 2, fourLevels)
 	create := createTemp
 	t.Cleanup(func() { createTemp = create })
 	createTemp = func(dir string) (tempFile, error) {

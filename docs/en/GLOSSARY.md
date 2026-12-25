@@ -109,4 +109,8 @@ English | [Русский](../ru/GLOSSARY.md)
 | Leak control | a level on which the harness sends a cover cell on the current circuit of A at each send and on the circuit of B at each delivery; the system has no such send-at-once schedule, it is the positive control of the instrument |
 | Conversation readiness | both sides are paired with the contact, neither is handshaking or stale, and one is confirmed (only the responder is ever confirmed) |
 | Tick lag | \|g - R round(g/R)\| for a gap g between consecutive forward frames of one trace with period R; descriptive, on levels without the leak |
+| Lag of a pair | the median time from an entry frame to the next exit frame (EXPERIMENT, block 1) |
+| Tick lateness | the deviation of a frame from the grid of the node's clock, taken over its neighbours; what the two tick attacks read, not the tick lag above |
+| Broken pairs | the entries of one run with the exits of another: nothing links them, so an attack that does reads something it should not (EXPERIMENT, "Learned correlator") |
+| Planted leak | a known shift put into recorded traces to measure the sensitivity of an attack |
 | Run classes | broken, limited, unready, degenerate and clean; only clean runs enter the values (EXPERIMENT, block 1) |

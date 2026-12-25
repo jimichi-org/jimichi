@@ -24,7 +24,8 @@ level from streams of their own of the run's seed. The silent flows of the silen
 split come from streams of their own of the run's seed (30 and 31), the order of the levels in a
 repeat of the clock plan of the cover set, of the main set with `-order shuffled` and of the trace set
 from the base seed and the repeat number (stream 32), the permutation of the exits and the names of the
-runs of the flow set from streams 37 and 38, over hashes of the recorded runs and not a seed.
+runs of the flow set and the frames its planted leak moves from streams 37, 38 and 39, over hashes of the
+recorded runs and not a seed.
 The events set takes the arrivals, the target and the moment of the event, the order of the links for
 the detectors and the delays of the linger model from streams 34, 35 and 36 of the seed of a block; the arrivals with `-arrivals` are stream 33, the order of the conditions in a block stream 32. The
 phases of node clocks and the draws of the node delay come from
@@ -350,7 +351,7 @@ runs stands next to it.
 | silent | yes, on every run |
 | events | yes, on every run |
 | trace | yes, in `trace-<stamp>.json`, not in the file of traces: the host measure is known only after the last run |
-| flow | no: there is no traffic, the mark of the runs goes into private |
+| flow | no mark of its own: there is no traffic. The mark of the recorded runs goes into private and from there into `flow-<stamp>.json`, whose verdicts stand with and without the marked runs |
 | mark | no: the mark-v1 format is frozen, and the published series was taken without the rule |
 | compromise, collude, mailbox | no: the json shape is frozen, the outcome is structural |
 | keymem, vault, paths, deny, bench | no: the outcome is not timing, or there are no runs in time |
@@ -773,10 +774,12 @@ nodes and how late a tick is against its own grid. The third takes the largest s
 periods back and does not know the number of nodes. Fields auc_lag, top1_lag, auc_tick, auc_tick_lag,
 defined in the section "Statistics"; no series has them yet.
 
-Stronger attack, planned: gradient boosting over window features (cell count, variance of intervals,
-gap lengths, autocorrelation), trained on one sample and evaluated on another, split by time. A
-deep-learning correlator as the strongest adversary is planned as well
-([#67](https://github.com/jimichi-org/jimichi/issues/67)).
+The learned attack is a convolutional network with two towers and a correlation over lags, trained on
+runs of its own ([flownet/README.md](../../flownet/README.md)); its series is planned
+([#67](https://github.com/jimichi-org/jimichi/issues/67)), its rule and its controls are below, in
+"Learned correlator". Training, selection and test are split by run and by seed, and the test runs are
+recorded after the model is frozen. Gradient boosting over window features is not built: it asks the
+same question, and the network also sees the frame times.
 
 Beside it an informed observer: the windows of the link to the exit are shifted further forward by
 the expected wait of the node measures, (h - 1)(period/2 + mean delay), the field auc_node_offset;
@@ -794,7 +797,7 @@ a low auc_lag there does not show protection.
 | Cover traffic | none, 0.5 of payload, 1.0, 2.0 | echo |
 | Client schedule | at once, constant rate where a payload takes the slot of a cover cell | echo |
 | Node delay | none; sending on the node's own clock (-period); an exponential delay per cell with a mean of 33.25 ms that keeps the order (-delay, level delay-70ms of the paced set); series recorded at c042a78 | echo; relay clocks and delay are off in the conversation |
-| Concurrent flows | 2, 5, 10, 20 | echo; K conversations in the conversation, from the pilot |
+| Concurrent flows | 2, 5, 10, 20; 128 in the series of the learned correlator | echo; K conversations in the conversation, from the pilot |
 | A record in every request (CoverPuts) | yes, no | conversation |
 | Fetch schedule of the recipient | BRate = ARate, BRate = 2 ARate | conversation |
 | Leak, positive control | no, yes | conversation |
@@ -830,14 +833,16 @@ moments themselves.
 |---|---|
 | `-traces` of main, rates, paced | writes the traces of every run beside the reports; the other reports stay the same. When the traces cannot be written they end with the last whole run, and the series goes on to its reports. On a full disk the traces give the reports their room, the last run first, down to none: a disk that holds the reports alone holds them with `-traces` too. Both end with code 1. A report without room even so is not there at all, and the others are still written. The index takes its room the same way and with the same code, here and in `-set trace`, but leaves the last run |
 | `-set trace` | only writes the traces of the `-levels` of the paced set: none, fixed-70ms, relay-70ms, both-70ms by default, 128 flows, 30 s. The order of the levels in a repeat is always random, over lan, c25519 and a link without a KEM. It neither computes nor prints a score: a number seen here could decide which runs are kept |
-| `-set flow -flow-phase fit`, then `test` | lays the recorded runs out for a trained attack; no traffic |
+| `-set flow -flow-phase fit`, then `test` | lays the recorded runs out for a trained attack, with the broken pairs and the planted leaks of its controls; no traffic |
+| `-set flow -flow-phase score` | reads the scores of the trained attack, scores the other five on the same runs, and judges all by the plan |
 
 | File | What it holds |
 |---|---|
 | `traces-<stamp>.jsonl.gz`, schema trace-v1 | one line per run, a gzip member of its own and on the disk at once: the configuration, the seeds, the revision, whether the run is clean and why not, and the moments of the frames of the four traces in microseconds from the opening of the window, negative before it. No addresses, no keys, no circuit identifiers. The entry and the exit of a flow stand under one index, which is the truth, so the file is as secret as private: mode 0600, except on a mount without modes |
 | `trace-<stamp>.json` | the same lines without the traces, with the load mark, and the SHA-256 of the file of traces; written after the last run, whole or not at all: it names the runs that stayed, and is missing when there was no room for it beside a single run or the recording was cut short. The runs then have no load mark |
 | `<work>/shared/` | what the attacker gets: the plan, the parts fit and choose with the truth, the part test without it (`plan.json`, `fit.jsonl.gz`, `choose.jsonl.gz`, `test.jsonl.gz`) |
-| `<work>/private/` | what the names of the runs stand for: `fit.json` and `truth.json` with the repeat, the seeds, the time, the truth and the load mark |
+| `<work>/private/` | what the names of the runs stand for: `fit.json` and `truth.json` with the repeat, the seeds, the time, the truth, the load mark and the SHA-256 of the files the phase wrote to shared; `report.json`, the copy of the report |
+| `flow-<stamp>.json`, schema flow-report-v1 | in `-out`: every run by every attack, the levels, the controls, the curves of the planted leak, the verdicts over all clean runs and without the marked ones, the plan, the hashes of the files, the revisions of the traces and of the code that scored |
 
 - Frames after the run was read are not written: the harness closes the clients in the order of
   their index, and the last frame would give the pair away.
@@ -845,17 +850,17 @@ moments themselves.
   (h - 1)(period/2 + mean delay); no attack reads further on the lan profile. Under another one the exit
   windows shift by the network delay too, so the plan takes lan alone. The setup frames before the
   window come flow after flow in the order of the truth and stay outside shared, in the file of traces.
-- The exits of every run are permuted (stream 37 and the SHA-256 of the line of the run in the file of
-  traces), and the runs are named in a random order (stream 38 and the same hashes of all the clean runs
-  of the part). The line holds what shared does not: the setups, the backward traces and the time of the run. So
+- The exits of every run are permuted (stream 37, the variant and the SHA-256 of the line of the run in
+  the file of traces), and the runs are named in a random order (stream 38 and the same of all the rows of
+  the part). The line holds what shared does not: the setups, the backward traces and the time of the run. So
   the order does not follow from the plan and its seeds, and a repeated export of the same traces gives
   the same bytes. A test line carries no repeat, no seed and no time. The runs of one repeat can
   still be recognised: its levels share the message schedule, and their entry traces are alike. Hence a
-  permutation for every level: the pairs of an easy level do not name those of another.
+  permutation for every level and variant: the pairs of an easy level do not name those of another.
 - Before a phase shared holds nothing but the files of the phases before it: nothing at fit; the plan,
-  fit, choose, `frozen.json` and the weights it lists at test. Any other file, one left by a stopped
-  export too, is named and refused with code 1. So are traces that lie in the directory of
-  `-flow-work`.
+  fit, choose, `frozen.json` and the weights it lists at test, the test and `scores.jsonl.gz` at score. Any
+  other file is named and refused with code 1, and so are traces that lie in the directory of
+  `-flow-work`. A temporary file `.tmp-*` of a killed export is such a file too and is removed by hand.
 - The moments are rounded down to a microsecond, while the reports score nanoseconds: auc_lag, auc_tick
   and auc_tick_lag computed again from the traces can differ slightly from those of the report. Attacks
   are compared with one another on the same traces.
@@ -863,10 +868,11 @@ moments themselves.
   every level. One run seed in two parts, the repeats 0-99 of the seeds 1, 157 and 158, a run of
   another configuration or revision or outside the plan, and a missing run are refused with code 1.
 - The test phase needs `shared/frozen.json` (the table below): the hashes of the plan, the exports and
-  the weights match, and every run began after frozen_at.
-- A run that is not clean goes to no file of shared and is listed in private. A level without a clean
-  run in fit or choose is refused with code 1; in the test the other levels go on, and the export prints
-  the clean and the planned runs of every level.
+  the weights match, every model of the plan is there, the choice follows its rule, and every run began
+  after frozen_at.
+- A run that is not clean goes to no file of shared and is listed in private. A level with fewer than
+  two clean runs in fit or choose is refused with code 1, a broken pair takes two; in the test the other
+  levels go on, and the export prints the clean and the planned runs of every level.
 - A flow that is not set up costs one run (setup_failed), and three such runs in a row stop the
   recording with code 1. A recording cut short is read up to its last whole run and goes on with
   `-first-repeat`; of two records of one run the one begun earlier is taken, whatever it holds.
@@ -879,23 +885,131 @@ moments themselves.
   several recordings with `-first-repeat`; `-flow-traces` takes them all.
 
 The commands. The first is given for each part, fit and choose. The model is frozen after the second,
-before the test runs are recorded; the `-flow-*` flags have no defaults:
+before the test runs are recorded; the trained attack scores the test before the last; the `-flow-*`
+flags have no defaults. `flownet/run.sh` runs the trained attack in a container that has no network and sees
+`<work>/shared` alone:
 
 ```
 lab -set trace -rev <rev> -seed <seed of the part> -repeats <n> -out <dir>
 lab -set flow -rev <rev> -flow-phase fit -flow-plan <plan.json> -flow-traces <file>,<file> -flow-work artifacts/<work>
+bash flownet/run.sh train artifacts/<work>
+bash flownet/run.sh freeze artifacts/<work>
 lab -set trace -rev <rev> -seed <seed of test> -repeats <n> -out <dir>
 lab -set flow -rev <rev> -flow-phase test -flow-traces <file>,<file> -flow-work artifacts/<work>
+bash flownet/run.sh score artifacts/<work>
+lab -set flow -rev <rev> -flow-phase score -flow-work artifacts/<work> -out <dir>
 ```
 
-`-flow-plan` is required in fit. The test phase reads the copy in shared, and a plan given to it must be
-the same byte for byte. Both files below are read strictly: an unknown field is refused.
+`-flow-plan` is required in fit; the plan of the series is `flownet/plan.json`, that of a pilot is a file
+under artifacts. The later phases read the copy in shared, and a plan given to them must be the same byte
+for byte. The fit phase of a second attempt also takes `-flow-first`, the report of the first one or the
+word `stopped`. In the score phase `-rev` is the revision of the code that scores, a commit outside a
+pilot, and a test is scored once: the report in private closes the directory. The files below are read
+strictly: an unknown field, a matrix of another size, a missing score, a missing run and one too many are
+refused with code 1.
 
 | File | Fields |
 |---|---|
-| the plan, flow-plan-v1 | schema; pilot; parts, each with part (fit, choose or test), base_seed, first_repeat, repeats and levels; levels, by the name of a level its suite, link_kem, flows, hops, duration_us, rate_us, cover_us, relay_period_us, relay_delay_us, send_us, arrivals_us and net_profile (lan alone), as in a line of the traces |
-| `shared/frozen.json`, flow-frozen-v1 | schema; plan_sha256, fit_sha256 and choose_sha256, of `plan.json`, `fit.jsonl.gz` and `choose.jsonl.gz` in shared; weights_sha256, the SHA-256 by the name of every file of weights; chosen, entries of level, variant and weights, with the variant real for every level of the plan and a name out of weights_sha256; frozen_at, RFC 3339. Written down and not checked: choose_loss by the name of the weights, python, torch, numpy, cpu, threads |
-| `shared/weights/<name>.npz` | the weights, straight in this directory; the lab checks their hash and does not read them |
+| the plan, flow-plan-v1 | schema; pilot; attempt, 1 or 2; parts, each with part (fit, choose or test), base_seed, first_repeat, repeats and levels; levels, by the name of a level its suite, link_kem, flows, hops, duration_us, rate_us, cover_us, relay_period_us, relay_delay_us, send_us, arrivals_us and net_profile (lan alone), as in a line of the traces; attacks, claims, controls, strengths, thresholds and training, the rules of "Learned correlator". The code carries the same rules, runs and configurations, and a plan with any other value, other levels or other base seeds is refused: a threshold or the size of the series changes only with the code. The plan of a pilot may have other parts and other numbers at its levels, not other rules |
+| `shared/frozen.json`, flow-frozen-v1 | schema; plan_sha256, fit_sha256 and choose_sha256, of `plan.json`, `fit.jsonl.gz` and `choose.jsonl.gz` in shared; code_sha256, the SHA-256 by name of the files of flownet/ the weights and the scores come from, which the report repeats; weights_sha256, the SHA-256 by the name of every file of weights; choose_loss by the same names, null for a model that did not converge; chosen, one entry of level, variant and weights for every variant of every level; frozen_at, RFC 3339. python, torch, numpy, cpu and threads. The lab does not compare the code and the environment with anything, `flownet/run.sh score` refuses to go on with other code or in another environment |
+| `shared/weights/<level>-<variant>-<view>-<seed>.npz` | the weights, straight in this directory; arrays of float32 and code, the hashes of the files it was trained by; the lab checks their hash and does not read them |
+| `shared/scores.jsonl.gz`, flow-scores-v1 | a line for every line of the test, in its order: schema, run, model, the name of the weights chosen for its level and variant, and scores, a row for every entry with a number for every exit. Scores are rounded to 1e-6, so a tie stays one |
+
+#### Learned correlator
+
+Status: the plan, the controls and the judging are implemented (`-set flow`), and so is the network
+([flownet/README.md](../../flownet/README.md)); the series is planned
+([#67](https://github.com/jimichi-org/jimichi/issues/67)). Everything below is fixed before the first run of
+the series.
+
+The network has two convolutional towers, one for the entry and one for the exit of a flow, and a correlation of what
+they give over lags. A model is trained for every level, as the adversary knows the configuration, and scores each pair
+of flows by itself. Its input is the count of frames in steps of 10 ms, in the second view also how late they are
+against the grid of the clock; the layers, the training and its constants are in flownet/README.md.
+
+| Part | Base seed | Repeats | Levels | Runs |
+|---|---|---|---|---|
+| fit, the training | 671 | 24 | none, fixed-70ms, relay-70ms, both-70ms | 96 |
+| choose, the choice of a model | 672 | 8 | the same four | 32 |
+| test, levels of the controls | 673 | 30 | none, fixed-70ms | 60 |
+| test, levels of the claims | 673 | 120 | relay-70ms, both-70ms | 240 |
+
+- Echo topology, 3 nodes, c25519, no KEM on the link, 128 flows, 30 s, a message every 200 ms on average, the lan
+  profile. The numbers are not put in one row with the series over 10 flows.
+- The parts share no run and no run seed, and pairs are made within a run. The test is recorded after the models are
+  frozen.
+- With 120 repeats the outcome corridor at both levels has a probability of at least 0.9 when there is nothing to find
+  and the AUCs of the runs spread 1.2 times as wide as in the model of Hanley and McNeil. The report gives the
+  probability at the number of clean runs it had.
+- For every level and variant one model is taken: the one with the least loss on choose, the view counts before late and
+  the smaller seed on a tie. The test phase checks that all 66 models of the plan are there and that the choice follows
+  this rule.
+
+Six attacks take part in the verdict, and none is picked: the network, the window attack at 10 ms and at 100 ms, both shifted
+by the wait of the nodes, the lag attack and the two attacks on the lateness of a tick. The last two need node clocks.
+
+##### Controls
+
+An interval is that of the median over runs by order statistics, two-sided, at the level named.
+
+| Control | What | Condition | Otherwise |
+|---|---|---|---|
+| K1, no protection, none | the network against each window attack | the lower bound of the median difference of the AUC in a run at 0.95 is at least -0.001; the median AUC of the network is at least 0.999; its TPR at FPR 0.01 over all runs together is lower by 0.005 at most | the network is not admitted at either level |
+| K2, a known leak, fixed-70ms | the same | the same with -0.005, 0.99 and 0.005 | the same |
+| K3, broken pairs: the entries of a run with the exits of the next clean run of the level, the last with the first; fixed-70ms, relay-70ms, both-70ms | the network is trained and tested on them, the other attacks are only scored | the interval at 1 - 0.01/16 holds 0.5, at the claimed levels it lies in [0.45, 0.55] as well, and every run has a score | the attack is not admitted at that level; the network, when it fails on fixed-70ms, at both |
+| K5, a leak planted in copies of the traces of the claimed level itself | all six attacks, the network trained on such copies | for both shapes at the strength of the control the interval of one admitted attack at 1 - 0.05/6 lies outside [0.4, 0.6] | no outcome corridor at that level |
+
+- The network also needs 20 clean runs of fit and 6 of choose at every level and 25 of the test at none and
+  fixed-70ms.
+- K3 makes 16 checks. The pairs follow the order of the seeds and repeats, and whether a run is clean is settled
+  before any score.
+- The number K4 is not used: a permutation of the truth gives an AUC of 0.5 on average for any matrix, so as a control it
+  could fail by chance only. It is a known answer of the tests.
+
+| Planted leak | Strengths | Rule | Strength of the control |
+|---|---|---|---|
+| shift | 1, 3, 10, 30 percent | with this probability an entry frame moves the first exit frame after it by 10 ms | 10 at relay-70ms, 30 at both-70ms |
+| late | 10, 20, 50, 100, 500 us | the first exit frame after an entry frame plus a uniform share of the node period comes later by this much | 100 at relay-70ms, 500 at both-70ms |
+
+- Only the recorded traces are changed. A frame moves once at most, the frames are put in order again, and the cut to the
+  window comes after that. Which frames move is drawn from stream 39 and the hash of the line of the run.
+- The parts fit and choose get the leak in all clean runs, the test in the first 40 of a level. The report gives the whole
+  curve for every level, attack and shape, and the least strength from which on the interval at 1 - 0.05/12 leaves 0.5
+  out at every larger one, or that the attack does not see the shape.
+- A planted copy stands in shared beside the run it was made of, and the two compared name pairs. The test is blind
+  against a mistake and not against a program that looks for this: the network scores a pair from its two traces alone,
+  which a known answer of flownet/ holds.
+
+##### Rule
+
+The unit is a clean run. A load mark leaves no run out: the verdict rests on all clean runs, the one without the marked runs
+stands beside it, and where they differ both are given. The first line that holds is the outcome of a level:
+
+| Line | Condition | Outcome | What is claimed |
+|---|---|---|---|
+| 1 | the interval of the median AUC of an admitted attack at 1 - 0.05/12 leaves 0.5 out, on either side | leak | this attack links the level; weakly, when every admitted attack also meets the bounds of line 4 |
+| 2 | fewer than 110 clean runs of the test | few_runs | nothing, the numbers are descriptive |
+| 3 | one of the six attacks is not admitted, or had a run without a score | instrument_failed | nothing; the attack and the control are named |
+| 4 | K5 of the level is met, and for all six attacks the lower bound of the 0.2 quantile and the upper bound of the 0.8 quantile at 1 - 0.05/2 lie in [0.45, 0.55] | corridor | these six attacks, the network at this training size, stay in the corridor at this level; and from which strength they see the planted leak |
+| 5 | otherwise | not_shown | neither linking nor the corridor is shown |
+
+- An AUC below 0.5 is a leak too: the adversary learns the sign in training.
+- A run in which no pair has a score counts as 0.5. That stands against a leak and never for a corridor, line 3.
+- The network against the five others is a family of its own: Wilcoxon by runs, the largest p of a level, Holm over the
+  two levels, and the network above every one of them. An attack whose median is below 0.5 is read the other way round here,
+  which can only help it. Without this the claim is that the network showed no advantage; equality is not claimed.
+- Not claimed at all: that flows cannot be linked, that learned correlators do not work, an upper bound, anything about
+  the 35 ms levels, GOST, other network profiles or the conversation topology.
+- Every outcome ends with code 0. A null result is a result.
+- A second attempt, on the seeds 681, 682 and 683, is the last one. It is allowed when a level came to few_runs or
+  instrument_failed or the recording stopped for good. A level that came to leak, corridor or not_shown keeps that
+  outcome. All attempts are published.
+- Descriptive, without a claim: the TPR at FPR 0.01, 0.001 and 0.0001 of all runs together with the median and the range
+  over runs, the precision at the base rates 1/F and 0.001, top-1, the rank of the true sender.
+
+A pilot has its own seeds and no verdict: with 6 runs of the test there is no interval at these levels. Its report gives
+gates on medians (K1, K2, K3, K5 as above, the attacks without training over all its parts, 0.95 of the runs clean)
+and the largest spread of the AUC on broken pairs. A pilot changes nothing in the plan.
 
 #### Node delay
 
@@ -3376,14 +3490,15 @@ client-entry link of flows the harness hands no message differ from the gaps of 
   and the null levels of D and TV (section "Comparisons"), the summaries of block 1 will add it with
   the full series ([#23](https://github.com/jimichi-org/jimichi/issues/23)).
 - Configurations and attacks are compared under one convention, section "Comparisons" below.
-- The linking attack of block 1 has no training step. The cell distinguisher (section "Traffic
+- The baseline of block 1, the lag attack and the two tick attacks have no training step. The learned
+  correlator is trained on the fit runs, selected on the choose runs and scored on the test runs; the
+  parts share no run seed. The cell distinguisher (section "Traffic
   indistinguishability") is trained on separate training runs of the same configuration, run before
   the series with seeds from a stream of their own and not part of it, and evaluated on every run of
   the series. The calibration of the degree of anonymity by posterior is trained on the other clean
   runs of the same configuration and evaluated on the held-out run; the training never holds a run
   with the same repeat seed as the held-out one (such runs share the message gaps, section
-  "Comparisons"). A learned linking attack, once added, will be trained and evaluated on separate
-  samples, split by time, with no feature leakage.
+  "Comparisons").
 - A relay closes a circuit when a counter breaks the order (a copy, a gap, a step back, a jump, or
   at the exit a first forward counter other than the one in its setup layer), a cell finds no room
   in a queue in either direction, a backward cell of another kind or one it cannot wrap arrives, a
@@ -3654,6 +3769,7 @@ Rules:
 |---|---|---|---|---|
 | 1, conversation topology, series planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | clean run | the AUC of a claim (cover, nocover, nocover-fetch-2x) at every bin against the corridor [0.45, 0.55]; the AUC of the leak control against 0.55; leak-x against x descriptively; the fetch schedule is compared as a claim at its own level, not by a rejection against a baseline | equivalence by the bounds of the s- and (1 - s)-quantiles at level 1 - 0.05/m; detects of the control by the lower bound of the median at the same level; Wilcoxon by repeat number, rank-biserial correlation, Holm over the nondegenerate ones | there is no baseline without the constant tick, so the contribution of a measure is claimed by equivalence at its level, and a claim stands only with a control that sees the leak at the same bin |
 | 1, full series of the echo topology ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | clean run | attack AUC at each level of a factor against the baseline configuration of the same set | Wilcoxon by repeat number with the rank-biserial correlation, Holm over the levels of one factor; between sets with different seeds Mann-Whitney with Cliff's delta | repeat r of every level of a set is derived from one seed, so these are pairs |
+| 1, learned correlator, series planned ([#67](https://github.com/jimichi-org/jimichi/issues/67)) | clean run | the AUC of the network and of the five attacks without training at relay-70ms and both-70ms against 0.5 and the corridor [0.45, 0.55] | interval of the median at 1 - 0.05/12, quantile bounds at 1 - 0.05/2; the network against each simple attack by Wilcoxon, the largest p of a level, Holm over the two levels | an attack that fails its control claims nothing; a corridor needs K5 of its own level |
 | 2 | repeat block, all executed attempts retained | correct declaration with responsive survival per executed planned attempt; each positive relay period against zero within each client mode | matched Wilcoxon, fixed ten-comparison Holm family; degenerate p=1, unavailable null; only complete forty-block series inferential | exhaustive balanced-code global no-mark test within each run; contemporaneous decoys and separate sham arm; no resistance-threshold or equivalence claim |
 | 2, events set, series planned ([#43](https://github.com/jimichi-org/jimichi/issues/43), [#66](https://github.com/jimichi-org/jimichi/issues/66)) | run; a pair is the cut and the sham of one block | the target named by the closings of the other end, each of the two cuts against sham | exact McNemar, a Holm family of two; 40 blocks; a verdict only in the registered configuration and when the controls hold; the lower Wilson bound at level 0.975 also above a guess, 1/6 | shares with a 95% Wilson interval; no equivalence claimed |
 | 3 ([#117](https://github.com/jimichi-org/jimichi/issues/117)) | planned initial echo chain and -peer side process (its first chain), retaining refusals and unavailable outcomes, for shares and the mean R; clean run for AUC, the request feature and the mean R with circuits set up at once | shares of chains and the mean share of the route recovered against the model; residual linking AUC from the vantage point of the rogue nodes against the A1 AUC on the same runs; scenarios of the block against each other | shares: Wilson interval, mean R: normal interval; agreement by equivalence with a margin set before the series at level 1 - 0.05/m, for the mean R only where linking is exact by construction; deviation in SE of the model as a consistency check; AUC: Wilcoxon for a claimed difference, "not lower" only as non-inferiority by an interval of the paired differences with a margin set before the series; Holm over non-degenerate comparisons | the model proportion is known exactly, so the question is agreement, not rejection; both attacks watch the same links of one run |
@@ -3693,6 +3809,9 @@ search or a learned correlator may be stronger, so it is no upper bound.
 | External | conversation topology: one chain, one process, loopback, no connection signals | shared pauses of the process shift every trace at once and do not depend on the truth; network noise (the set takes no network profile) and the moments connections open and close ([#43](https://github.com/jimichi-org/jimichi/issues/43)) are outside the measure; the joint view of the mailbox and the entries is not measured |
 | Internal | conversation topology: there is no baseline without the constant tick, relay clocks are outside the set | the contribution of the tick is not measured, the levels compare measures on top of the tick; the stand setting with relay clocks is measured separately, and a control for it must replace the tick rather than add a cell |
 | Internal | conversation topology: without CoverPuts a tick that seals a record (a message, a keepalive dummy or a record the session asks for) sends after the seal, other ticks at once | the share of ticks whose cell slips into the next bin is about the seal time over the bin; on GOST this time is not estimated, so a distinction at a small bin without CoverPuts may be a leak of the implementation; beside it, descriptively, the frame lag on ticks with and without a message |
+| Construct | learned correlator: a null can come from a weak model and not from the protection | each level has its own curve on a planted leak of two shapes beside it, and no corridor without it; it says nothing of other shapes, and at both-70ms the strength of the control is higher than at relay-70ms |
+| Internal | learned correlator: a planted copy of a test run stands in the shared directory beside the run itself, and the two compared name its pairs | the network scores a pair from its two traces alone, held by a test: other flows and runs beside a pair change no score; the copies cover the first 40 runs of a level |
+| External | learned correlator: 128 flows, one process, loopback, one message profile | a model trained on the testbed says nothing about a real network, and the text says so beside the outcome |
 | Construct | AUC alone does not imply a practical attack | TPR at FPR 0.01 and top-1 accuracy are reported alongside; the precision at the base rate is in the summary: for linking at the F of the testbed and at a pi fixed before the series, for cells at the share of payload cells on the testbed |
 | Internal | block 6: foreign work on the CPUs of the run, and a load generator that runs out before the node | the node and the load are pinned to different CPUs, noise as extra cores from idle time in quiet windows with a threshold set before the series, noisy runs out of the medians, the link of noise to outcome in the summary, bottleneck classes, other not charged to the node, the cells of a repeat in random order |
 | Internal | block 6: how the kernel accounts processor time: the tick columns of /proc/stat undercount short bursts, and without interrupt time accounting a softirq in task context is in the task's getrusage | the class of the node and the noise from idle time with tickless idle, the kernel accounting in the report; without exact idle U_node and the noise check are undefined; c from getrusage, the tick share and task time are written beside them |

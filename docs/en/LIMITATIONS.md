@@ -1053,7 +1053,9 @@ English | [Русский](../ru/LIMITATIONS.md)
   network delay, zero on the bare loopback, and for auc_node_offset further by the mean delay the
   measures of the nodes add (EXPERIMENT, block 1); the attack does not search for the shift. Replies
   cross the same links and are not scored. An AUC near 0.5 says that this attack fails, not that another one would;
-  a learned correlator ([#67](https://github.com/jimichi-org/jimichi/issues/67)) remains planned.
+  the learned correlator is implemented ([flownet/README.md](../../flownet/README.md)), its series is planned
+  ([#67](https://github.com/jimichi-org/jimichi/issues/67)). It bounds one family of models at the training
+  size of the testbed and is no upper bound.
   On fixed-* the baseline window attack understates linking by construction: the nodes forward at once,
   and a window blurs the constant lag between an entry frame and an exit frame. The lag attack sees it,
   field auc_lag. The published fixed-* rows predate it and read as a lower bound. Whether that holds
