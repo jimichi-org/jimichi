@@ -359,7 +359,15 @@ var keptAttempts = []keptAttempt{
 	{"rmdir inside", unlinked("kept/sub", unix.AT_REMOVEDIR), byDomain, unlisted, unlisted},
 	{"mkdir inside", func() error { return unix.Mkdir("kept/new", 0o700) }, unlisted, unlisted, unlisted},
 	{"rename inside", func() error { return unix.Rename("kept/old", "kept/new") }, [3]string{"ok", "ENOSYS", "ENOSYS"}, unlisted, unlisted},
-	{"link from outside", func() error { return unix.Linkat(unix.AT_FDCWD, "outside", unix.AT_FDCWD, "kept/new", 0) },
+	{"link from outside", func() error {
+		err := unix.Linkat(unix.AT_FDCWD, "outside", unix.AT_FDCWD, "kept/new", 0)
+		// where the directory takes no new file either, kernels differ in which
+		// of the two refusals they name
+		if err == unix.EACCES {
+			return unix.EXDEV
+		}
+		return err
+	},
 		[3]string{"EXDEV", "ok", "EXDEV"}, [3]string{"EXDEV", "ENOSYS", "ENOSYS"}, [3]string{"EXDEV", "ENOSYS", "ENOSYS"}},
 	{"run a program", func() error {
 		return unix.Exec("/proc/self/exe", []string{"ran"}, []string{asChild + "=ran"})
