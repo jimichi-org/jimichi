@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
@@ -22,6 +23,7 @@ var script = []Line{
 	{Body: []byte("noted")},
 	{FromSender: true, Dummy: true},
 	{Dummy: true},
+	{Renewal: true},
 	{FromSender: true, Body: []byte("bring the signed copy")},
 	{Body: []byte{}},
 }
@@ -126,7 +128,7 @@ func forge(t *testing.T, p jcrypto.CryptoProvider, recipient *e2e.Identity, send
 func messages(lines []Line, fromSender bool) [][]byte {
 	var out [][]byte
 	for _, l := range lines {
-		if l.FromSender == fromSender && !l.Dummy {
+		if l.FromSender == fromSender && !l.Dummy && !l.Renewal {
 			out = append(out, l.Body)
 		}
 	}
@@ -147,7 +149,9 @@ func sameBodies(a, b [][]byte) bool {
 
 // the records the session must produce for the script: kk1 by the initiator,
 // kk2 by the responder, in the hybrid five parts each, the initiator's confirming
-// dummy when the script opens with the responder, then the script line by line
+// dummy when the script opens with the responder, then the script line by line. A
+// renewal is as many dummies of each side as the handshake has records, the
+// initiator's first, and one more of each
 func wantShape(handshake int, role e2e.Role, lines []Line) []Record {
 	senderInitiates := role == e2e.RoleResponder
 	var out []Record
@@ -157,10 +161,19 @@ func wantShape(handshake int, role e2e.Role, lines []Line) []Record {
 	for range handshake {
 		out = append(out, Record{FromSender: !senderInitiates, Kind: KindKK2})
 	}
-	if len(lines) == 0 || lines[0].FromSender != senderInitiates {
+	if len(lines) == 0 || lines[0].Renewal || lines[0].FromSender != senderInitiates {
 		out = append(out, Record{FromSender: senderInitiates, Dummy: true, Kind: KindData})
 	}
 	for _, l := range lines {
+		if l.Renewal {
+			for _, from := range []bool{senderInitiates, !senderInitiates} {
+				for range handshake {
+					out = append(out, Record{FromSender: from, Dummy: true, Part: true, Kind: KindData})
+				}
+			}
+			out = append(out, Record{FromSender: senderInitiates, Dummy: true, Kind: KindData}, Record{FromSender: !senderInitiates, Dummy: true, Kind: KindData})
+			continue
+		}
 		out = append(out, Record{FromSender: l.FromSender, Dummy: l.Dummy, Kind: KindData, Body: l.Body})
 	}
 	return out
@@ -180,7 +193,7 @@ func checkShape(t *testing.T, what string, tr *Transcript, role e2e.Role, lines 
 	next := map[bool]uint32{}
 	for i, r := range tr.Records {
 		w := want[i]
-		if r.FromSender != w.FromSender || r.Dummy != w.Dummy || r.Kind != w.Kind || !bytes.Equal(r.Body, w.Body) ||
+		if r.FromSender != w.FromSender || r.Dummy != w.Dummy || r.Part != w.Part || r.Kind != w.Kind || !bytes.Equal(r.Body, w.Body) ||
 			len(r.Bytes) != e2e.RecordSize || r.Bytes[0] != r.Kind {
 			t.Fatalf("%s: record %d is %+v (%d bytes, first %d), want %+v", what, i, r, len(r.Bytes), r.Bytes[0], w)
 		}
@@ -260,8 +273,13 @@ func TestEvidenceIsTheKeyOfTheRecipientsHandshakeRecord(t *testing.T) {
 			if r.FromSender || !bytes.Equal(r.Bytes[1:1+size], ev.Public) || ev.Ephemeral.Len() == 0 {
 				t.Fatalf("%s: the evidence is not the key in record %d", c.name, at)
 			}
-			if (ev.KEMSecret != nil) != tr.hybrid() || (len(ev.KEMPublic) != 0) != tr.hybrid() {
-				t.Fatalf("%s: hybrid %v, KEM evidence of %d public bytes", c.name, tr.hybrid(), len(ev.KEMPublic))
+			if ev.Next == nil || ev.Next.Next != nil || bytes.Equal(ev.Next.Public, ev.Public) || ev.Next.Ephemeral.Equal(ev.Ephemeral) {
+				t.Fatalf("%s: no evidence of its own for the one renewal", c.name)
+			}
+			for _, e := range []*Evidence{ev, ev.Next} {
+				if (e.KEMSecret != nil) != tr.hybrid() || (len(e.KEMPublic) != 0) != tr.hybrid() {
+					t.Fatalf("%s: hybrid %v, KEM evidence of %d public bytes", c.name, tr.hybrid(), len(e.KEMPublic))
+				}
 			}
 		}
 	})
@@ -415,14 +433,26 @@ func TestVerifyRefusesWhatTheRecipientCannotMakeAgain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fresh := &Evidence{Ephemeral: priv, Public: ev.Public, KEMSecret: ev.KEMSecret, KEMPublic: ev.KEMPublic}
+		fresh := &Evidence{Ephemeral: priv, Public: ev.Public, KEMSecret: ev.KEMSecret, KEMPublic: ev.KEMPublic, Next: ev.Next}
 		t.Cleanup(fresh.Release)
 		refused("another private key behind the same public one", recipient, fresh, tr)
-		freshPub := &Evidence{Ephemeral: priv, Public: pub, KEMSecret: ev.KEMSecret, KEMPublic: ev.KEMPublic}
+		freshPub := &Evidence{Ephemeral: priv, Public: pub, KEMSecret: ev.KEMSecret, KEMPublic: ev.KEMPublic, Next: ev.Next}
 		refused("a fresh ephemeral key", recipient, freshPub, tr)
+		only := *ev
+		only.Next = nil
+		refused("no evidence for the renewal", recipient, &only, tr)
+		only.Next = otherEv.Next
+		refused("the renewal of another session", recipient, &only, tr)
+		for i, r := range tr.Records {
+			if r.Kind == KindData && r.Dummy {
+				x := clone()
+				x.Records[i].Part = !r.Part
+				refused(fmt.Sprintf("record %d said to carry a part: %v", i, !r.Part), recipient, ev, x)
+			}
+		}
 		if tr.hybrid() {
 			refused("the KEM values of another session", recipient,
-				&Evidence{Ephemeral: ev.Ephemeral, Public: ev.Public, KEMSecret: otherEv.KEMSecret, KEMPublic: otherEv.KEMPublic}, tr)
+				&Evidence{Ephemeral: ev.Ephemeral, Public: ev.Public, KEMSecret: otherEv.KEMSecret, KEMPublic: otherEv.KEMPublic, Next: ev.Next}, tr)
 		}
 
 		kpPriv, kpPub, err := p.GenerateEphemeral()
@@ -563,6 +593,9 @@ func TestScriptRules(t *testing.T) {
 			{{FromSender: true, Dummy: true, Body: []byte("x")}},
 			{{FromSender: true, Body: make([]byte, e2e.MaxBody+1)}},
 			{{Body: make([]byte, e2e.MaxBody+1)}},
+			{{Renewal: true, Body: []byte("x")}},
+			// before the responder is known to be confirmed
+			{{Renewal: true}},
 		} {
 			if _, _, err := Genuine(p, sender, recipient, bad); !errors.Is(err, ErrScript) {
 				t.Fatalf("Genuine: %v, want ErrScript", err)
@@ -629,7 +662,7 @@ func TestRecorderReleasesItsCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	kept = append(kept, r.kems[0].priv)
-	hybrid, err := r.evidence(pubs[1], true)
+	hybrid, err := r.evidence(pubs[2], true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,6 +682,9 @@ func TestRecorderReleasesItsCopies(t *testing.T) {
 	if !ev.Ephemeral.Equal(kept[1]) || !bytes.Equal(ev.Public, pubs[1]) {
 		t.Fatal("the evidence is not the second draw")
 	}
+	if ev.Next == nil || !ev.Next.Ephemeral.Equal(kept[2]) || !bytes.Equal(ev.Next.Public, pubs[2]) || ev.Next.Next != nil {
+		t.Fatal("the evidence of the renewal is not the third draw")
+	}
 	if _, err := r.evidence([]byte("no such key"), false); err == nil {
 		t.Fatal("evidence for a key never drawn")
 	}
@@ -662,7 +698,7 @@ func TestRecorderReleasesItsCopies(t *testing.T) {
 			t.Fatalf("copy %d still held", i)
 		}
 	}
-	if ev.Ephemeral.Bytes() == nil {
+	if ev.Ephemeral.Bytes() == nil || ev.Next.Ephemeral.Bytes() == nil {
 		t.Fatal("the evidence went with the copies")
 	}
 }
@@ -703,6 +739,10 @@ func TestSameShapeSeesEveryDifferenceOutsideTheCiphertext(t *testing.T) {
 			{"a record more", func(x *Transcript) { x.Records = append(x.Records, x.Records[len(x.Records)-1]) }},
 			{"another author", func(x *Transcript) { x.Records[3].FromSender = !x.Records[3].FromSender }},
 			{"a dummy that is not", func(x *Transcript) { x.Records[data(x, true, true)].Dummy = false }},
+			{"a part that is none", func(x *Transcript) {
+				i := slices.IndexFunc(x.Records, func(r Record) bool { return r.Part })
+				x.Records[i].Part = false
+			}},
 			{"another kind", func(x *Transcript) { x.Records[0].Kind = KindKK2 }},
 			{"another body", func(x *Transcript) { x.Records[data(x, true, false)].Body = []byte("the meeting is off") }},
 			{"a shorter record", func(x *Transcript) { x.Records[4].Bytes = x.Records[4].Bytes[:e2e.RecordSize-1] }},

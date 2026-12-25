@@ -46,7 +46,7 @@ declare -A KIND_RE=(
   [locked]='^vault locked$'
   [novolume]='^vault: no volume opens with this password$'
   [opened]='^vault opened$'
-  [circuit]='^circuit of [0-9]+ hops among [0-9]+ listed nodes to the mailbox, request period [0-9][0-9a-zµ.]*, link_kem=(none|mlkem1024), e2e_kem=(none|mlkem1024)$'
+  [circuit]='^circuit of [0-9]+ hops among [0-9]+ listed nodes to the mailbox, request period [0-9][0-9a-zµ.]*, link_kem=(none|mlkem1024), e2e_kem=(none|mlkem1024), renew=[0-9.]+s$'
   [pinned]='^contact pinned$'
   [written]='^vault written$'
   [refusing]='^refusing to build the circuit: .+$'

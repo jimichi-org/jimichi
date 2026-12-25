@@ -681,10 +681,15 @@ a mailbox. Package e2e runs the session (the KK handshake, the ratchet, stalenes
 Tick:
 
 - Every rate exactly one request while there is a circuit; no cells while it is being rebuilt.
+- First of all a tick erases the keys of a session whose age is over (Renewal of the keys below), without a
+  circuit as well: not even the record of this tick goes under them.
 - Starting the handshake over and writing the new kk1 come after the request of the tick is sent, so
   they do not delay it: the kk1 of a new epoch is offered from the next tick on. While there is no
   circuit there is nothing to delay, and the handshake limits are checked on every tick all the same. The
   exception is the restart on a failed kk2 (Epochs below).
+- The work of a renewal of the keys comes after the send as well, one piece a tick at most, and only with a
+  circuit: without one the first message would age while nothing carries it, and the new keys would live
+  shorter.
 - Every request fetches from the own queue, before the contact is pinned and after. The tag of a
   request is its number on the circuit modulo 2^16; on a new circuit the count starts from zero
   again.
@@ -710,7 +715,8 @@ Tick:
 - A new record is real when there is a message and the session can seal it (the responder only after
   confirmation). Otherwise it is a dummy when cover puts (CoverPuts) are on, when the initiator has
   not yet sealed its first record after kk2, when it replaces a data record taken off, or when
-  30 s have passed since the last sealed record (keepalive). Otherwise there is no put. A stale session
+  30 s have passed since the last sealed record (keepalive), or when a renewal of the keys asks for one.
+  Otherwise there is no put. A stale session
   and a session whose handshake has not finished give no new record.
 
 Drain (DrainEvery, -drain-every at the client; 0 by default, off):
@@ -847,12 +853,14 @@ Unknown outcome (a bad reply, or the end of the circuit before the reply):
   some of the records were dummies.
 - So without CoverPuts a mailbox that spoils replies and a node that closes circuits get no new seal of a
   record already sealed before the keepalive, however often they do it, and the mailbox cannot tell a message
-  from a dummy by what follows a spoiled reply. Three other seals are left to them: the asks of an unconfirmed
-  responder, at most 2 per epoch (Rebuild), the messages of a confirmed responder that wait for a new session
-  (Staleness and a new handshake), and the messages sent meanwhile. The last wait behind the copies and
-  are sealed from the 01 of the last copied record on, one per tick, and the mailbox or a node picks that
-  moment by letting the 01 through. The peer drops the copies by their number, so no duplicate comes of a
-  copy.
+  from a dummy by what follows a spoiled reply. Other seals are left to them, the full list is in LIMITATIONS:
+  the asks of an unconfirmed responder, at most 2 per epoch (Rebuild), the messages of a confirmed responder
+  that wait for a new session (Staleness and a new handshake), in every renewal of the keys the parts of the
+  initiator's first message and of the answer, each message once more every 10 s while the peer's record
+  that follows it is withheld, and the record each side owes after the change (Renewal of the keys), and the
+  messages sent meanwhile. The last wait behind the copies and are sealed from the 01 of the last copied record
+  on, one per tick, and the mailbox or a node picks that moment by letting the 01 through. The peer drops the
+  copies by their number, so no duplicate comes of a copy.
 - Why the copies end: the mailbox may have stored the records, and the peer then opens nothing while their
   copies go out. 16 records of a closed circuit at a round trip of 6 s would take 96 s, past the
   staleness bound.
@@ -902,25 +910,64 @@ Epochs:
   is 1.5 s or less. The roles follow from the keys, so with a slower -rate the same longer
   -handshake-timeout goes to both clients.
 
+Renewal of the keys (CRYPTO, "Renewal of the keys"):
+
+- The initiator starts one when P (-renew-every) has passed since the session was made or since the last
+  renewal ended, and a record of the responder without an ask has opened. One runs at a time.
+- The message of either side goes in parts inside dummies: one part without a KEM, five with it. A part takes
+  a place a dummy would have taken and is sealed anew under its own number every time. The parts go round
+  until the answer shows: at the initiator until the first part of B, at the responder until the first record
+  under the new keys.
+- A pass is every part once with priority: they go while messages wait too, but in turn with them, and without
+  CoverPuts as well. The first pass begins at once, the next one no sooner than 10 s after the last one began.
+  Outside a pass a part waits for the place of a dummy.
+- After going over to the new sending keys a side owes one record, without CoverPuts as well: the peer would
+  otherwise learn of the change only at the keepalive. That record is not sticky. Copies of records under the
+  old keys go before it, their numbers are lower.
+- A renewal does not change the epoch: sticky records, bodies and the counts of asks, answers and waits stay.
+  The change loses nothing: a record under the new keys has a number above all earlier ones, and the queue of the
+  mailbox keeps the order.
+- A drain slot seals the same part and erases it, and does not move the round on.
+- With CoverPuts the mailbox sees the same requests, numbers and outcomes on the same ticks as without
+  renewals, until the keys reach the bound of their age. Without CoverPuts a renewal is extra puts, the parts and
+  one record of each side: once every P while the answer arrives, otherwise a pass every 10 s until the renewal
+  completes or the keys reach the bound.
+- The bound: both sides erase keys older than P + 15 min, and the initiator starts a new handshake. That
+  happens when no renewal completes for that long: the circuits are silent, the mailbox drops a part of every
+  pass, or the peer is away. Messages under the old keys that still waited in the queue are lost.
+- The request period, P and the length of a renewal go together: P below 40 request periods with a KEM or 20
+  without one is refused, or the pause would be shorter than the renewal itself. The default of 60 s passes up
+  to 1.5 s with a KEM and 3 s without one.
+- The initiator sets the pace, and the role follows from the keys of the cards, so -renew-every is set the same
+  at both clients. Different values other than 0 lose no messages while records are delivered.
+  In a long outage the side with the smaller P erases its keys sooner, and what the other side puts under them
+  until it goes stale or takes a new handshake is lost. 0 at the initiator alone means that the
+  responder erases its keys once every P + 15 min, and what the initiator puts until it goes stale is lost each
+  time; 0 at the responder alone means that it has no bound on the age.
+
 Staleness and a new handshake:
 
 - A session goes stale after 90 s of answered fetches without a record of the peer that opened;
   the session gets it as 90 s / rate fetches, 450 at a rate of 200 ms (CRYPTO, subsection "KK
   handshake").
-- An honest conversation does not go stale: with CoverPuts each side puts a record on every tick outside
+- An honest conversation does not go stale while its keys are below the bound of their age (Renewal of the
+  keys): with CoverPuts each side puts a record on every tick outside
   the drain slots, without them it seals a new one every 30 s, copies waiting or not. Once the initiator
   has sealed its first record after kk2 and the responder no longer offers kk2 (its 01 came, or that
   first record opened), this holds for any number of silent circuits in a row as well, at any rate from
-  39.22 ms to 3 s and in any state of the put, and for circuits closed before the reply timeout and
+  39.22 ms to 3 s and in any state of the put, if the silence is no longer than the bound, and for circuits
+  closed before the reply timeout and
   replies that come late as long as the requests pass (Parameter rule). A silent circuit is one whose
   requests reach the mailbox while no reply comes back until the reply timeout.
 - If the circuits of the responder go silent while it still offers kk2, the initiator gets only copies of
   kk2, opens nothing, goes stale after 90 s and starts a new handshake.
 - A gap in the record numbers of any length leads to no new handshake (CRYPTO, "Hash ratchet").
-  Staleness, no kk2 within 60 s, a kk1 older than 7.5 min, the last record number and a failed kk2
-  (Epochs above) do.
+  Staleness, the bound on the age of the keys, no kk2 within 60 s, a kk1 older than 7.5 min, the last record
+  number and a failed kk2 (Epochs above) do.
 - If the requests do not reach the mailbox either, the peer goes stale after 90 s: an initiator
-  starts a new handshake, and a live responder refuses its kk1 until it goes stale itself.
+  starts a new handshake, and a live responder refuses its kk1 until it goes stale itself or its keys are
+  older than P + 7.5 min. A renewal under way at that moment is not lost: a stale responder keeps the next
+  keys, and a record of the initiator under them revives the session.
 - Such a responder does not know that the initiator no longer holds the session: the mailbox would take its
   messages, and nobody could open them. So its messages wait in the outbox, those of an unknown outcome are not
   put as copies, and it puts dummies as before:
@@ -1114,29 +1161,30 @@ G + 2 rate <= staleness                                         2 rate: rounding
 | staleness | 90 s |
 | reply timeout | 10 s |
 | wait for kk2, limit of the life of kk1 (HandshakeLife) | 60 s, in the hybrid at least 40 rate; TTL + 30 s + 2 waits for kk2 = 7.5 min |
+| pause between renewals of the keys P, bound on their age | set by the caller, 0 turns both off; P + 15 min. A pass and the reading of an A at most once in 10 s |
 | rebuild | 1 s pause, doubling up to 60 s, at most 10 min |
 | replies refused by the client | 3 within 10 min |
 | outbox (messages without an 01), records before pinning, received messages | 256, 16, 256 |
 
 What the mailbox sees: put timing/outcomes, public record kinds/numbers and identical copies. Of the hybrid
 handshake it also sees the number of a part and the common E, and so that the measure is on; the number of
-parts is constant. CoverPuts
-aims to keep a put on every tick of an established fresh session while fewer than W requests with a put
-are in flight. With the drain every D-th request of a circuit carries no put, a function of the public
-tag, and the record numbers in the headers run on across a slot; a client with D > 0 is told apart by
-its requests without a put. Without CoverPuts, puts can still carry real records, keepalive dummy
-records or repeated records, and also the responder's ask after a lost fetch and the initiator's answer
-to it, at most 2 of each per epoch. After an unknown outcome a message and a dummy are repeated alike
-(Unknown outcome); after a silent circuit and at the keepalive a new number stands where each record
-was, not a copy: the mailbox knew of the circuit anyway. These observations alone do not reveal exact
-source-message times/counts and, once the responder is confirmed, do not label real/dummy records,
-except that without CoverPuts a refused message is sealed again at once and a refused dummy is not
-(LIMITATIONS). Before that the responder seals no real message: until the mailbox has handed out an
-initiator data record of the epoch intact, it knows that every data record of the responder is a dummy,
-an ask after a reply it spoiled included. Sticky copies have identical bytes: the mailbox sees a repeat,
-but several requests carrying copies do not imply several source messages. Before pinning the requests
-only fetch, so the first put shows when the contact was pinned: at once at the initiator (kk1), at the
-responder with kk2 once kk1 has come.
+parts is constant. CoverPuts aims to keep a put on every tick of an established fresh session while fewer
+than W requests with a put are in flight. With the drain every D-th request of a circuit carries no put, a
+function of the public tag, and the record numbers in the headers run on across a slot; a client with D > 0
+is told apart by its requests without a put. Without CoverPuts, puts can still carry real records, keepalive
+dummy records or repeated records, and also the responder's ask after a lost fetch and the initiator's
+answer to it, at most 2 of each per epoch, and the puts of a renewal of the keys: once every P while the
+answer arrives, otherwise a pass every 10 s until the renewal completes or the keys reach P + 15 min. After
+an unknown outcome a message and a dummy are repeated alike (Unknown outcome); after a silent circuit and at
+the keepalive a new number stands where each record was, not a copy: the mailbox knew of the circuit anyway.
+These observations alone do not reveal exact source-message times/counts and, once the responder is
+confirmed, do not label real/dummy records, except that without CoverPuts a refused message is sealed again
+at once and a refused dummy is not (LIMITATIONS). Before that the responder seals no real message: until the
+mailbox has handed out an initiator data record of the epoch intact, it knows that every data record of the
+responder is a dummy, an ask after a reply it spoiled included. Sticky copies have identical bytes: the
+mailbox sees a repeat, but several requests carrying copies do not imply several source messages. Before
+pinning the requests only fetch, so the first put shows when the contact was pinned: at once at the
+initiator (kk1), at the responder with kk2 once kk1 has come.
 
 ### The -peer client
 
@@ -1153,6 +1201,7 @@ circuits. One contact, one circuit and one queue per process.
 | -respond | off | answer every message of the contact with its number and text |
 | -handshake-timeout | 60 s | how long the initiator waits for kk2 once the mailbox has stored kk1; the limit of the life of kk1 has two such waits in it (subsection "Conversation"); with a KEM at least 40 x -rate, and 40 x the -rate of a slower peer, which is not checked |
 | -e2e-kem | suite | the KEM of the end-to-end handshake: suite, mlkem1024 or none; suite is mlkem1024 on c25519 and none on GOST. The same at both clients of a pair |
+| -renew-every | 60 s | the pause between renewals of the keys, 10 s to 10 min and at least 40 x -rate with a KEM, 20 x -rate without one; keys 15 min older than it are erased; 0 turns both off. The same at both clients of a pair |
 | -rate | 200 ms | the request period, from 39.22 ms to 3 s |
 | -interval, -count | 1 s, 1 | the period and the number of own messages; -interval 0 sends none, -count 0 without end |
 | -message | | the text of own messages, at most 363 bytes |
@@ -1165,22 +1214,24 @@ mailbox not among -nodes; -hops below 2; -rate below 39.22 ms (at most
 or above 3 s (a silent circuit must be replaced before the contact goes stale); -jitter not below -rate;
 -admin not a loopback IP literal; -message longer than 363 bytes; -drain-every other than 0, 4, 8 or 16,
 or not 0 with -cover-puts=false; -e2e-kem mlkem1024 on GOST; -handshake-timeout below 40 x -rate with a
-KEM; with -fixed-chain a node at place -hops that is not the mailbox; an unknown -sandbox level; an
-argument that is not a flag, named by its place and not repeated; any other error of the flags, the node list and the anchor.
+KEM; -renew-every other than 0 and outside 10 s to 10 min, or below 40 x -rate with a KEM and 20 x -rate
+without one; with -fixed-chain a node at place -hops that is not the mailbox; an unknown -sandbox level; an
+argument that is not a flag, named by its place and not repeated; any other error of the flags, the node list
+and the anchor.
 
 Start order:
 
 1. The key memory policy and the dump prevention. With locked memory (-keymem all, the default)
-   RLIMIT_MEMLOCK must be at least 212 KiB, or the client refuses with code 1 before any key: the outbox
+   RLIMIT_MEMLOCK must be at least 216 KiB, or the client refuses with code 1 before any key: the outbox
    takes 23 pages for the whole conversation, and at its peak a client without a container holds about 20
-   more on GOST and 22 on c25519 (the circuit and its link about 10, the identity and F 2, a session 8, with
-   a hybrid handshake 10: the two buffers of its key trees and a handshake over them), about 25 on c25519
-   while a hybrid entry link is rebuilt, and the bound is set by the client with a container. With `-keymem
+   more on GOST and 23 on c25519 (the circuit and its link about 10, the identity and F 2, a session 8, with
+   a hybrid renewal of the keys 11: the two buffers of its key trees and a handshake over them), about 26 on
+   c25519 while a hybrid entry link is rebuilt, and the bound is set by the client with a container. With `-keymem
    all,lockall`, as in the manifests, the client locks all memory of the process even before this
    check and does not start unless RLIMIT_MEMLOCK is unlimited (section "Deployment").
 2. The suite, the KEM of the link and the end-to-end KEM with a trial round, the check of the flags, the
-   anchor. c25519 with -e2e-kem none prints a WARNING. A client that cannot hold its sandbox ends here
-   with code 1.
+   anchor. c25519 with -e2e-kem none prints a WARNING, and so does -renew-every 0 on either suite. A client
+   that cannot hold its sandbox ends here with code 1.
 3. The fetch capability F, 16 random bytes drawn straight into secmem, not all zero, and the
    identity: a static agreement key from GenerateEphemeral in secmem and a card with the mailbox
    address and the queue QueueID(F).
@@ -1193,7 +1244,8 @@ Start order:
    SIGTERM: up to 30 attempts at the mirror, about 200 s in all over an entry that does not answer. SIGTERM:
    the line `shutting down`, the build stops at once and leaves no circuit, and code 0. A
    refusal: the line `refusing to build the circuit: <class>` and code 1. Success: the line
-   `circuit of N hops among M listed nodes to the mailbox, request period R, link_kem=K, e2e_kem=K`.
+   `circuit of N hops among M listed nodes to the mailbox, request period R, link_kem=K, e2e_kem=K, renew=Ss`,
+   S being -renew-every in seconds.
 7. The conversation, then the line `admin listening on <address>`: from here on the port serves the
    requests below.
 
@@ -1263,7 +1315,7 @@ The log:
 |---|---|
 | `card_hash=<hash>` | once at start |
 | `sandbox=<level>, landlock=<ABI or off>, seccomp=<on or off>` | the sandbox holds, before the first network request |
-| `circuit of N hops among M listed nodes to the mailbox, request period R, link_kem=K, e2e_kem=K` | the first circuit |
+| `circuit of N hops among M listed nodes to the mailbox, request period R, link_kem=K, e2e_kem=K, renew=Ss` | the first circuit |
 | `admin listening on <address>` | the admin port serves requests |
 | `contact pinned card_hash=<hash> role=<role>` | the contact is pinned |
 | `e2e round trip in <time>` | the reply to an own message |
@@ -1271,7 +1323,7 @@ The log:
 | `circuit rebuilt through the same entry` | a rebuild succeeded |
 | `the chain could not be dialled again, new middle hops drawn, redraw i of 2` | new middle hops (section "Choice of the chain") |
 | `circuit rebuild failed: <class>` | an attempt to rebuild failed |
-| `e2e state=... requests= puts= ...` | every minute: the state (unpaired, handshaking, established, confirmed, stale, stopped) and the counters of the conversation and of the session |
+| `e2e state=... requests= puts= ...` | every minute: the state (unpaired, handshaking, established, confirmed, stale, stopped) and the counters of the conversation and of the session, among them renewals (renewals of the keys that completed), step_failures (attempts that failed), expired (sessions erased for the age of their keys), renewal_last_ms and renewal_worst_ms (the length of the last and of the longest renewal) |
 | `e2e peer not reachable for <time>, pinned card_hash=<hash>` | every minute while no record of the contact has opened for more than a minute: a contact with a new identity needs a new introduction |
 | `contact card changed, refusing: pinned card_hash=<hash>` | the stopped state |
 | `conversation ended: <cause>` | the end of the conversation before an exit |
@@ -1301,7 +1353,7 @@ directory that holds anything else (section "Client sandbox").
 
 Start order with -vault:
 
-1. The key memory policy, the dump prevention, RLIMIT_MEMLOCK of at least 212 KiB, unlimited under
+1. The key memory policy, the dump prevention, RLIMIT_MEMLOCK of at least 216 KiB, unlimited under
    lockall; the suite, the KEM of the link and the end-to-end KEM, the flags, the anchor, as above.
 2. vault.Clean removes a `<path>.tmp` that a creation killed before its link left behind, or a
    write that did not end after its link.
@@ -1477,7 +1529,7 @@ GET /status, JSON:
 |---|---|---|
 | state | string | `unpaired`, `handshaking`, `established`, `confirmed`, `stale`; `unpaired` before the pin |
 | container | string | `draft`, `written`, `unsettled` |
-| the counters of the minute line | integer | under its names: requests, puts, ..., unanswered, drain_slots, asks, answers, asks_received |
+| the counters of the minute line | integer | under its names: requests, puts, ..., unanswered, drain_slots, asks, answers, asks_received, renewals, step_failures, expired, renewal_last_ms, renewal_worst_ms |
 | round_trips | integer | the number of round trips |
 | last_round_trip_at | string | RFC 3339 UTC to the second; absent before the first round trip |
 | last_round_trip_ms | integer | the length of the last round trip, ms; absent before the first round trip |
@@ -1538,10 +1590,10 @@ bound is checked by a test under a real RLIMIT_MEMLOCK on both suites):
 |---|---|---|
 | unlock, the check of the contact | 11 | 8 |
 | init of two volumes | 20 | 17 |
-| running, written | 45 | 43 |
+| running, written | 46 | 43 |
 | running, draft, the first PUT /contact | 45 | 43 |
-| running, draft, a repeated write during the handshake | 49 | 47 |
-| the same, with the circuit being rebuilt | 52 | 47 |
+| running, draft, a repeated write during the handshake or a renewal of the keys | 50 | 47 |
+| the same, with the circuit being rebuilt | 53 | 47 |
 
 A running client includes the 23 pages of the outbox, the same whether it is empty or full; a test under
 the bound fills it and rebuilds the circuits of both sides.
@@ -1549,10 +1601,16 @@ the bound fills it and rebuilds the circuits of both sides.
 GOST is one page higher at each point of a classical KK handshake: its MixKey holds its input and its output
 at once. The hybrid KK of c25519 holds 9 pages at the initiator where the classical one holds 5 (the seed, K,
 its chaining and a message key beside ck), and 8 at the responder over the two key trees of its previous
-session, which the initiator no longer has by then; so a session takes 10 where it took 7. The last row is a
-sum of peaks: the hybrid NK handshake of the entry link holds three pages more at the initiator than the
-classical one (the seed, K and its chaining), and GOST has no KEM. The bound of 212 KiB (53 pages) is one for
-both suites, one page above that sum.
+session, which the initiator no longer has by then. In a renewal of the keys the initiator has them, and the
+same 9 pages come over them; so a session takes 11 where it took 7. The hybrid NK handshake of the entry
+link holds three pages more at the initiator than the classical one (the seed, K and its chaining), and GOST
+has no KEM. The bound of 216 KiB (54 pages) is one for both suites, one page above the last row.
+
+The rows of a repeated write are sums of peaks, not a peak seen at once: the pages of a renewal are measured
+on a session alone, and the test under the bound repeats the write only while the first handshake waits for
+its answer. The limit is one for the process: were a sum too low by more than that page, the step that asks
+for a page last would fail at the minimum limit, be it the write, the renewal, the rebuild of the circuit or
+a record; no key would lie in memory that is not locked.
 
 ## Circuit setup
 
@@ -1929,8 +1987,8 @@ before the first byte to the network. What differs is the container file of -vau
   filter, and a running conversation reaches no file of its own. Neither step can be taken back. A client
   that cannot take the second one exits with code 1.
 - Creating a container adds fsync, linkat, unlinkat and an openat with O_CREAT and O_EXCL to the list.
-  Everything else, a rebuilt circuit, locked memory and runtime/secret included, needs no call beyond the
-  list of a node.
+  Everything else, a rebuilt circuit, a renewal of the keys, locked memory and runtime/secret included,
+  needs no call beyond the list of a node.
 - On another system than Linux/amd64, and in a build with cgo, a client starts only with -sandbox off,
   or with auto, which warns.
 
@@ -2712,7 +2770,7 @@ statistical conditions and model-release limits.
 | lab/perf | one relay of the harness in a child process on pinned CPUs and a heartbeat process on the reserved CPU, snapshots of aggregated counters, processor time, load on the host CPUs, the kernel's time accounting | lab, lab/cputime, lab/metrics, relay, client, crypto, crypto/secmem, crypto/suite |
 | lab/nodeview | own child relay/client observations, isolated prediction/evaluation, bounded RAM capture, aggregate reports | lab, lab/metrics, client, conversation, crypto, crypto/secmem, e2e, internal/verify, link, mailbox, pki, relay, wire |
 | lab/metrics | scores of correlation, lag and tick lateness, AUC and its bootstrap interval, traffic multiplier and latency percentiles, rates, goodput, core-nanoseconds per cell, foreign cores by idle time and the noise verdict, foreign cores of the host from its record, the host clock window and the load mark, the stall meter of the heartbeat, timer lateness, pooled rank correlation, share of compromised chains, cell features, discriminant, KS and TV, degrees of anonymity, container area features, D1 and password search time | standard library only |
-| lab/scenario | experiments that act on the system: a recipient forging a conversation of the end-to-end layer with the production session (Genuine, Forge, Verify, a recording and injecting provider wrapper), run by `cmd/lab -set deny`; block 5 on the client container (a sample through vault and vault/profile, controls, trace, integrity, cost), run by `cmd/lab -set vault` | crypto, crypto/secmem, e2e, lab/cputime, lab/metrics, mailbox, noise, vault, vault/profile |
+| lab/scenario | experiments that act on the system: a recipient forging a conversation of the end-to-end layer with the production session (Genuine, Forge, Verify, a recording and injecting provider wrapper), run by `cmd/lab -set deny`; a copy of the session state of one client that reads on through renewals of the keys (CopyState), run by `cmd/lab -set renewal`; block 5 on the client container (a sample through vault and vault/profile, controls, trace, integrity, cost), run by `cmd/lab -set vault` | conversation, crypto, crypto/secmem, e2e, lab/cputime, lab/metrics, mailbox, noise, vault, vault/profile, wire |
 | lab/report | an empty package reserved for a report writer; today cmd/lab writes the reports | nothing yet |
 | flownet | not a Go package: the learned correlator of block 1 in Python, its training, freeze and scores in a container without a network ([flownet/README.md](../../flownet/README.md)) | the files of `cmd/lab -set flow` in shared; no code of the system |
 | web | planned: testbed dashboard ([#21](https://github.com/jimichi-org/jimichi/issues/21)); an empty package today | nothing yet |

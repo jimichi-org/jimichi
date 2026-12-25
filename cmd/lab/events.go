@@ -77,6 +77,7 @@ type eventsRow struct {
 	Suite           string `json:"suite"`
 	LinkKEM         string `json:"link_kem"`
 	E2EKEM          string `json:"e2e_kem"`
+	E2ERenew        string `json:"e2e_renew"`
 	Clients         int    `json:"clients"`
 	Hops            int    `json:"hops"`
 	RelayPeriod     string `json:"relay_period"`
@@ -332,7 +333,7 @@ func (v eventView) lingering(at, window time.Duration, seed int64) []lingerModel
 func scoreEvents(run *lab.EventsRun, condition string) eventsRow {
 	cfg := run.Config
 	row := eventsRow{
-		Level: "off", Condition: condition, Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: kemOf(""), E2EKEM: lab.E2EKEM.String(), Clients: cfg.Clients, Hops: cfg.Hops,
+		Level: "off", Condition: condition, Seed: cfg.Seed, Suite: cfg.Suite.String(), LinkKEM: kemOf(""), E2EKEM: lab.E2EKEM.String(), E2ERenew: lab.E2ERenew.String(), Clients: cfg.Clients, Hops: cfg.Hops,
 		RelayPeriod: cfg.Period.String(), PeerRate: cfg.Rate.String(), CircuitLifetime: cfg.CircuitLifetime.String(), Arrivals: cfg.Arrivals.String(),
 		Target: run.Target, Event: moment(run.At), ReadAt: run.ReadAt.Nanoseconds(), Ready: run.Ready,
 		RelayBrokenCircuits: run.Broken, RelayTimedOut: run.TimedOut, RelayExpired: run.Expired, RelayRefused: run.Refused,
@@ -435,6 +436,7 @@ type eventsSummary struct {
 	Rev        string          `json:"rev"`
 	LinkKEM    string          `json:"link_kem"`
 	E2EKEM     string          `json:"e2e_kem"`
+	E2ERenew   string          `json:"e2e_renew"`
 	Hops       int             `json:"hops"`
 	Clients    int             `json:"clients"`
 	Blocks     int             `json:"blocks"`
@@ -619,6 +621,7 @@ func summariseEvents(rows []eventsRow) eventsSummary {
 	sum := eventsSummary{Set: "events", Level: "off", CloseLagMs: []conditionLag{}, Linger: []eventsAnswers{}}
 	for _, r := range rows {
 		sum.LinkKEM, sum.E2EKEM, sum.Suite, sum.Hops, sum.Clients, sum.BaseSeed, sum.Rev = r.LinkKEM, r.E2EKEM, r.Suite, r.Hops, r.Clients, r.BaseSeed, r.Rev
+		sum.E2ERenew = renewOf(r.E2ERenew)
 		sum.Blocks = max(sum.Blocks, r.Block+1)
 	}
 	found := map[[2]string]eventsAnswers{}

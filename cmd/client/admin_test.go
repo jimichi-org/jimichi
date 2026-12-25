@@ -474,7 +474,8 @@ func TestReportLines(t *testing.T) {
 	for _, key := range []string{"put_refused=", "window_full=", "hits=", "sent=", "received=", "dummies_sent=", "dummies_received=",
 		"copies=", "late=", "lost=", "window=", "bad=", "bad_replies=", "handshakes=", "refused_handshakes=", "replayed_handshakes=",
 		"stale=", "rebuilds=", "refusals=", "outbox_dropped=", "held_dropped=", "inbox_dropped=", "unanswered=",
-		"drain_slots=", "asks=", "answers=", "asks_received="} {
+		"drain_slots=", "asks=", "answers=", "asks_received=",
+		"renewals=", "step_failures=", "expired=", "renewal_last_ms=", "renewal_worst_ms="} {
 		if !strings.Contains(b.out.String(), " "+key) {
 			t.Fatalf("no %s in %q", key, b.out.String())
 		}
@@ -517,6 +518,7 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 			nodes: strings.Join(nodes, ","), mailbox: nodes[4], admin: "127.0.0.1:9201", infoPort: "9100",
 			message: "hi", hops: 3, missing: 1, count: 0, rate: 200 * time.Millisecond,
 			jitter: 0, interval: 2 * time.Second, handshakeTimeout: time.Minute, coverPuts: true,
+			renewEvery: time.Minute,
 		}
 	}
 	if _, exit, err := checkPeer(p, suiteKEM(t, p), good()); err != nil || exit != 4 {
@@ -545,6 +547,10 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 		{"a handshake timeout of 39 periods", func(f *peerFlags) { f.handshakeTimeout = 7800 * time.Millisecond }},
 		{"a rate past a 40th of the handshake timeout", func(f *peerFlags) { f.rate = 1501 * time.Millisecond }},
 		{"no handshake timeout", func(f *peerFlags) { f.handshakeTimeout = 0 }},
+		{"a pause of less than 10 s", func(f *peerFlags) { f.renewEvery = 10*time.Second - 1 }},
+		{"a pause of more than 10 min", func(f *peerFlags) { f.renewEvery = 10*time.Minute + 1 }},
+		{"a negative pause", func(f *peerFlags) { f.renewEvery = -time.Minute }},
+		{"a pause of less than 40 periods", func(f *peerFlags) { f.rate, f.renewEvery = 500*time.Millisecond, 20*time.Second-1 }},
 		{"a drain slot every 2 requests", func(f *peerFlags) { f.drainEvery = 2 }},
 		{"a drain slot every 5 requests", func(f *peerFlags) { f.drainEvery = 5 }},
 		{"a negative drain period", func(f *peerFlags) { f.drainEvery = -4 }},
@@ -567,7 +573,13 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 		func(f *peerFlags) {
 			f.rate, f.jitter = conversation.MinRate(conversation.DefaultReplyTimeout), time.Millisecond
 		},
-		func(f *peerFlags) { f.rate, f.handshakeTimeout = 3*time.Second, 2*time.Minute },
+		func(f *peerFlags) {
+			f.rate, f.handshakeTimeout, f.renewEvery = 3*time.Second, 2*time.Minute, 2*time.Minute
+		},
+		func(f *peerFlags) { f.rate, f.renewEvery = 500*time.Millisecond, 20*time.Second },
+		func(f *peerFlags) { f.renewEvery = 0 },
+		func(f *peerFlags) { f.renewEvery = 10 * time.Second },
+		func(f *peerFlags) { f.renewEvery = 10 * time.Minute },
 		func(f *peerFlags) { f.rate = 1500 * time.Millisecond },
 		func(f *peerFlags) { f.handshakeTimeout = 8 * time.Second },
 		func(f *peerFlags) { f.fixed, f.mailbox = true, nodes[2] },
@@ -599,6 +611,15 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 	if _, _, err := checkPeer(p, e2e.KEMNone, short); err != nil {
 		t.Errorf("a short handshake timeout without a KEM: %v", err)
 	}
+	// without a KEM the default pause of 60 s fits up to the longest period
+	short.rate, short.renewEvery = 3*time.Second, 60*time.Second
+	if _, _, err := checkPeer(p, e2e.KEMNone, short); err != nil {
+		t.Errorf("the default pause at the longest period: %v", err)
+	}
+	short.renewEvery--
+	if _, _, err := checkPeer(p, e2e.KEMNone, short); err == nil || err.Error() != "-renew-every 59.999999999s: want 0 or at least 1m0s for -rate 3s with -e2e-kem none" {
+		t.Errorf("a pause of less than 20 periods: %v", err)
+	}
 	long.rate, long.e2eKEM, long.handshakeTimeout = 200*time.Millisecond, "suite", 7*time.Second
 	out = logBuffer{}
 	if set, code := prelude(long, log.New(&out, "", 0)); set != nil || code != 2 ||
@@ -614,19 +635,19 @@ func TestPeerFlagsAreCheckedBeforeTheNetwork(t *testing.T) {
 	}
 }
 
-// the design sets 212 KiB, 53 pages of 4 KiB: 23 of the outbox, 256 x 368 bytes,
-// and 30 of the keys. A client at its peak locks about 22 for keys, 20 on GOST;
-// with -vault 26 while its container waits for the write, 24 on GOST; on c25519
-// the hybrid link handshake of a rebuild adds 3 to its 26, and one is left over
-func TestPeerMemlockMinimumIs212KiB(t *testing.T) {
-	if minPeerMemlock != 217088 {
-		t.Fatalf("minPeerMemlock is %d bytes, want 212 KiB", minPeerMemlock)
+// the design sets 216 KiB, 54 pages of 4 KiB: 23 of the outbox, 256 x 368 bytes,
+// and 31 of the keys. A client at its peak locks about 23 for keys, 20 on GOST;
+// with -vault 27 while its container waits for the write, 24 on GOST; on c25519
+// the hybrid link handshake of a rebuild adds 3 to its 27, and one is left over
+func TestPeerMemlockMinimumIs216KiB(t *testing.T) {
+	if minPeerMemlock != 221184 {
+		t.Fatalf("minPeerMemlock is %d bytes, want 216 KiB", minPeerMemlock)
 	}
-	if err := memlockFits(217088, minPeerMemlock); err != nil {
-		t.Fatalf("a limit of 212 KiB refused: %v", err)
+	if err := memlockFits(221184, minPeerMemlock); err != nil {
+		t.Fatalf("a limit of 216 KiB refused: %v", err)
 	}
-	err := memlockFits(217087, minPeerMemlock)
-	if err == nil || err.Error() != "RLIMIT_MEMLOCK is 217087 bytes, need at least 217088 to lock key pages" {
+	err := memlockFits(221183, minPeerMemlock)
+	if err == nil || err.Error() != "RLIMIT_MEMLOCK is 221183 bytes, need at least 221184 to lock key pages" {
 		t.Fatalf("a limit one byte short: %v", err)
 	}
 }

@@ -1074,6 +1074,10 @@ func startRelayAt(host string, provider jcrypto.CryptoProvider, period time.Dura
 // one, and rows stay comparable with them only on the same handshake
 const E2EKEM = e2e.KEMNone
 
+// E2ERenew of the clients of the conversation and events runs, for the same
+// reason: none renews its keys
+const E2ERenew time.Duration = 0
+
 // the relay's own clock, delay and link KEM; a zero kem is the classical link
 type nodeTiming struct {
 	period, delay time.Duration

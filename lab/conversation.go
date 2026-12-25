@@ -416,6 +416,7 @@ func executeConversation(cfg Config) (*Run, error) {
 			Dial:      dial,
 			Rate:      s.rate,
 			CoverPuts: cv.CoverPuts,
+			Session:   e2e.Options{RenewEvery: E2ERenew},
 			Events: func(ev conversation.Event) {
 				at := since()
 				s.mu.Lock()

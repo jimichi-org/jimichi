@@ -48,10 +48,16 @@ type silentCase struct {
 	beat, ini, resp time.Duration
 	// what the mirror, the connection and the setup of a new circuit take
 	build time.Duration
+	// the pause between renewals of the keys, 0 for none
+	renew time.Duration
 }
 
 func (c silentCase) String() string {
-	return fmt.Sprintf("%s/%v/%v silent x%d/%v and %v/built in %v", c.state, c.put, c.who, c.circuits, c.ini, c.resp, c.build)
+	name := fmt.Sprintf("%s/%v/%v silent x%d/%v and %v/built in %v", c.state, c.put, c.who, c.circuits, c.ini, c.resp, c.build)
+	if c.renew > 0 {
+		name += fmt.Sprintf("/renewed every %v", c.renew)
+	}
+	return name
 }
 
 func (n *testNet) silentPair(t testing.TB, c silentCase) (ini, resp *testPeer) {
@@ -59,7 +65,7 @@ func (n *testNet) silentPair(t testing.TB, c silentCase) (ini, resp *testPeer) {
 	change := func(rate time.Duration) func(*Config) {
 		return func(x *Config) {
 			x.Rate, x.CoverPuts, x.DrainEvery = rate, c.put.cover, c.put.every
-			x.Outbox, x.Inbox = 1<<10, 1<<12
+			x.Outbox, x.Inbox, x.Session.RenewEvery = 1<<10, 1<<12, c.renew
 		}
 	}
 	pi, pr := parties(t, n.p)
@@ -224,7 +230,7 @@ func TestSilentCircuitsKeepTheSession(t *testing.T) {
 		for _, c := range circuits {
 			for _, put := range covers {
 				for _, who := range []side{silentInitiator, silentResponder, silentBoth} {
-					out = append(out, silentCase{"calm", put, who, c, beat, rate, rate, build})
+					out = append(out, silentCase{"calm", put, who, c, beat, rate, rate, build, 0})
 				}
 			}
 		}
@@ -243,7 +249,7 @@ func TestSilentCircuitsKeepTheSession(t *testing.T) {
 					case (state == "confirming" || state == "answer") && who != silentInitiator, state == "ask" && who != silentResponder:
 						continue
 					}
-					out = append(out, silentCase{state, put, who, 12, beat, rate, rate, build})
+					out = append(out, silentCase{state, put, who, 12, beat, rate, rate, build, 0})
 				}
 			}
 		}
@@ -255,10 +261,10 @@ func TestSilentCircuitsKeepTheSession(t *testing.T) {
 		for _, put := range covers {
 			for _, who := range []side{silentInitiator, silentResponder} {
 				out = append(out,
-					silentCase{"calm", put, who, circuits, 50 * time.Millisecond, 50 * time.Millisecond, 200 * time.Millisecond, 0},
-					silentCase{"calm", put, who, circuits, 50 * time.Millisecond, 200 * time.Millisecond, 50 * time.Millisecond, 0},
-					silentCase{"calm", put, who, circuits, time.Second, time.Second, longestRate, 28 * time.Second},
-					silentCase{"calm", put, who, circuits, time.Second, longestRate, time.Second, 28 * time.Second})
+					silentCase{"calm", put, who, circuits, 50 * time.Millisecond, 50 * time.Millisecond, 200 * time.Millisecond, 0, 0},
+					silentCase{"calm", put, who, circuits, 50 * time.Millisecond, 200 * time.Millisecond, 50 * time.Millisecond, 0, 0},
+					silentCase{"calm", put, who, circuits, time.Second, time.Second, longestRate, 28 * time.Second, 0},
+					silentCase{"calm", put, who, circuits, time.Second, longestRate, time.Second, 28 * time.Second, 0})
 			}
 		}
 		return out
@@ -669,6 +675,7 @@ type randomSilence struct {
 	cover bool
 	rate  time.Duration
 	seed  int64
+	renew time.Duration
 	spoil func(pr *testPeer, reply []byte)
 }
 
@@ -680,6 +687,7 @@ func (r randomSilence) run(t *testing.T, p jcrypto.CryptoProvider) (handed, miss
 	pi, pr := parties(t, p)
 	change := func(x *Config) {
 		x.Rate, x.CoverPuts, x.Outbox, x.Inbox = r.rate, r.cover, 1<<10, 1<<12
+		x.Session.RenewEvery = r.renew
 	}
 	trip := 1 + rnd.Intn(n.steps(450*time.Millisecond)+1)
 	ini, resp := n.join("initiator", pi, trip, trip, change), n.join("responder", pr, trip, trip, change)
@@ -760,7 +768,7 @@ func (r randomSilence) run(t *testing.T, p jcrypto.CryptoProvider) (handed, miss
 	}
 	if r.spoil == nil {
 		for _, x := range peers {
-			if s := x.session(); s.Stale+s.Window+s.Bad != 0 || s.Handshakes != 1 {
+			if s := x.session(); s.Stale+s.Window+s.Bad+s.StepFailures != 0 || s.Handshakes != 1 || (r.renew > 0) != (s.Renewals > 0) {
 				t.Errorf("%s after %d silences: %+v", x.name, silences, s)
 			}
 		}
@@ -827,7 +835,7 @@ func TestTheRandomSilencesCatchAWindow(t *testing.T) {
 
 // 20 minutes of silent circuits are about 109 of them, 13 stale bounds long
 func TestTwentyMinutesOfSilence(t *testing.T) {
-	c := silentCase{"calm", putting{cover: true}, silentResponder, 109, testRate, testRate, testRate, 0}
+	c := silentCase{"calm", putting{cover: true}, silentResponder, 109, testRate, testRate, testRate, 0, 0}
 	c.run(t, c25519(t))
 	if !testing.Short() && !underRace {
 		c.run(t, mustSuite(t, jcrypto.SuiteGOST))

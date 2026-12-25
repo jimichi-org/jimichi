@@ -50,6 +50,7 @@ func TestStreamsKeepTheirValues(t *testing.T) {
 		{"arrivals", StreamArrivals, 33},
 		{"events", StreamEvents, 34}, {"event view", StreamEventView, 35}, {"event linger", StreamEventLinger, 36},
 		{"flow permute", StreamFlowPermute, 37}, {"flow names", StreamFlowNames, 38}, {"flow plant", StreamFlowPlant, 39},
+		{"state copies", StreamStateCopies, 40},
 	} {
 		if c.got != c.want {
 			t.Errorf("stream %s is %d, want %d", c.name, c.got, c.want)

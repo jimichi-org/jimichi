@@ -1,0 +1,74 @@
+(* a classical renewal of the keys of package e2e under the eyes of an attacker
+   that holds the keys of the session and both identity keys, and from then on
+   only reads; run with -lib primitives -lib kk. The one protection it rests on is
+   the token ee *)
+
+free net: channel.
+(* what the attacker sees of a message and cannot change *)
+free wire: channel [private].
+free roster: channel [private].
+
+(* a card with the session and the attempt beside it *)
+fun within(bitstring, bitstring, number): bitstring [data].
+
+event SentToReader(bitstring).
+
+(* reader-secrecy: it opens nothing after the renewal *)
+query m: bitstring; event(SentToReader(m)) && attacker(m).
+
+(* reach-reader: must be false, both sides send under the new keys *)
+query m, k: bitstring; event(SentToReader(m)) && event(SentToReader(k)) && m <> k.
+
+(* every message arrives as it was sent *)
+let passes(m: bitstring) = out(net, m) | out(wire, m).
+
+let readI(s: scalar, own: bitstring, sI: bitstring) =
+  in(roster, peer: bitstring); in(net, sid: bitstring);
+  let card(queue, sR) = peer in
+  if sR <> sI then
+  new e: scalar; new m: bitstring;
+  let eI = public(e) in
+  let bytes(PR, howS) = sR in
+  let h1 = afterKK1(within(own, sid, zero), within(peer, sid, zero), sI, sR, eI) in
+  let zES = dh(PR, e) in
+  let zSS = dh(PR, s) in
+  ( passes((kk1, eI, seal(messageKey(ckKK1(zES, zSS, h1), h1), zeroNonce, h1, zeroes)))
+  | ( in(wire, (=kk2, eR: bitstring, c2: bitstring));
+      let bytes(ER, howE) = eR in
+      let h2 = hashKK2(h1, eR) in
+      let ck = ckKK2(zES, zSS, dh(ER, e), dh(ER, s), h2) in
+      if open(messageKey(ck, h2), zeroNonce, h2, c2) = zeroes then
+      event SentToReader(m);
+      passes(record(splitI2R(ck, hashEnd(h2)), i2r, zero, m)) ) ).
+
+let readR(s: scalar, own: bitstring, sR: bitstring) =
+  in(roster, peer: bitstring); in(net, sid: bitstring);
+  let card(queue, sI) = peer in
+  if sI <> sR then
+  new e: scalar; new m: bitstring;
+  let eR = public(e) in
+  let bytes(PI, howS) = sI in
+  in(wire, (=kk1, eI: bitstring, c1: bitstring));
+  let bytes(EI, howE) = eI in
+  let h1 = afterKK1(within(peer, sid, zero), within(own, sid, zero), sI, sR, eI) in
+  let zES = dh(EI, s) in
+  let zSS = dh(PI, s) in
+  if open(messageKey(ckKK1(zES, zSS, h1), h1), zeroNonce, h1, c1) = zeroes then
+  let h2 = hashKK2(h1, eR) in
+  let ck = ckKK2(zES, zSS, dh(EI, e), dh(PI, e), h2) in
+  let next = hashEnd(h2) in
+  ( passes((kk2, eR, seal(messageKey(ck, h2), zeroNonce, h2, zeroes)))
+  | ( in(wire, (=data, =zero, r: bitstring));
+      let x = open(recordKey(splitI2R(ck, next), i2r, zero), zeroNonce, recordAD(zero), r) in
+      event SentToReader(m);
+      passes(record(splitR2I(ck, next), r2i, zero, m)) ) ).
+
+let identity() =
+  new s: scalar; new queue: bitstring;
+  let S = public(s) in
+  let own = card(queue, S) in
+  out(net, own);
+  out(net, s);
+  ( !readI(s, own, S) | !readR(s, own, S) | !out(roster, own) ).
+
+process !identity()

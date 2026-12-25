@@ -1,0 +1,146 @@
+(* a classical renewal of the keys of package e2e: the KK handshake once more
+   inside a session, run with -lib primitives -lib kk. The attacker holds the keys
+   of the session it renews, so the parts it sends in dummies are plain messages of
+   the network here, and those keys are left out *)
+
+(* protections of the renewal, each one removed in a run of its own by run.sh *)
+letfun with_session_in_prologue = true.
+letfun with_attempt_in_prologue = true.
+letfun with_switch_on_record = true.
+
+free net: channel.
+
+(* a card with the session and the attempt beside it *)
+fun within(bitstring, bitstring, number): bitstring [data].
+const noSession: bitstring.
+letfun bound(c: bitstring, sid: bitstring, t: number) =
+  within(c, (if with_session_in_prologue then sid else noSession), (if with_attempt_in_prologue then t else zero)).
+
+event Honest(point).
+event Leaked(point).
+event Attempt(bitstring, direction, bitstring, number).
+(* the cards, the session, the attempt, then what the attempt gave *)
+event Started(bitstring, bitstring, bitstring, number, bitstring).
+event Taken(bitstring, bitstring, point, point, bitstring, number, bitstring).
+event Answered(bitstring, bitstring, bitstring, number, bitstring, key, key).
+event Switched(bitstring, bitstring, point, bitstring, number, bitstring, key, key).
+event Adopted(bitstring, bitstring, point, bitstring, number, bitstring, key, key).
+event Sent(point, bitstring).
+event Sealed(bitstring, direction, bitstring).
+event Opened(point, bitstring, direction, bitstring).
+
+(* a side holds a session once and is done with the number of an attempt once *)
+restriction a, b, sid: bitstring, d: direction, t: number;
+  event(Attempt(a, d, sid, t)) && event(Attempt(b, d, sid, t)) ==> a = b.
+
+(* renewed-secrecy: a record under the new keys stays secret from a holder of the old
+   ones that changes whatever it likes, unless it has the identity key of the
+   peer; the identity keys taken after the renewal do not help *)
+query P: point, m: bitstring;
+  event(Sent(P, m)) && event(Honest(P)) && attacker(m) phase 1 ==> event(Leaked(P)).
+
+(* switch-authentic: the initiator goes over to keys the responder made for the same
+   session and attempt *)
+query cI, cR, sid, next: bitstring, P: point, t: number, k, k2: key;
+  inj-event(Switched(cI, cR, P, sid, t, next, k, k2)) && event(Honest(P))
+    ==> inj-event(Answered(cI, cR, sid, t, next, k, k2)) || event(Leaked(P)).
+
+(* adopt-authentic: the responder goes over only after the initiator has *)
+query cI, cR, sid, next: bitstring, P, Q: point, t: number, k, k2: key;
+  inj-event(Adopted(cI, cR, P, sid, t, next, k, k2)) && event(Honest(P))
+    ==> inj-event(Switched(cI, cR, Q, sid, t, next, k, k2)) || event(Leaked(P)).
+
+(* attempt-fresh: a first message is taken once, in the session and the attempt
+   it was made for *)
+query cI, cR, sid, e: bitstring, P, Q: point, t: number;
+  inj-event(Taken(cI, cR, P, Q, sid, t, e)) && event(Honest(P))
+    ==> inj-event(Started(cI, cR, sid, t, e)) || event(Leaked(P)) || event(Leaked(Q)).
+
+(* record-authentic *)
+query next, m: bitstring, P: point, d: direction;
+  inj-event(Opened(P, next, d, m)) && event(Honest(P))
+    ==> inj-event(Sealed(next, d, m)) || event(Leaked(P)).
+
+(* reach-adopted: must be false, two honest parties finish a renewal *)
+query cI, cR, sid, next, m: bitstring, P, Q: point, t: number, k, k2: key;
+  event(Adopted(cI, cR, P, sid, t, next, k, k2)) && event(Honest(P))
+  && event(Opened(Q, next, r2i, m)) && event(Honest(Q)) ==> false.
+
+let initiator(s: scalar, own: bitstring, sI: bitstring) =
+  new e: scalar; new id: bitstring;
+  let eI = public(e) in
+  out(net, eI);
+  in(net, (peer: bitstring, sid: bitstring, t: number));
+  let card(queue, sR) = peer in
+  if sR <> sI then
+  event Attempt(id, i2r, sid, t);
+  new m[peer]: bitstring;
+  let bytes(PR, howS) = sR in
+  let h1 = afterKK1(bound(own, sid, t), bound(peer, sid, t), sI, sR, eI) in
+  let zES = dh(PR, e) in
+  let zSS = dh(PR, s) in
+  event Started(own, peer, sid, t, eI);
+  out(net, (kk1, eI, seal(messageKey(ckKK1(zES, zSS, h1), h1), zeroNonce, h1, zeroes)));
+  in(net, (=kk2, eR: bitstring, c2: bitstring));
+  let bytes(ER, howE) = eR in
+  let h2 = hashKK2(h1, eR) in
+  let ck = ckKK2(zES, zSS, dh(ER, e), dh(ER, s), h2) in
+  if open(messageKey(ck, h2), zeroNonce, h2, c2) = zeroes then
+  let next = hashEnd(h2) in
+  let send = splitI2R(ck, next) in
+  let recv = splitR2I(ck, next) in
+  event Switched(own, peer, PR, sid, t, next, send, recv);
+  event Sent(PR, m); event Sealed(next, i2r, m);
+  out(net, record(send, i2r, zero, m));
+  in(net, (=data, =zero, r: bitstring));
+  let x = open(recordKey(recv, r2i, zero), zeroNonce, recordAD(zero), r) in
+  event Opened(PR, next, r2i, x).
+
+let responderSends(PI: point, next: bitstring, send: key, m: bitstring) =
+  event Sent(PI, m); event Sealed(next, r2i, m);
+  out(net, record(send, r2i, zero, m)).
+
+(* the responder is done with an attempt once its message opened *)
+let responder(s: scalar, own: bitstring, sR: bitstring) =
+  new e: scalar; new id: bitstring;
+  let eR = public(e) in
+  out(net, eR);
+  in(net, (peer: bitstring, sid: bitstring, t: number));
+  let card(queue, sI) = peer in
+  if sI <> sR then
+  event Attempt(id, r2i, sid, t);
+  new m[peer]: bitstring;
+  let bytes(PI, howS) = sI in
+  in(net, (=kk1, eI: bitstring, c1: bitstring));
+  let bytes(EI, howE) = eI in
+  let h1 = afterKK1(bound(peer, sid, t), bound(own, sid, t), sI, sR, eI) in
+  let zES = dh(EI, s) in
+  let zSS = dh(PI, s) in
+  if open(messageKey(ckKK1(zES, zSS, h1), h1), zeroNonce, h1, c1) = zeroes then
+  event Taken(peer, own, PI, dh(base, s), sid, t, eI);
+  let h2 = hashKK2(h1, eR) in
+  let ck = ckKK2(zES, zSS, dh(EI, e), dh(PI, e), h2) in
+  let next = hashEnd(h2) in
+  let recv = splitI2R(ck, next) in
+  let send = splitR2I(ck, next) in
+  event Answered(peer, own, sid, t, next, recv, send);
+  out(net, (kk2, eR, seal(messageKey(ck, h2), zeroNonce, h2, zeroes)));
+  ( ( if with_switch_on_record then 0 else responderSends(PI, next, send, m) )
+  | ( in(net, (=data, =zero, r: bitstring));
+      let x = open(recordKey(recv, i2r, zero), zeroNonce, recordAD(zero), r) in
+      event Adopted(peer, own, PI, sid, t, next, recv, send);
+      event Opened(PI, next, i2r, x);
+      if with_switch_on_record then responderSends(PI, next, send, m) ) ).
+
+let identity() =
+  new s: scalar; new queue: bitstring;
+  let S = public(s) in
+  let own = card(queue, S) in
+  event Honest(dh(base, s));
+  out(net, own);
+  ( !initiator(s, own, S)
+  | !responder(s, own, S)
+  | ( event Leaked(dh(base, s)); out(net, s) )
+  | ( phase 1; out(net, s) ) ).
+
+process !identity()

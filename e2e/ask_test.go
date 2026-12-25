@@ -7,24 +7,25 @@ import (
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 )
 
+// every byte of flags with the lengths around the bounds of each kind of record
 func TestParseInnerFlags(t *testing.T) {
-	for _, c := range []struct {
-		flags          byte
-		ok, dummy, ask bool
-	}{
-		{0x00, true, false, false},
-		{0x01, true, true, false},
-		{0x02, false, false, false},
-		{0x03, true, true, true},
-		{0x04, false, false, false},
-		{0x05, false, false, false},
-		{0x80, false, false, false},
-	} {
-		inner := make([]byte, InnerSize)
-		inner[0] = c.flags
-		_, dummy, ask, ok := parseInner(inner)
-		if ok != c.ok || dummy != c.dummy || ask != c.ask {
-			t.Fatalf("flags %02x: ok %v dummy %v ask %v, want %v %v %v", c.flags, ok, dummy, ask, c.ok, c.dummy, c.ask)
+	takes := map[byte]func(n int) bool{
+		0x00: func(n int) bool { return n <= MaxBody },
+		0x01: func(n int) bool { return n == 0 },
+		0x03: func(n int) bool { return n == 0 },
+		0x05: func(n int) bool { return n >= 6 && n <= MaxBody },
+	}
+	for flags := range 256 {
+		for _, n := range []int{0, 1, 5, 6, 185, 367, 368, 369, 65535} {
+			inner := rawInner(byte(flags), n, nil, 0)
+			body, got, ok := parseInner(inner)
+			rule := takes[byte(flags)]
+			if want := rule != nil && rule(n); ok != want {
+				t.Fatalf("flags %02x with length %d: taken %v, want %v", flags, n, ok, want)
+			}
+			if ok && (got != byte(flags) || len(body) != n) {
+				t.Fatalf("flags %02x with length %d came out as %02x and %d bytes", flags, n, got, len(body))
+			}
 		}
 	}
 }

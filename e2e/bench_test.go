@@ -3,6 +3,7 @@ package e2e
 import (
 	"slices"
 	"testing"
+	"time"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 )
@@ -39,10 +40,66 @@ func BenchmarkKK(b *testing.B) {
 			resp.Close()
 		}
 	}
+	eachKEMB(b, "", run)
+}
+
+// the leaves the bench set of cmd/lab pairs by suite and by KEM
+func eachKEMB(b *testing.B, name string, run func(b *testing.B, p jcrypto.CryptoProvider)) {
 	c25519 := mustSuite(b, jcrypto.SuiteC25519)
-	b.Run("c25519/kem=none", func(b *testing.B) { run(b, withoutKEM{c25519}) })
-	b.Run("c25519/kem=mlkem1024", func(b *testing.B) { run(b, c25519) })
-	b.Run("gost/kem=none", func(b *testing.B) { run(b, mustSuite(b, jcrypto.SuiteGOST)) })
+	b.Run("c25519/"+name+"kem=none", func(b *testing.B) { run(b, withoutKEM{c25519}) })
+	b.Run("c25519/"+name+"kem=mlkem1024", func(b *testing.B) { run(b, c25519) })
+	b.Run("gost/"+name+"kem=none", func(b *testing.B) { run(b, mustSuite(b, jcrypto.SuiteGOST)) })
+}
+
+// one piece of a renewal, each on a tick of its own after the request went out:
+// the initiator starts it, the responder answers, the initiator finishes. The two
+// last cut both trees to the record number, so they are means over the numbers
+func BenchmarkRenew(b *testing.B) {
+	for at, name := range []string{"start", "answer", "finish"} {
+		eachKEMB(b, name+"/", func(b *testing.B, p jcrypto.CryptoProvider) {
+			clock := newClock()
+			opt := Options{RenewEvery: time.Minute, Now: clock.Now}
+			idI, idR := identities(b, p, p)
+			ini, resp := newSession(b, p, idI, idR.Card(), opt), newSession(b, p, idR, idI.Card(), opt)
+			(&pair{idI: idI, idR: idR, ini: ini, resp: resp}).handshake(b)
+			dummy := func(from, to *Session) {
+				rec, err := from.SealDummy()
+				if err != nil {
+					b.Fatal(err)
+				}
+				mustReceive(b, to, rec, EventDummy)
+			}
+			dummy(ini, resp)
+			dummy(resp, ini)
+			parts := stepCount(ini.renewalSize())
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				clock.Add(time.Minute)
+				for k, piece := range []struct{ by, to *Session }{{ini, resp}, {resp, ini}, {ini, resp}} {
+					if k == at {
+						b.StartTimer()
+					}
+					piece.by.Renew()
+					if k == at {
+						b.StopTimer()
+					}
+					if k < 2 {
+						for range parts {
+							dummy(piece.by, piece.to)
+						}
+					}
+				}
+				dummy(ini, resp)
+				dummy(resp, ini)
+				b.StartTimer()
+			}
+			b.StopTimer()
+			if a, q := ini.Stats(), resp.Stats(); a.Renewals != uint64(b.N) || q.Renewals != uint64(b.N) || a.StepFailures+q.StepFailures != 0 {
+				b.Fatalf("%d renewals: %+v %+v", b.N, a, q)
+			}
+		})
+	}
 }
 
 // one received part of the hybrid handshake at the responder: a stranger's, one

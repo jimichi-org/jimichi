@@ -59,6 +59,8 @@ const (
 	StreamFlowPermute
 	StreamFlowNames
 	StreamFlowPlant
+	// the moments of the copies in the renewal set of cmd/lab
+	StreamStateCopies
 )
 
 // Derive mixes the parts into the seed with splitmix64, so neighbouring seeds,
