@@ -2,6 +2,7 @@ package memscan
 
 import (
 	"encoding/binary"
+	"runtime/debug"
 	"testing"
 )
 
@@ -94,6 +95,8 @@ func TestSpreadKeepsDeadFrames(t *testing.T) {
 	if !Available {
 		t.Skip("the scan needs linux without the race detector")
 	}
+	// a collection shrinks the parked stacks, and what it frees is written over
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	s := NewSecret(16)
 	release := Spread(func() { leave(s) })
 	n := count(t, s)
