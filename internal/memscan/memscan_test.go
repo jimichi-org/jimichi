@@ -64,6 +64,19 @@ func TestCountOfKnownCopies(t *testing.T) {
 	if n := count(t, s); n != 0 {
 		t.Fatalf("%d pieces after the copy was cleared", n)
 	}
+	// a ninth byte that is zero: whole, still 9 pieces; with the second half
+	// cleared, offset 0 (bytes 0-7) and offset 1 (bytes 1-8) are intact, so 2
+	s = distinctSecret(16)
+	s.masked[8] = s.mask[8]
+	s.Put(kept[5:21])
+	if n := count(t, s); n != 9 {
+		t.Fatalf("a whole copy with a zero byte counts %d, want 9", n)
+	}
+	clear(kept[13:21])
+	if n := count(t, s); n != 2 {
+		t.Fatalf("half a copy with a zero byte counts %d, want 2", n)
+	}
+	clear(kept)
 }
 
 //go:noinline
