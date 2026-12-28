@@ -308,13 +308,14 @@ ASCII("jimichi/link/v1/<suite>/<nn|nk|kk>") || 00 || wire.Version:u8
 || 02 || identityRLength:u16be || identityR
 ```
 
-The header starts with the link version, 04 classical or 05 hybrid. NN has no identities; NK has no
-initiator identity. Both endpoints must agree on each identity's presence and bytes. Key-only NK requires
-an empty responder identity on both sides; key-only KK requires both identities empty. No negotiation,
-omission or anonymous retry occurs. Protected command paths supply verified descriptor identities. Static
-keys enter as premessages, initiator first. The roster selector is transcript-bound but is not itself
-authentication. A first KK flight is replayable and forgeable after responder-static compromise; it is
-not fresh-initiator proof. `DHStatic` borrows the static owner until completion.
+The header starts with the link version, 06 classical or 07 hybrid. NN has no identities; NK has no
+initiator identity. Both endpoints must agree on each identity's presence and bytes. Key-only NK requires an
+empty responder identity on both sides; key-only KK requires both identities empty. No negotiation, omission
+or anonymous retry occurs. Protected command paths supply verified descriptor identities. Static keys enter
+as premessages, initiator first. The roster selector is transcript-bound but is not itself authentication. A
+first KK flight can be copied, which a node refuses while it remembers the original, and forged after
+responder-static compromise; it is not fresh-initiator proof. `DHStatic` borrows the static owner until
+completion.
 
 ### Formulas
 
@@ -391,7 +392,8 @@ uses `NoiseKDF2(ck, nil)` and creates both direction AEADs transactionally. Tran
 nonce 0 with zero prefix and LE64 counter. The responder cannot send before authenticating the
 initiator's first transport frame, including padding. Its early write returns `ErrUnconfirmed`.
 The second handshake flight confirms the responder to the initiator. No extra flight is added.
-The hybrid patterns, the default on c25519, add the KEM tokens: "Hybrid link handshake".
+The hybrid patterns, the default on c25519, add the KEM tokens: "Hybrid link handshake". The first message
+of NK and KK goes inside a message of the pattern N: "Envelope of the first message".
 
 The key pair check, exchange `relay/keycheck`: the node generates a one-time pair and, under a
 context made of the public key being checked and the one-time public key, agrees a secret from
@@ -410,7 +412,9 @@ End-to-end layer: the classical handshake runs through noise with the `noise/...
 through the production profile of noise, as the link does, with the exchange `e2e/kkhfs` as the prologue and
 `e2e/part/key` for the key of the tags (section "Hybrid KK handshake"); e2e derives the nodes of the key
 tree under the context `e2e/tree`, one context for both children of a node, and the record key under
-`e2e/step` (section "Hash ratchet"). The name `e2e/step/next` is withdrawn and not used again.
+`e2e/step` (section "Hash ratchet"). A renewal of the keys is the same two handshakes under names of its
+own: the exchange `noise/e2e/kk/renew` and the prologue of the exchange `e2e/kkhfs/renew` (section "Renewal of
+the keys"); it adds no DeriveKey label. The name `e2e/step/next` is withdrawn and not used again.
 
 Client container (section "Container"): only vault calls DerivePair and PasswordKey. The
 exchanges `vault/password` (the password stretch), `vault/volume` (the volume key), `vault/block`
@@ -424,7 +428,7 @@ or PasswordKey, and the source checks of noise, e2e and conversation hold this.
 - The scheme version (now `v2`) changes with any change to the transcript layout, to the
   formulas, or to the name or size of an existing purpose. Versions are not compatible with each
   other, and there is no version negotiation: nodes and clients are updated together. KDF
-  version v2 is separate from the link handshake version (0x04 classical, 0x05 hybrid); the cell
+  version v2 is separate from the link handshake version (6 classical, 7 hybrid); the cell
   version byte (wire.Version) does not change with the handshake.
 - A new purpose does not change the version: it adds a row to the label table and a golden
   vector in crypto/providertest.
@@ -444,21 +448,24 @@ or PasswordKey, and the source checks of noise, e2e and conversation hold this.
   separate Python implementation of both suites, with Streebog, Kuznyechik, MGM and VKO written from
   the standards, has since given the same values. Its Streebog tables and curve parameters are those
   of gogost, held by the examples of the standards. e2e/hybrid_vectors_test.go pins the hybrid
-  handshake of c25519, computed in Python as well.
+  handshake of c25519, computed in Python as well. The vectors in e2e/renew_test.go pin the renewal of the
+  keys on both suites and with the KEM, from the same implementation.
 - The same implementation gave the whole messages of the link (link/testdata/link.json) and of the setup
   and data cells on every link of a circuit (wire/testdata/chain.json), on both suites. The formats and
   the list of all vectors are in [PROTOCOL](PROTOCOL.md).
 - Symbolic ProVerif models in formal/ ([formal/README.md](../../formal/README.md)) describe the
-  circuit setup with its tag cache and onion key epochs, the classical KK handshake with the ratchet,
-  deniability, the hybrid KK handshake and the key tree of a direction. A change to the setup transcript
-  or keys, the tag cache, the rotation of the onion key, the tokens, prologue or Split of either KK
-  handshake, the KEM step, the key tree or the confirmation of the responder updates the model first,
-  and `make formal` must pass: every property with all protections, and every protection taken out on
-  its own breaks its properties (ee and MixKey(K), for which the KEM and DH stand in, are taken out with
-  the other one given to the adversary as well). One change went in before its model, as an exception
-  to this rule: the classical models still derive the record keys from a hash chain; the tree has a
-  model of its own, at depth 3. Of the hybrid handshake the five tagged parts and the agreement of the
-  two sides on the transcript are not modelled, and `make formal` says nothing about them.
+  circuit setup with its tag cache and onion key epochs, the classical KK handshake with the ratchet, the
+  classical renewal of its keys, deniability, the hybrid KK handshake and the key tree of a direction. A
+  change to the setup transcript or keys, the tag cache, the rotation of the onion key, the tokens,
+  prologue or Split of either KK handshake or of a renewal, the KEM step, the key tree or the confirmation
+  of the responder updates the model first, and `make formal` must pass: every property with all
+  protections, and every protection taken out on its own breaks its properties (ee and MixKey(K), for which
+  the KEM and DH stand in, are taken out with the other one given to the adversary as well). Two changes
+  went in before their models, as exceptions to this rule: the classical models, that of the renewal
+  included, still derive the record keys from a hash chain, and the tree has a model of its own, at depth
+  3; the renewal of the hybrid handshake has no model. Nor are the five tagged parts of the hybrid
+  handshake and the agreement of its two sides on the transcript modelled, and `make formal` says nothing
+  about these three.
 - The derivation `pair/1` and the cost `password/1` are fixed: another pair derivation or another
   cost gets a new purpose (`pair/2`, `password/2`), not a new scheme version.
 - The DerivePair vectors (both suites: th, priv, pub; in the internal tests also the unclamped raw
@@ -529,6 +536,11 @@ all wrap crypto.ErrLimit, so a caller tests for that one with errors.Is.
   190 ms gives 454 736 cells and one of 5 ms gives 17 280 000, while 2^27 is 134 217 728: more than 1553
   cells a second without a pause for all 24 h. The limit of a hop comes before that of a link as long as
   the link carries less padding than cells.
+- The end-to-end session is not in the table and needs no limit of its own. The key of a record seals that
+  record alone, and a message key of a handshake or of a renewal of the keys seals one text. Attempts to forge
+  under the key of a record come one per reply of the mailbox, and with renewals no longer than the keys live,
+  P + 15 min ("Renewal of the keys"). A renewal does not start the record numbers over, so the records of a
+  session are bounded by the last number, 2^32 - 2, however many times its keys were renewed.
 
 At the limit the side that meets it seals and opens nothing more under that key and closes the circuit,
 as at any other end:
@@ -746,7 +758,8 @@ the nonce length and the length L of the zero handshake payload.
 
 | Exchange | Parts | T length, c25519 / GOST |
 |---|---|---|
-| `noise/e2e/kk` | 0x02, the initiator's card, the responder's card | 228 / 290 |
+| `noise/e2e/kk` | 0x03, the initiator's card, the responder's card | 228 / 290 |
+| `noise/e2e/kk/renew` | 0x03, the initiator's card, the responder's card, SID, u32be(attempt) | 274 / 336 |
 | `noise/hash` | h, data d | 77 + len(d) / 75 + len(d) |
 | `noise/dh` | h, the token byte | 76 / 74 |
 | `noise/key` | h | 74 / 72 |
@@ -754,8 +767,9 @@ the nonce length and the length L of the zero handshake payload.
 | `e2e/tree` | SID, direction, u8(level), u32be(the first number of the node) | 85 / 83 |
 | `e2e/step` | SID, direction, u32be(n) | 82 / 80 |
 | `e2e/card` | the card | 130, 131 with a KEM / 160 |
-| `e2e/kkhfs` | 0x02, the initiator's card, the responder's card; the whole transcript is the prologue of KKhfs | 227 / none |
-| `e2e/part/key` | 0x02, the initiator's card, the responder's card | 230 / none |
+| `e2e/kkhfs` | 0x03, the initiator's card, the responder's card; the whole transcript is the prologue of KKhfs | 227 / none |
+| `e2e/kkhfs/renew` | 0x03, the initiator's card, the responder's card, SID, u32be(attempt); the whole transcript is the prologue of KKhfs | 273 / none |
+| `e2e/part/key` | 0x03, the initiator's card, the responder's card | 230 / none |
 | `e2e/part` | kk1: the first 376 bytes of the record; kk2: E_I, the first 376 bytes of the record | 417 and 451 / none |
 | `e2e/check` | a one-time public key, the peer's key | 108 / 170 |
 | `mailbox/queue` | the fetch capability F, 16 bytes (package mailbox) | 62 / 60 |
@@ -882,11 +896,11 @@ Limits:
 - The RFCs of the TLS 1.3 and IKEv2 profiles do not say why they have no UKM; the explanation by the
   key schedule is an inference as well, and the link has no session randoms like theirs.
 - Disclosure of a link static key gives ss and the static half of es or se under any UKM, so UKM=1
-  changes nothing here. With the responder's key, es and ss of every recorded KK session to it open
-  the zero payload of the first message, and the attacker can pass as that node to every peer; with
-  the initiator's key, ss and se open nothing passively, but it can pass as the initiator. Recorded
-  transport keeps forward secrecy: ee needs an ephemeral private key, and the handshake releases
-  those when it is done.
+  changes nothing here. With the responder's key every recorded envelope to it opens, with the role and the
+  address inside, and es and ss of every KK session open the zero payload of the first message, and the
+  attacker can pass as that node to every peer; with the initiator's key, ss and se open nothing passively,
+  but it can pass as the initiator. Recorded transport keeps forward secrecy: ee needs an ephemeral private
+  key, and the handshake releases those when it is done.
 - The link key also works outside Noise: in the key pair check (`relay/keycheck`) and, with
   -onion-rotate 0, in Agree of the circuit setup. Noise, 14 (Static key reuse) advises against it.
   The outputs differ: Agree takes the UKM from the transcript hash and applies the KDF with a label.
@@ -922,7 +936,7 @@ allows 65519 plaintext transport bytes. Oversize input fails before processing o
 `CipherState` uses zero prefix and LE64(n), rejects MaxUint64 and advances only on success.
 It is shared by actual links, handshake cipher operations and tagged standard-vector transport.
 Both split methods commit only after complete success and release handshake secrets. Statics
-remain borrowed. Patterns and persistent public state are copied; only canonical NN/NK/KK are
+remain borrowed. Patterns and persistent public state are copied; only canonical N/NN/NK/KK are
 accepted, and their hfs variants where the suite has a KEM. Production rejects external MixHash and
 Bound calls.
 
@@ -1024,8 +1038,8 @@ Assumptions:
 - the generator of the OS is sound: GenerateKEM and Encapsulate draw from crypto/rand, and the strength
   of at least 256 bits FIPS 203 (3.3) requires for ML-KEM-1024 is not checked;
 - static keys are not hidden from an adversary who broke the curve: ek is encrypted under the key from
-  es, so the tag c1 tests a candidate node key. This reveals nothing new: the KK address is clear in the
-  header and the address of a node is visible as its IP;
+  es, so the tag c1 tests a candidate node key, and the envelope around it opens as well, with the address
+  of the initiator inside;
 - the authentication of a node stays on X25519 and Ed25519. The measure does not stop an adversary who
   breaks the curve during the handshake: that takes post-quantum signatures
   ([#259](https://github.com/jimichi-org/jimichi/issues/259)) and a static KEM in NK and KK
@@ -1035,6 +1049,50 @@ Known answers: the full messages, h and ck after every token and the Split keys 
 were computed by a separate Python implementation (FIPS 203 from the text of the standard, X25519 and
 ChaCha20-Poly1305 of the cryptography package) and are kept in noise/testdata/hybrid.json; the link
 tests pin the same handshakes under the real prologue.
+
+### Envelope of the first message
+
+The first message of NK and KK is the payload of a one-way Noise message to the link key S_R of the
+responder, so that the wire carries neither the version, the mode and the address of the initiator nor its
+ephemeral key (ARCHITECTURE, "Link encryption"). NN has no key to seal to and goes without.
+
+| Step | ck, k | h |
+|---|---|---|
+| start | ck = h = H(name) | H(h, prologue), H(h, S_R) |
+| E0 | | H(h, E0) |
+| es | NoiseKDF2(ck, DH(e0, S_R)), n = 0 | |
+| payload | | c = Enc(0, header \|\| M1), H(h, c) |
+
+- The name is `Noise_N_25519_JimichiXChaChaPoly_SHA256` or
+  `Noise_N_JimichiVKO1_JimichiKuznyechikMGM_Streebog256`, the prologue
+  `jimichi/link/open/v1/<suite> | 00 | wire.Version`.
+- It takes the provider operations of the handshake and adds none. The end-to-end profile refuses the
+  pattern, as it refuses the hfs ones, and Split of N returns ErrState: no frame key comes from it.
+- E0 is a pair of its own. The ephemeral key of the handshake inside is another one, so no value of the
+  envelope is used twice. e0 lives in secmem until the message is made. The responder zeroes the buffer it
+  opened the header and M1 into. Copies of the address in the prologue of the handshake and in the lookup of
+  the roster, and the header and M1 at the initiator, are not zeroed and stay on the heap until the memory
+  is reused. There is no secret key in them.
+- S_R serves two protocols, N and NK or KK. Noise, 14 (Static key reuse) allows that only when the uses
+  cannot be confused. Here the outputs of DH go into HKDF alone, under a ck that starts from H of another
+  name and with other ephemeral keys, and no DH output leaves the machine. With UKM=1 on GOST the es of
+  the envelope is like the es of NK: a one-time key of the initiator on one side.
+- The key of the envelope seals one message, 2064 bytes on c25519 and 2032 on GOST, 127 blocks there, far
+  below the limit of a key ("Message limit of a key").
+- Nothing binds the envelope to the message inside, and nothing has to. Whoever opened one can only be the
+  responder, and M1 put into another envelope is the same M1: its es is to S_R, so it opens at that node
+  alone. The responder tells a copy by E0 (ARCHITECTURE, "Link encryption"), so M1 in a new envelope is not one
+  to it. Making that takes M1 in the clear, which its author has, and so does the holder of the responder's
+  link key.
+- What the envelope proves is that its author knows S_R, a public key. It authenticates nobody and has no
+  forward secrecy: whoever takes the link key of a node later, or breaks the curve, reads the header of
+  every recorded message to it. The frames do not open by that. There is no KEM in it, on a hybrid link
+  either; a static one is planned ([#263](https://github.com/jimichi-org/jimichi/issues/263)).
+- E0 itself is a point of its curve and is not hidden to look random ([#74](https://github.com/jimichi-org/jimichi/issues/74)).
+
+Known answers: noise/testdata/oneway.json and link/testdata/link.json, computed by the Python
+implementation from the text of PROTOCOL. The Split keys and the frames in link.json are those the link had
+before the envelope, since ck never takes the header.
 
 ### KK handshake
 
@@ -1047,10 +1105,11 @@ tests pin the same handshakes under the real prologue.
 - The rest of this section is the classical handshake: GOST always, c25519 with -e2e-kem none. The hybrid
   one, the default on c25519, is in the next section; the session rules in the table below hold for both,
   and the differences in receiving are there.
-- Name `e2e/kk` (exchange `noise/e2e/kk`), prologue `[0x02, the initiator's card, the responder's
+- Name `e2e/kk` (exchange `noise/e2e/kk`), prologue `[0x03, the initiator's card, the responder's
   card]`, pre-messages: the initiator's key S_I, then the responder's key S_R.
-- The first byte of the prologue is the version of the end-to-end session, 0x02 being the tree of record
-  keys. It enters h, so a client of another version refuses kk1 itself, not every data record.
+- The first byte of the prologue is the version of the end-to-end session, 0x03 being the tree of record
+  keys and a renewal of the keys inside the session. It enters h, so a client of another version refuses kk1
+  itself, not data records: 0x02 knew no renewal and would refuse a record with a part of one.
 - Bound operations atomically MixHash([record kind]) with each handshake message: the kind enters h, the ad and every key
   after it.
 - kk1: `01 | E_I | c1`, kk2: `02 | E_R | c2`; c is EncryptAndHash of L zero bytes. On reading the
@@ -1074,7 +1133,7 @@ data record), stale. The epoch grows with every change of session.
 | handshake record | kk1 is offered until the mailbox has stored it | kk2 is offered until the mailbox has stored it or the initiator's first record has arrived |
 | waiting | kk2 is awaited for 60 s from the moment kk1 was stored and for 7.5 min at most from the moment it was written, stored or not, by the wall clock or the running time of the host, whichever says so first, otherwise a new handshake with a fresh e_I | none |
 | copies | a kk2 equal byte for byte to the accepted one is a copy; any other kk2 is refused without a change of state | a kk1 equal byte for byte to the accepted one is a copy; a kk1 whose E_I is in the ring of the last 64 seen (filled after a successful Open, the oldest pushed out) is a replay |
-| new handshake | after going stale, or when the record numbers ran out | a fresh kk1 that opens replaces the session if there is none, it is unconfirmed or it is stale; otherwise it is refused, and no message is sealed until a record of the initiator opens or a new session comes. A part of a hybrid kk1 that is not whole yet does the same, but for 32 fetches more at most; each further part of it starts them over. The two together at most 3 times per epoch, since the mailbox picks the end |
+| new handshake | after going stale, or when the record numbers ran out | a fresh kk1 that opens replaces the session if there is none, it is unconfirmed, it is stale or its keys are older than P + 7.5 min ("Renewal of the keys"); otherwise it is refused, and no message is sealed until a record of the initiator opens or a new session comes. A part of a hybrid kk1 that is not whole yet does the same, but for 32 fetches more at most; each further part of it starts them over. The two together at most 3 times per epoch, since the mailbox picks the end |
 | first records | right after kk2 a data record (real or dummy): the confirmation for the responder; may answer an opened ask of the responder with a new record | real messages only after the confirmation, dummies at any time; every dummy before the confirmation carries an ask |
 | going stale | 450 answered fetches (90 s at a 200 ms period) without an opened record of the responder | the same without a record of the initiator; a stale responder seals nothing, so the initiator goes stale too and starts a handshake the responder will accept |
 
@@ -1087,7 +1146,7 @@ them:
 
 | Message | Authentication | Confidentiality | Rule |
 |---|---|---|---|
-| kk1 | 1: key-compromise impersonation (KCI), whoever holds the responder's key forges a kk1 in the initiator's name; replayable | 2 | no data; the ring catches a replay; KCI and a replay of an old kk1 outside the ring reset only a session that is absent, unconfirmed or stale: the data keys need se = DH(s_I, e_R), without them no confirmation comes, and a live session cannot be reset, only its messages wait: for the next record of the initiator, after a part of a hybrid kk1 for 32 fetches at most, up to 3 times per epoch |
+| kk1 | 1: key-compromise impersonation (KCI), whoever holds the responder's key forges a kk1 in the initiator's name; replayable | 2 | no data; the ring catches a replay; KCI, a replay of an old kk1 outside the ring and a kk1 the mailbox held back and never handed out reset only a session that is absent, unconfirmed, stale or with keys older than P + 7.5 min ("Renewal of the keys"): the data keys need se = DH(s_I, e_R), without them no confirmation comes, so the responder seals no message, and any other live session cannot be reset, only its messages wait: for the next record of the initiator, after a part of a hybrid kk1 for 32 fetches at most, up to 3 times per epoch |
 | kk2 | 2 | 4 | no data |
 | data | 2 | 5 | the ratchet on top |
 
@@ -1117,7 +1176,7 @@ client's -e2e-kem turns the measure on: suite (the default), mlkem1024 or none. 
 explicit mlkem1024 is refused there. After Split the ratchet is the same ("Hash ratchet").
 
 ```
-P  = TranscriptBytes(c25519, "e2e/kkhfs", 0x02, the initiator's card, the responder's card)
+P  = TranscriptBytes(c25519, "e2e/kkhfs", 0x03, the initiator's card, the responder's card)
 m1 = E_I (32) | Enc(ek) (1584) | Enc(110 zeroes) (126)     1742 bytes     e, es, e1, ss
 m2 = E_R (32) | Enc(ct) (1584) | Enc(110 zeroes) (126)     1742 bytes     e, ee, ekem1, se
 i2r, r2i = Split;  SID = h
@@ -1125,7 +1184,7 @@ i2r, r2i = Split;  SID = h
 
 - The name is that of the link: `Noise_KKhfs_25519+MLKEM1024_JimichiXChaChaPoly_SHA256`. The prologue, which
   enters h, and the static keys keep the two apart: a client has no static key in the link, and its
-  identity key never goes there. 0x02 is the version of the end-to-end session, the same as in the classical
+  identity key never goes there. 0x03 is the version of the end-to-end session, the same as in the classical
   prologue.
 - Here the order of the tokens is also a condition of indistinguishability: an ek in the clear can be told
   from random bytes (its coefficients are below 3329), and a record must be ciphertext without structure.
@@ -1145,7 +1204,7 @@ A message is longer than a record, so it goes as five records of the same size a
 | 376 | 16 | tag |
 
 ```
-fk      = Agree(s, S of the peer, NewContext(e2e/part/key, 0x02, the initiator's card, the responder's card))
+fk      = Agree(s, S of the peer, NewContext(e2e/part/key, 0x03, the initiator's card, the responder's card))
 tag kk1 = DeriveKey(fk, e2e/part/tag, NewContext(e2e/part, record[0:376]), 16)
 tag kk2 = DeriveKey(fk, e2e/part/tag, NewContext(e2e/part, E_I, record[0:376]), 16)
 ```
@@ -1206,7 +1265,8 @@ The security argument follows that of the link; C is ck before ekem1, that is af
   or s_R, from an opened volume as well, or broke the curve, can check that records belong to a pair of
   cards. For kk1 it was so in the classical handshake too; kk2 is now checked by its tag without an
   ephemeral key.
-- The KEM enters once per session. A client has no static KEM key, so the measure does not stop an active
+- Every renewal of the session keys brings a fresh K ("Renewal of the keys"). A client has no static KEM key, so
+  the measure does not stop an active
   adversary who breaks X25519 during the handshake and holds both cards.
 
 Known answers (e2e/hybrid_vectors_test.go): the cards, the prologue, fk, the tags, the hashes of the ten
@@ -1226,7 +1286,7 @@ left    = DeriveKey(node, e2e/tree/left,  ctx, 32)      node (l-1, first)
 right   = DeriveKey(node, e2e/tree/right, ctx, 32)      node (l-1, first + 2^(l-1))
 mk_n    = DeriveKey(leaf n, e2e/step/key, NewContext(e2e/step, SID, [d], u32be(n)), 32)
 record  = 03 | u32be(n) | AEAD(mk_n).Seal(nonce 0, inner, ad = 03 | u32be(n))
-inner   = flags (bit 0: dummy, bit 1: ask, the rest 0) | u16be(length) | body | zeroes, 371 bytes in all
+inner   = flags (bit 0: dummy, bit 1: ask, bit 2: part of a renewal, the rest 0) | u16be(length) | body | zeroes, 371 bytes in all
 ```
 
 - The state of a direction is one secmem buffer of 33 slots, 32 bytes each. Slot l from 0 to 31 holds a
@@ -1250,7 +1310,8 @@ inner   = flags (bit 0: dummy, bit 1: ask, the rest 0) | u16be(length) | body | 
   - otherwise a descent to leaf n into a new buffer, the record is opened, and only on success does
     the state change (the skipped numbers count as lost). Skipped keys are not stored.
 - A gap in the numbers of any length does not break the session. A forged number costs at most 65
-  DeriveKey and one Open and leaves the state as it was.
+  DeriveKey and one Open, twice as much while a renewal holds the next receiving tree ("Renewal of the
+  keys"), and leaves the state as it was.
 - The cost depends on the number, L being the count of trailing zero bits of n:
 
 | Case | DeriveKey | Hash |
@@ -1264,8 +1325,9 @@ inner   = flags (bit 0: dummy, bit 1: ask, the rest 0) | u16be(length) | body | 
 - So the sender derives the leaf of the next number ahead, after the request went out (`Prepare`), and
   before a send every seal costs the same: 1 DeriveKey, 1 Hash, 1 Seal. Without the preparation the seal
   does the descent itself.
-- A dummy record is empty. Non-zero padding, extra flag bits, a length above 368 and a dummy
-  with a body are refused. A real record and a dummy one cost the same provider calls.
+- A dummy record is empty unless it carries a part of a renewal of the keys (bit 2, the next section).
+  Non-zero padding, extra flag bits, a length above 368 and any other dummy with a body are refused. A real
+  record and a dummy one cost the same provider calls.
 - Bit 1 (ask) is set only together with bit 0 and only in the r2i direction: every dummy of the
   responder before its confirmation carries it. Its confirming record may have been lost at the
   mailbox when handed out, and the initiator may answer with a new record (ARCHITECTURE,
@@ -1276,13 +1338,98 @@ inner   = flags (bit 0: dummy, bit 1: ask, the rest 0) | u16be(length) | body | 
   seals in `e2e/step`, and erases the result. The leaf and n stay, so the numbers run on and
   the receiver sees nothing of it. The direction gives this key to no record, the counter gives it
   to one seal. A confirming record still due and an open ask stay as they were.
-- Mixed versions are not supported: a side that knows only bit 0 refuses an ask as a record that
-  does not open.
 - Forward secrecy per record: the nodes of the path are erased, and the ones left are no ancestors of a
   used leaf. It rests on what a key chain rests on: DeriveKey as a PRF.
-- There is no post-compromise recovery (no DH ratchet). A stolen state opens every later record of the
-  direction. A new handshake gives the recovery as a side effect, not on a schedule: after going stale,
-  a restart or the last number. A gap in the numbers leads to no new handshake.
+- The tree gives no post-compromise recovery: a stolen state opens every later record of the direction. The
+  renewal of the keys gives it (the next section). A gap in the numbers leads to no new handshake.
+
+### Renewal of the keys
+
+Once every P (-renew-every of the client, 60 s by default) the initiator runs one more KK handshake with the
+responder, between the same identities and inside the session, and the keys of both directions change on the
+way. A renewal has no key schedule of its own: it is the pattern of the start of the session under its own
+name and prologue. With a KEM in the card it is KKhfs only, without one KK only; anything else is an error
+before the first record, and nothing falls back: a classical renewal would leave the new keys to the curve
+alone.
+
+```
+KK:      noise.New, name e2e/kk/renew, prologue [0x03, the initiator's card, the responder's card, SID, u32be(t)]
+KKhfs:   noise.NewNoise, prologue TranscriptBytes(c25519, "e2e/kkhfs/renew", the same parts)
+A(t), B(t) = the two messages of the pattern with an empty payload
+i2r', r2i' = Split;  SID' = h;  the trees of "Hash ratchet" under SID', at once taken down to the current number
+```
+
+| | c25519 without a KEM | GOST | c25519 with ML-KEM-1024 |
+|---|---|---|---|
+| A and B, each | 32 + 16 = 48 bytes | 64 + 16 = 80 | 32 + 1584 + 16 = 1632 |
+| parts | 1 | 1 | 5: four of 363 bytes and one of 180 |
+
+- SID is the SID of the keys being renewed, t the number of the attempt within the session, from 1. So an A
+  of earlier keys, of another session or of another attempt does not open.
+- The messages travel in parts, in the body of dummy records (flags 0x05) under the AEAD of the session. The
+  count, the size, the kind and the numbers of the records are those without a renewal; what is put and when
+  is in ARCHITECTURE, "Conversation", the bytes and the states in PROTOCOL.
+- The record numbers are not reset by the change. A new tree holds only the numbers from the current one on:
+  the leaf of the last number taken is erased and there is no root.
+- The initiator goes over to the new sending keys once B opened: the tag of B under h confirms the responder.
+  The responder changes both trees once the first record under the new one opened, and holds the old ones and
+  the new ones until then. The initiator erases its old receiving tree at the first record of the responder
+  under the new one.
+- A record is tried under the current tree, and if it does not open under the next one, if there is one. Only
+  success changes the state. A foreign record then costs up to 2 x 65 DeriveKey and two Open.
+- An attempt has one ephemeral pair, with the KEM one KEM pair and one decapsulation, and the initiator reads B
+  once: any error closes the handshake, the old keys work on, and the next attempt, with a fresh pair and
+  t + 1, comes no sooner than 10 s later. The responder reads an A at most once in 10 s. t is spent only when A
+  opened and the answer is built, so a foreign A with a large t does not move the counter; an ek that fails the
+  modulus check of FIPS 203, 7.2 spends t as well, since a second reading makes it no better.
+- An A with a larger t that opened, or a kk1 that was taken, erases the next trees of the responder and its B
+  before the new ones are built: the initiator takes a new attempt only after it gave the last one up, and it
+  sealed nothing under those keys.
+- The cost of a renewal for a side: 4 agreements, with the KEM also GenerateKEM and Decapsulate at the
+  initiator or Encapsulate at the responder, and up to 128 DeriveKey for the two trees. All of it runs after
+  the request went out, one piece a tick at most; taking a record only stores the part.
+
+The age of the keys. Material older than P + 15 min is erased, whether a renewal completed or not, and an
+ordinary handshake starts.
+
+- The age runs from the making and not from the change: at the initiator from the writing of A (for the first
+  keys from the writing of kk1), at the responder from the reading of the A it answered (for the first keys from
+  taking kk1). The age of a session is that of the oldest material it holds, and it changes once a renewal is
+  complete. Otherwise whoever delays the change would lengthen the life of the keys copied before it.
+- The time counts by the wall clock and by the running time of the host, whichever ends first.
+- A responder whose keys are older than P + 7.5 min takes a fresh kk1 over a live session as well: the
+  initiator erases its keys first.
+- With -renew-every 0 there are neither renewals nor the bound; a side answers a renewal of the other one.
+
+What a renewal gives a client whose memory was copied, once access to it is lost:
+
+| Copied | The adversary from then on | What it does not know | Records closed |
+|---|---|---|---|
+| the trees, the keys of a renewal, a handshake under way | reads | e of both sides, se and ss | yes |
+| the same | substitutes | the same; without the identity key it neither answers nor starts | yes, by the time below |
+| the whole memory with the identity key | reads | ee of the fresh e, with the KEM also K | yes |
+| the same | substitutes | nothing | no ([#160](https://github.com/jimichi-org/jimichi/issues/160)) |
+| access stays | anything | nothing | no |
+
+| Closed when, S being the length of a renewal | A copy between two renewals | A copy in the middle of one |
+|---|---|---|
+| records arrive and the adversary only reads | after the next renewal, P + S at most | after the one that follows, P + 2S at most |
+| whatever the mailbox and an adversary without the identity key do | P + 15 min | 2(P + 15 min) |
+
+- Whoever substitutes without the identity key makes renewals fail: a false part ahead of the real one, a part
+  of an attempt with a large t, a record far ahead by its number. That gives it no key, and the lower row holds.
+- With a copy of a handshake under way or of the next trees such an adversary takes one side over to itself,
+  but the next renewal needs the identity key: s_R for es at the responder, s_I for ss at the initiator.
+- A renewal reveals nothing of the past: the spent nodes of the trees were erased before it.
+- The generator. e, the seed and m come from crypto/rand. On Linux getrandom of the vDSO keeps the state of the
+  generator in the memory of the process, and the kernel changes its key on a timer once in 60 s (Linux 6.12,
+  drivers/char/random.c). If the copy has that state too, the adversary knows e of the next minute, and the
+  times of the table count from the copy plus 60 s.
+- The argument is one of composition: each renewal is a KK of its own with its own prologue under the keys of
+  the session. The models formal/renew.pv and formal/reader.pv check the classical renewal against a holder of
+  the old keys; there is no model of the renewal with a KEM and no computational proof.
+- `cmd/lab -set renewal` measures the upper row on the code of the session, for a copy that only reads
+  (EXPERIMENT, block 4); its series is planned.
 
 ### Client keys
 
@@ -1298,16 +1445,20 @@ inner   = flags (bit 0: dummy, bit 1: ask, the rest 0) | u16be(length) | body | 
 | e_R | GenerateEphemeral | secmem | the writing of kk2 only |
 | ML-KEM seed of the initiator (hybrid) | GenerateKEM | secmem | as long as e_I |
 | K (hybrid) | Encapsulate, Decapsulate | secmem | until MixKey |
+| e_I, ck and the seed of a renewal | GenerateEphemeral, GenerateKEM | secmem | from the writing of A to the reading of B, no longer than the keys of the session: P + 15 min from the making of the oldest |
+| e_R of a renewal | GenerateEphemeral | secmem | the reading of A and the writing of B |
+| the next trees of a responder, the next receiving tree of an initiator | Split, DeriveKey | secmem, buffers of nodes | until the first record under them, the answer to the next attempt, a kk1 taken or the end of the age |
 | fk, the key of the part tags (hybrid) | Agree from the identity key | secmem | the writing of five parts or the check of one; not stored, but derived again and the same for a pair of cards |
 | Agree outputs, ck, handshake message keys | Agree, MixKey, DeriveKey | secmem | one step |
-| nodes of the key tree, 33 slots per direction | Split, DeriveKey | secmem, one buffer of 1056 bytes | a node of level l until a record whose number it covers, so 2^l records at most; the root until the first descent |
+| nodes of the key tree, 33 slots per direction | Split, DeriveKey | secmem, one buffer of 1056 bytes | a node of level l until a record whose number it covers, so 2^l records at most, and P + 15 min from the making of the keys at most; the root until the first descent |
 | leaf of the sender's next record | DeriveKey | secmem, slot 32 of the same buffer | from `Prepare` until the number is sealed |
 | mk_n | DeriveKey | secmem; on c25519 a copy in the AEAD struct | one Seal or Open, then Destroy |
 | bodies of outgoing messages (no key, but plaintext) | Send of the conversation | secmem, slots of the one buffer of the outbox, 256 x 368 bytes; in the plaintext of a record under secmem.Secret while it is sealed | until the mailbox has stored the record (PutStored) or the conversation ends; the slot is zeroed under zeroing and used again, the buffer released at the end |
 
 An established session holds the identity key and two buffers of nodes; the initiator also holds e_I and ck
 until kk2, in the hybrid the seed and a message key as well; a descent adds a new buffer of nodes, a node of
-the path and its child while it runs.
+the path and its child while it runs. During a renewal the initiator holds, besides the two trees, as much as
+until kk2 and then one next tree; the responder two next ones.
 
 ### Deniability
 
@@ -1356,6 +1507,8 @@ The hybrid handshake adds values, and the recipient makes each of them itself:
   honest parties run. A forgery is distributed like a genuine transcript here too, with no computational
   assumption. A tag is made with a key the pair shares and is no signature.
 - A static KEM key in the card would need a new argument; there is none.
+- A renewal of the keys adds one more handshake of the same kind: its prologue is made of the public SID and t,
+  and e, the KEM and the agreements are those of the tables. The recipient forges it too, in either role.
 
 The witnessed transcript condition: the argument speaks only of the bytes of a transcript. A
 mailbox or an observer of the sender's link colluding with the recipient lifts the condition: a
@@ -1374,7 +1527,8 @@ The check: the lab/scenario package and `cmd/lab -set deny`.
   answers every agreement with the agreement of the recipient's key, static or ephemeral, with
   that half (step 3). A wrapper over the CryptoProvider records the recipient's ephemeral key and
   hands it back for the check; the production API cannot set an ephemeral key.
-- The check runs on both suites, on c25519 with the KEM and without it, with the recipient in both roles.
+- The check runs on both suites, on c25519 with the KEM and without it, with the recipient in both roles. The
+  conversation goes through one renewal of the keys, and the last messages are under the new ones.
   The genuine and the forged transcript pass Verify and have the same structure: the same records by author,
   kind and size, the same clear header (the kind and the record number) and the same claimed texts. Two
   forgeries of one script share no ephemeral key and no record.

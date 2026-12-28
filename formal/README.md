@@ -2,30 +2,37 @@
 
 English | [Русский](README.ru.md)
 
-Symbolic models in ProVerif 2.05 of four parts of the protocol: the one-cell circuit setup with
+Symbolic models in ProVerif 2.05 of five parts of the protocol: the one-cell circuit setup with
 its replay cache and onion key epochs, the classical end-to-end KK handshake with the offline
-deniability claim, the hybrid end-to-end KKhfs handshake with ML-KEM-1024, and the key tree of the
-records. They check the design as docs/en/CRYPTO.md, docs/en/PROTOCOL.md and docs/en/ARCHITECTURE.md
-describe it. The Go code is not extracted: a model follows wire, relay, noise and e2e by hand and
-changes before them.
+deniability claim, the classical renewal of its keys inside a session, the hybrid end-to-end KKhfs
+handshake with ML-KEM-1024, and the key tree of the records. They check the design as docs/en/CRYPTO.md,
+docs/en/PROTOCOL.md and docs/en/ARCHITECTURE.md describe it. The Go code is not extracted: a model
+follows wire, relay, noise and e2e by hand and changes before them.
 
-One change of the code went in before its model and is still an exception to that rule: kk.pv and
-deny.pv take the records from the earlier key schedule, a hash chain per direction (ck_n+1 from ck_n),
-while the code derives the record keys from a key tree (CRYPTO, "Hash ratchet"). The tree has a model
-of its own, tree.pv; kkhfs.pv stops at its root and derives the one record it needs from i2r by one
-function.
+Two changes of the code went in before their models and are still exceptions to that rule:
+
+- kk.pv, renew.pv, reader.pv and deny.pv take the records from the earlier key schedule, a hash chain per
+  direction (ck_n+1 from ck_n), while the code derives the record keys from a key tree (CRYPTO, "Hash
+  ratchet"). The tree has a model of its own, tree.pv; kkhfs.pv stops at its root and derives the one record
+  it needs from i2r by one function.
+- The renewal of the hybrid handshake has no model. renew.pv and reader.pv are the renewal of a pair without
+  a KEM: GOST, and c25519 with `-e2e-kem none`.
 
 The tokens, the prologue, Split and the confirmation of kk.pv are those of the classical handshake in
-the code, except for the version byte of the prologue, which is left out; kkhfs.pv follows the
-production profile of noise (PROTOCOL, "Hybrid handshake"), except for the constants of the prologue
+the code, except for the version byte of the prologue, which is left out: 0x03 since the renewal of the
+keys, one byte for every handshake and renewal of a session. renew.pv and reader.pv leave out the name of the
+renewal as well, and their payload is that of the handshake, where the code has an empty one. kkhfs.pv follows
+the production profile of noise (PROTOCOL, "Hybrid handshake"), except for the constants of the prologue
 and the name, which are left out.
 
 | File | What it holds |
 |---|---|
 | primitives.pvl | the CryptoProvider operations: DH with its one equation, public keys as bytes with an encoding, Agree, DeriveKey, AEAD, signatures |
 | setup.pv | circuit setup, the setup cache per onion key, epochs and release of onion keys |
-| kk.pvl | the key schedule of KK and of the ratchet, shared by kk.pv and deny.pv |
+| kk.pvl | the key schedule of KK and of the ratchet, shared by kk.pv, renew.pv, reader.pv and deny.pv |
 | kk.pv | the KK handshake and two records in each direction |
+| renew.pv | the classical renewal of the keys inside a session, against a holder of the old keys |
+| reader.pv | the same renewal against a holder of the old keys and both identity keys that only reads |
 | deny.pv | offline deniability as an equivalence of the real and the forged transcript |
 | kkhfs.pv | the hybrid KKhfs handshake with an abstract KEM and the record that confirms the responder |
 | tree.pv | the key tree of one direction at depth 3 and what a disclosed key or state opens |
@@ -39,7 +46,7 @@ make formal                                    # docker build, then every run
 docker run --rm jimichi/formal:dev setup deny  # only these models
 ```
 
-ProVerif is only installed in the image. There are 34 runs, and the longest, kk with
+ProVerif is only installed in the image. There are 46 runs, and the longest, kk with
 with_confirmation taken out, sets the time of the set (see "Times"); JOBS sets how many go at once, by
 default one per core, and RUN_TIMEOUT stops a run that gives no result, 60 minutes by default. CI runs
 the same image on every pull request that changes formal/.
@@ -116,6 +123,48 @@ the start.
 | with_directions | Split keys and the direction byte of each step | record-authentic: a record reflected to its sender opens |
 | with_ratchet | ck_n+1 from ck_n by DeriveKey, in the earlier schedule; now the erased nodes of the key tree | message-secrecy, initiator-authentic, record-authentic, responder-live: a later chain gives the keys of earlier records |
 | with_ring | the ring of the kk1 seen, the last 64 in the code | first-flight-fresh: a replayed kk1 is accepted twice |
+
+## renew.pv and reader.pv
+
+A renewal is the KK handshake once more inside a session (CRYPTO, "Renewal of the keys"). The attacker holds the
+keys of the session, so the dummies that carry the parts hide nothing from it: the two messages are plain
+messages of the network, and the old keys are left out. The prologue has both cards, the session id and the number
+of the attempt. Each side goes through any number of sessions with any card and session id the attacker names; a
+side does one attempt with one number once in a session, as the counters of e2e hold it. The responder seals under
+the new keys only after a record under them opened. An identity key may be taken at any moment of phase 0, and
+every one is taken in phase 1, after the renewals.
+
+| Query | Statement | Result |
+|---|---|---|
+| renewed-secrecy | a record under the new keys stays secret from a holder of the old ones that changes any message, also after every identity key is taken, unless that of the peer was taken during the renewal | true |
+| switch-authentic | an initiator that goes over has a responder that answered with the same cards, session, attempt and keys, one for one, unless the responder's identity key was taken | true |
+| adopt-authentic | a responder that goes over has an initiator that did, with the same values, one for one, unless the initiator's identity key was taken | true |
+| attempt-fresh | a first message is taken once, in the session and the attempt it was made for, unless one of the two identity keys was taken | true |
+| record-authentic | a record that opens under the new keys was sealed under them in that direction, unless the peer's identity key was taken | true |
+| reach-adopted | must be false: two honest parties finish a renewal | false |
+
+| Protection taken out | In the code | Breaks |
+|---|---|---|
+| with_es | token es | renewed-secrecy, switch-authentic, record-authentic |
+| with_ss | token ss | attempt-fresh: anyone makes a first message |
+| with_ee | token ee | renewed-secrecy: the identity keys taken later open the records |
+| with_se | token se | renewed-secrecy, adopt-authentic, record-authentic |
+| with_cards_in_prologue | both cards in the prologue | switch-authentic, adopt-authentic, attempt-fresh |
+| with_session_in_prologue | the SID of the old keys in the prologue | switch-authentic, adopt-authentic, attempt-fresh: a message of another session is taken |
+| with_attempt_in_prologue | the number of the attempt in the prologue | switch-authentic, adopt-authentic, attempt-fresh: a message is taken again under another number |
+| with_switch_on_record | the responder seals under the new keys only after a record under them opened | renewed-secrecy: it seals under keys from a first message forged with its own identity key, and the records open once the initiator's is taken later |
+| with_directions | Split keys and the direction of each record key | record-authentic: a record reflected to its sender opens |
+
+In reader.pv every message arrives as it was sent, and the attacker has the old keys and every identity key from
+the start.
+
+| Query | Statement | Result |
+|---|---|---|
+| reader-secrecy | no record under the new keys opens | true |
+| reach-reader | must be false: both sides send under the new keys | false |
+
+Without the token ee reader-secrecy fails: the fresh ephemeral keys of both sides are all the recovery rests on
+there.
 
 ## deny.pv
 
@@ -214,7 +263,7 @@ up to its own number and every record after it, to the last.
 
 The time of each run with JOBS=4 on four cores (`docker run --cpus 4`), the size of the CI runner, on
 the host the set was checked on; four runs go at once, so a run is slower than alone. CI took 19 min
-43 s for the first 18 runs, before kkhfs.pv and tree.pv. Results are those of run.sh, in the order of the
+43 s for the first 18 runs, those of setup, kk and deny. Results are those of run.sh, in the order of the
 queries: T true, F false, ? cannot be proved, with a trace.
 
 | Model | Taken out | Results | Time |
@@ -224,50 +273,66 @@ queries: T true, F false, ? cannot be proved, with a trace.
 | setup | with_cache_kept_with_key | TTFFF | under 1 s |
 | setup | with_identity_in_transcript | TFTFF | under 1 s |
 | setup | with_key_release | FTTFF | 1 s |
-| kk | none | TTTTTTFF | 5 min 37 s |
-| kk | with_es | FFTFTTFF | 1 min 40 s |
-| kk | with_ss | TTTTTFFF | 1 min 13 s |
-| kk | with_ee | FTTTTTFF | 2 min 10 s |
-| kk | with_se | FTFFFTFF | 1 min 22 s |
-| kk | with_cards_in_prologue | TFFTTFFF | 3 min 34 s |
-| kk | with_confirmation | FTTTFTFF | 16 min 35 s |
-| kk | with_directions | TTTFTTFF | 7 min 4 s |
-| kk | with_ratchet | FTFFFTFF | 4 min 14 s |
-| kk | with_ring | TTTTTFFF | 6 min 17 s |
-| deny | none | T | 2 min 5 s |
-| deny | with_unsigned | ? | 1 min 36 s |
-| deny | with_receiver_key | ? | 1 min 54 s |
-| kkhfs | none | TTTTFF | 55 s |
-| kkhfs | with_dh | FFTTFF | 47 s |
-| kkhfs | with_kem | TTTTFF | 53 s |
-| kkhfs | with_dh, with_kem | FFFFFF | 50 s |
-| kkhfs | with_dh, with_ekem1 | FFFFFF | 50 s |
-| kkhfs | with_es | FTTTFF | 6 s |
-| kkhfs | with_ss | TFTTFF | 4 s |
-| kkhfs | with_se | FTTTFF | 10 s |
-| kkhfs | with_ee | TTTTFF | 10 s |
-| kkhfs | with_ekem1 | TTTTFF | 1 min 8 s |
-| kkhfs | with_kem, with_ee | FTFFFF | 12 s |
-| kkhfs | with_cards_in_prologue | TFTTFF | 51 s |
-| kkhfs | with_confirmation | FTTTFF | 1 min 2 s |
-| tree | none | TTFF | 1 s |
+| kk | none | TTTTTTFF | 5 min 22 s |
+| kk | with_es | FFTFTTFF | 1 min 19 s |
+| kk | with_ss | TTTTTFFF | 59 s |
+| kk | with_ee | FTTTTTFF | 1 min 49 s |
+| kk | with_se | FTFFFTFF | 1 min 10 s |
+| kk | with_cards_in_prologue | TFFTTFFF | 3 min 29 s |
+| kk | with_confirmation | FTTTFTFF | 16 min 28 s |
+| kk | with_directions | TTTFTTFF | 6 min 6 s |
+| kk | with_ratchet | FTFFFTFF | 3 min 10 s |
+| kk | with_ring | TTTTTFFF | 4 min 57 s |
+| renew | none | TTTTTF | 1 min 37 s |
+| renew | with_es | FFTTFF | 25 s |
+| renew | with_ss | TTTFTF | 20 s |
+| renew | with_ee | FTTTTF | 37 s |
+| renew | with_se | FTFTFF | 26 s |
+| renew | with_cards_in_prologue | TFFFTF | 1 min 11 s |
+| renew | with_session_in_prologue | TFFFTF | 2 min 1 s |
+| renew | with_attempt_in_prologue | TFFFTF | 1 min 53 s |
+| renew | with_switch_on_record | FTTTTF | 6 min 25 s |
+| renew | with_directions | TTTTFF | 1 min 57 s |
+| reader | none | TF | 2 s |
+| reader | with_ee | FF | under 1 s |
+| deny | none | T | 1 min 53 s |
+| deny | with_unsigned | ? | 1 min 32 s |
+| deny | with_receiver_key | ? | 2 min 4 s |
+| kkhfs | none | TTTTFF | 58 s |
+| kkhfs | with_dh | FFTTFF | 55 s |
+| kkhfs | with_kem | TTTTFF | 56 s |
+| kkhfs | with_dh, with_kem | FFFFFF | 58 s |
+| kkhfs | with_dh, with_ekem1 | FFFFFF | 52 s |
+| kkhfs | with_es | FTTTFF | 4 s |
+| kkhfs | with_ss | TFTTFF | 3 s |
+| kkhfs | with_se | FTTTFF | 8 s |
+| kkhfs | with_ee | TTTTFF | 8 s |
+| kkhfs | with_ekem1 | TTTTFF | 56 s |
+| kkhfs | with_kem, with_ee | FTFFFF | 8 s |
+| kkhfs | with_cards_in_prologue | TFTTFF | 41 s |
+| kkhfs | with_confirmation | FTTTFF | 46 s |
+| tree | none | TTFF | under 1 s |
 | tree | with_erasure | FFFF | under 1 s |
 | tree | with_two_children | FFFF | under 1 s |
 
-The whole set took 18 min 48 s; the longest run, kk with with_confirmation taken out, 16 min 35 s of it.
+The whole set took 18 min 59 s; the longest run, kk with with_confirmation taken out, 16 min 28 s of it.
 
 ## What the models do not show
 
 - Anything computational: the models assume perfect primitives and do not separate c25519 from
   GOST. The GOST profile (UKM, MixKey with the secret in the seed) has no proof (CRYPTO).
+- In the renewal: the KEM, so the secrecy of the renewed keys once the curve is broken; the parts and their
+  order, the age of the keys, a chain of renewals one after another, the name that keeps a renewal apart from
+  the start of a session, a holder of the old keys that also stole a handshake under way or the next keys, and
+  one with the identity key that substitutes messages, whom the renewal does not stop.
 - Of the hybrid end-to-end handshake: the five parts, their tags and fk, the assembly; one attempt per
   seed; the ring of kk1, so first-flight-origin is not injective; implicit rejection of ML-KEM, where a ct
   that does not decapsulate stops the initiator as the tag would; the order of e1 after es, a condition
   of records without structure. The agreement of the two sides (responder-authentic and
   initiator-authentic of kk.pv) is not in the set: with ek and ct in the transcript ProVerif did not
   finish such a query in 8 to 15 minutes and grew past 3 GB of memory, also with that query alone,
-  without injectivity and with the KEM given to the adversary. In the model the hybrid has the implicit authentication of
-  session-key-secrecy and the origin of kk1. ek and ct stand in h in place of their ciphertexts, the
+  without injectivity and with the KEM given to the adversary. In the model the hybrid has the implicit
+  authentication of session-key-secrecy and the origin of kk1. ek and ct stand in h in place of their ciphertexts, the
   payload ciphertexts are left out of h and of the SID, and the constructors of h are data the attacker
   can take apart, so the model binds less than the code.
 - The link layer and its hybrid handshake, data cells, counter offsets, the size and format of the
@@ -279,10 +344,12 @@ The whole set took 18 min 48 s; the longest run, kk with with_confirmation taken
   such points, and the model has no group of them.
 - The ring of kk1 holds every kk1 of a pair of cards for ever; the code holds the last 64 in the
   memory of the process. A kk1 older than the last 64, or any kk1 after a restart, is accepted
-  again, and resets only a session that is absent, unconfirmed or stale (CRYPTO, "KK handshake").
+  again, and resets only a session that is absent, unconfirmed, stale or with keys older than P + 7.5 min
+  (CRYPTO, "KK handshake").
 - In the key tree: the depth of 32, the direction byte and two directions, the slots of the buffer
   themselves (the model lists the held nodes by hand), copies, late records and the bitmap, the
-  discarded seal, a forged number; GGM as a PRF is assumed, not shown.
+  discarded seal, a forged number, the tree of a renewal, which starts at the number the records have
+  reached; GGM as a PRF is assumed, not shown.
 - In KK: two records per direction, each read once per session, no gaps in the numbers, no
   stale sessions, epochs, restarts, dummy records, the ask bit or the mailbox. The payload
   ciphertexts are left out of h, and the hash of the transcript is a constructor the attacker can

@@ -210,26 +210,26 @@ func TestKEMChoicesFindsAMissingChoice(t *testing.T) {
 	}
 }
 
-// the taps skip a handshake by this size, so it goes with the KEM the nodes and
-// clients of a run are given: 528 bytes without a choice, as in the recorded
-// series, and 4 * 528 with ML-KEM-1024
+// the taps skip a handshake by this size, 4 * 528 bytes over any link. The runs
+// without a choice stay on the classical link of the recorded series, whose
+// handshake was one of 528; the frames behind it are the same
 func TestHarnessSkipsTheHandshakeOfItsKEM(t *testing.T) {
 	for _, c := range []struct {
 		suite jcrypto.Suite
 		cfg   Config
-		size  int
+		kem   link.KEM
 	}{
-		{jcrypto.SuiteC25519, Config{}, 528},
-		{jcrypto.SuiteGOST, Config{}, 528},
-		{jcrypto.SuiteC25519, Config{LinkKEM: link.KEMNone}, 528},
-		{jcrypto.SuiteC25519, Config{LinkKEM: link.KEMMLKEM1024}, 2112},
+		{jcrypto.SuiteC25519, Config{}, link.KEMNone},
+		{jcrypto.SuiteGOST, Config{}, link.KEMNone},
+		{jcrypto.SuiteC25519, Config{LinkKEM: link.KEMNone}, link.KEMNone},
+		{jcrypto.SuiteC25519, Config{LinkKEM: link.KEMMLKEM1024}, link.KEMMLKEM1024},
 	} {
 		p, err := suite.New(c.suite)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n, err := link.HandshakeSize(p, c.cfg.KEM()); err != nil || n != c.size {
-			t.Errorf("%v over %v: a handshake of %d bytes, %v; want %d", c.suite, c.cfg.KEM(), n, err, c.size)
+		if n, err := link.HandshakeSize(p, c.cfg.KEM()); err != nil || n != 2112 || c.cfg.KEM() != c.kem {
+			t.Errorf("%v over %v: a handshake of %d bytes, %v; want 2112 over %v", c.suite, c.cfg.KEM(), n, err, c.kem)
 		}
 	}
 }
@@ -256,8 +256,8 @@ func TestConfigRefusesAKEMItCannotRun(t *testing.T) {
 
 // one flow sending at once without cover: a tap sees the setup and one frame a
 // message forward, one frame an echo back, on the first link and on the last.
-// Skipping 528 of the 2112 bytes of a hybrid handshake would add (2112 - 528) /
-// 528 = 3 frames to each trace
+// Skipping 528 of the 2112 bytes of a handshake would add (2112 - 528) / 528 = 3
+// frames to each trace
 func TestTapsSkipTheHandshakeOfEitherKEM(t *testing.T) {
 	for _, kem := range []link.KEM{link.KEMNone, link.KEMMLKEM1024} {
 		run, err := Execute(Config{Hops: 2, Flows: 1, Duration: 200 * time.Millisecond, SendEvery: 10 * time.Millisecond, LinkKEM: kem, Seed: 5})

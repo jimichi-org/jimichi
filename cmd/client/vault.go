@@ -702,7 +702,7 @@ func (va *vaultAdmin) start(req *handover, build, dial func(context.Context) (co
 		va.notStarted(req, "circuit")
 		return nil, 1
 	}
-	va.logger.Printf("circuit of %d hops among %d listed nodes to the mailbox, request period %v, link_kem=%s, e2e_kem=%s", va.f.hops, va.listed, va.f.rate, va.kem, va.e2eKEM)
+	va.logger.Print(openedLine(va.f, va.listed, va.kem, va.e2eKEM))
 	return va.attach(req, first, dial)
 }
 
@@ -790,6 +790,11 @@ type statusReply struct {
 	Asks               uint64  `json:"asks"`
 	Answers            uint64  `json:"answers"`
 	AsksReceived       uint64  `json:"asks_received"`
+	Renewals           uint64  `json:"renewals"`
+	StepFailures       uint64  `json:"step_failures"`
+	Expired            uint64  `json:"expired"`
+	RenewalLastMS      int64   `json:"renewal_last_ms"`
+	RenewalWorstMS     int64   `json:"renewal_worst_ms"`
 	RoundTrips         uint64  `json:"round_trips"`
 	LastRoundTripAt    string  `json:"last_round_trip_at,omitempty"`
 	LastRoundTripMS    *int64  `json:"last_round_trip_ms,omitempty"`
@@ -812,6 +817,8 @@ func (va *vaultAdmin) status(l *live, w http.ResponseWriter, _ *http.Request) {
 		Rebuilds: st.Rebuilds, Refusals: st.Refusals, OutboxDropped: st.OutboxDropped, HeldDropped: st.HeldDropped,
 		InboxDropped: st.InboxDropped, Unanswered: st.Unanswered,
 		DrainSlots: st.DrainSlots, Asks: st.Asks, Answers: st.Answers, AsksReceived: s.AsksReceived,
+		Renewals: s.Renewals, StepFailures: s.StepFailures, Expired: s.Expired,
+		RenewalLastMS: s.RenewalLast.Milliseconds(), RenewalWorstMS: s.RenewalWorst.Milliseconds(),
 		RoundTrips: l.tk.trips.Load(),
 	}
 	if out.RoundTrips > 0 {

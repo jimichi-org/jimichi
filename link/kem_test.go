@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"os"
 	"strings"
@@ -183,14 +182,8 @@ type meeting struct {
 func meet(t *testing.T, mode byte, i, r Local, pi, pr jcrypto.CryptoProvider, ki, kr KEM, change func(msg []byte, turn int) []byte) meeting {
 	t.Helper()
 	a, b := net.Pipe()
-	wait := 5 * time.Second
-	if change != nil && ki != kr {
-		// a classical hello that claims to be hybrid leaves the listener waiting
-		// for bytes that never come, and a refusal is all this case expects
-		wait = 200 * time.Millisecond
-	}
-	_ = a.SetDeadline(time.Now().Add(wait))
-	_ = b.SetDeadline(time.Now().Add(wait))
+	_ = a.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = b.SetDeadline(time.Now().Add(5 * time.Second))
 	wa, wb := &written{Conn: a}, &written{Conn: b}
 	var ca, cb net.Conn = wa, wb
 	if change != nil {
@@ -253,37 +246,34 @@ func eachLinkMode(t *testing.T, run func(t *testing.T, mode byte)) {
 	}
 }
 
-// a hybrid and a classical side never meet: the listener closes after three
-// bytes without an answer, and the dialler writes its one message and gives up.
-// Sides set alike do meet, whichever way they were set
+// a hybrid and a classical side never meet, and the size of what either sends
+// does not say which it is: the listener opens the envelope, finds another
+// version and closes without an answer. Sides set alike do meet, whichever way
+// they were set
 func TestKEMMustMatch(t *testing.T) {
 	eachLinkMode(t, func(t *testing.T, mode byte) {
 		f := flights(t, jcrypto.SuiteC25519, mode)
 		for _, tc := range []struct {
 			dial, accept KEM
-			size         int
+			exchanges    int
 			ok           bool
 		}{
-			{KEMDefault, KEMDefault, 2112, true}, {KEMDefault, KEMMLKEM1024, 2112, true}, {KEMNone, KEMNone, 528, true},
-			{KEMNone, KEMDefault, 528, false}, {KEMNone, KEMMLKEM1024, 528, false}, {KEMDefault, KEMNone, 2112, false},
+			{KEMDefault, KEMDefault, 1, true}, {KEMDefault, KEMMLKEM1024, 1, true}, {KEMNone, KEMNone, 0, true},
+			{KEMNone, KEMDefault, 0, false}, {KEMNone, KEMMLKEM1024, 0, false}, {KEMDefault, KEMNone, 0, false},
 		} {
 			pi, pr := &kemSpy{CryptoProvider: f.p}, &kemSpy{CryptoProvider: f.p}
 			m := meet(t, mode, f.local, f.peer, pi, pr, tc.dial, tc.accept, nil)
 			if ok := m.dialErr == nil && m.accErr == nil; ok != tc.ok {
 				t.Fatalf("%s to %s: %v / %v", tc.dial, tc.accept, m.dialErr, m.accErr)
 			}
-			if len(m.sent) != 1 || len(m.sent[0]) != tc.size {
+			if len(m.sent) != 1 || len(m.sent[0]) != 2112 {
 				t.Fatalf("%s to %s: the dialler wrote %d times", tc.dial, tc.accept, len(m.sent))
 			}
 			if tc.ok {
-				if len(m.answered) != 1 || len(m.answered[0]) != tc.size {
+				if len(m.answered) != 1 || len(m.answered[0]) != 2112 {
 					t.Fatalf("%s to %s: an answer of another size", tc.dial, tc.accept)
 				}
-				hybrid := 0
-				if tc.size > 528 {
-					hybrid = 1
-				}
-				if pi.calls() != [3]int{hybrid, 0, hybrid} || pr.calls() != [3]int{0, hybrid, 0} {
+				if pi.calls() != [3]int{tc.exchanges, 0, tc.exchanges} || pr.calls() != [3]int{0, tc.exchanges, 0} {
 					t.Fatalf("%s to %s: KEM calls %v and %v", tc.dial, tc.accept, pi.calls(), pr.calls())
 				}
 				continue
@@ -292,24 +282,27 @@ func TestKEMMustMatch(t *testing.T) {
 				t.Fatalf("%s to %s: %v / %v, %d answers", tc.dial, tc.accept, m.dialErr, m.accErr, len(m.answered))
 			}
 		}
-
-		// the version byte rewritten on the way: the header is in the prologue
-		for _, ki := range []KEM{KEMNone, KEMDefault} {
-			kr, version := KEMDefault, byte(5)
-			if ki == KEMDefault {
-				kr, version = KEMNone, 4
-			}
-			m := meet(t, mode, f.local, f.peer, f.p, f.p, ki, kr, func(msg []byte, turn int) []byte {
-				if turn == 0 {
-					msg[0] = version
-				}
-				return msg
-			})
-			if m.dial != nil || m.accept != nil {
-				t.Fatal("a rewritten version byte joined a hybrid and a classical side")
-			}
-		}
 	})
+
+	// only the anonymous hello shows its version. Rewritten on the way it can get
+	// an answer, as any hello of NN can, but not one the initiator takes: the
+	// header is in the prologue
+	f := flights(t, jcrypto.SuiteC25519, modeAnonymous)
+	for _, ki := range []KEM{KEMNone, KEMDefault} {
+		kr, version := KEMDefault, byte(7)
+		if ki == KEMDefault {
+			kr, version = KEMNone, 6
+		}
+		m := meet(t, modeAnonymous, f.local, f.peer, f.p, f.p, ki, kr, func(msg []byte, turn int) []byte {
+			if turn == 0 {
+				msg[32] = version
+			}
+			return msg
+		})
+		if m.dial != nil || !errors.Is(m.dialErr, ErrHandshake) {
+			t.Fatal("a rewritten version byte joined a hybrid and a classical side")
+		}
+	}
 }
 
 type span struct {
@@ -318,25 +311,26 @@ type span struct {
 }
 
 // the fields of both hybrid messages on the wire
-func hybridSpans(mode byte, header int) (first, second []span) {
-	at := header
+func hybridSpans(mode byte) (first, second []span) {
+	at := 0
 	add := func(to *[]span, name string, n int) {
 		*to = append(*to, span{name, at, at + n})
 		at += n
 	}
-	first = []span{{"version", 0, 1}, {"mode", 1, 2}, {"address length", 2, 3}}
-	if header > 3 {
-		first = append(first, span{"address", 3, header})
+	for _, f := range []struct {
+		name string
+		n    int
+	}{{"key of the envelope", 32}, {"version", 1}, {"mode", 1}, {"address length", 1}, {"address", 64}, {"e", 32}, {"ek", 1568}} {
+		add(&first, f.name, f.n)
 	}
-	add(&first, "e", 32)
-	add(&first, "ek", 1568)
 	if mode == modeAnonymous {
-		add(&first, "payload", 2112-at)
+		add(&first, "payload", 397)
 	} else {
 		add(&first, "ek tag", 16)
-		add(&first, "payload", 2112-at-16)
+		add(&first, "payload", 365)
 		add(&first, "payload tag", 16)
 	}
+	add(&first, "tag of the envelope", 16)
 	at = 0
 	add(&second, "e", 32)
 	add(&second, "ct", 1568)
@@ -349,11 +343,7 @@ func hybridSpans(mode byte, header int) (first, second []span) {
 func TestHybridLinkRefusesAChangedByte(t *testing.T) {
 	eachLinkMode(t, func(t *testing.T, mode byte) {
 		f := flights(t, jcrypto.SuiteC25519, mode)
-		header := 3
-		if mode == modePeer {
-			header += len(f.local.Addr)
-		}
-		first, second := hybridSpans(mode, header)
+		first, second := hybridSpans(mode)
 		if first[len(first)-1].to != 2112 || second[len(second)-1].to != 2112 {
 			t.Fatal("the fields do not add up to a message")
 		}
@@ -386,11 +376,7 @@ func TestHybridLinkRefusesAChangedByte(t *testing.T) {
 func TestHybridLinkRefusesTruncationAndReordering(t *testing.T) {
 	eachLinkMode(t, func(t *testing.T, mode byte) {
 		f := flights(t, jcrypto.SuiteC25519, mode)
-		header := 3
-		if mode == modePeer {
-			header += len(f.local.Addr)
-		}
-		first, second := hybridSpans(mode, header)
+		first, second := hybridSpans(mode)
 		refused := func(what string, turn int, change func([]byte) []byte) {
 			t.Helper()
 			pi, pr := &kemSpy{CryptoProvider: f.p}, &kemSpy{CryptoProvider: f.p}
@@ -488,16 +474,20 @@ func accept(t *testing.T, p *kemSpy, f flightFixture, hello []byte) (answered in
 func TestGarbageDoesNotReachTheKEM(t *testing.T) {
 	for _, mode := range []byte{modeClient, modePeer} {
 		f := flights(t, jcrypto.SuiteC25519, mode)
-		header := 3
-		if mode == modePeer {
-			header += len(f.local.Addr)
+		seal := func(message []byte) []byte {
+			flight, err := sealFlight(f.p, f.f, mode, f.peer.StaticPub, f.header, message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return flight
 		}
 		garbage := bytes.Repeat([]byte{0xA7}, 2112)
-		copy(garbage, f.first[:header])
 		// a genuine ephemeral key and garbage after it
-		behind := bytes.Clone(garbage)
-		copy(behind, f.first[:header+32])
-		hellos := map[string][]byte{"garbage": garbage, "garbage behind a genuine e": behind}
+		behind := func(genuine []byte) []byte {
+			return append(bytes.Clone(genuine[:32]), garbage[:len(genuine)-32]...)
+		}
+		hellos := map[string][]byte{"garbage": garbage, "garbage behind the key of the envelope": behind(f.first),
+			"a good envelope over garbage": seal(garbage[:len(f.message)]), "a good envelope over garbage behind a genuine e": seal(behind(f.message))}
 		if mode == modePeer {
 			stranger := flights(t, jcrypto.SuiteC25519, modePeer).local
 			stranger.StaticPub = f.local.StaticPub
@@ -505,16 +495,16 @@ func TestGarbageDoesNotReachTheKEM(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			hs, err := newHandshake(f.p, g, modePeer, true, stranger, Peer{LinkPub: f.peer.StaticPub}, f.first[:header])
+			hs, err := newHandshake(f.p, g, modePeer, true, stranger, Peer{LinkPub: f.peer.StaticPub}, f.header)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer hs.Close()
-			msg, err := hs.WriteMessage(make([]byte, g.firstPayload(modePeer, header)))
+			msg, err := hs.WriteMessage(make([]byte, g.firstPayload(modePeer)))
 			if err != nil {
 				t.Fatal(err)
 			}
-			hellos["a KK hello without the static key of its initiator"] = append(bytes.Clone(f.first[:header]), msg...)
+			hellos["a KK hello without the static key of its initiator"] = seal(msg)
 		}
 		for name, hello := range hellos {
 			p := &kemSpy{CryptoProvider: f.p}
@@ -534,7 +524,7 @@ func TestGarbageDoesNotReachTheKEM(t *testing.T) {
 		t.Fatal(err)
 	}
 	hello := func(ek []byte) []byte {
-		out := append(append([]byte{5, 0, 0}, eph...), ek...)
+		out := append(append(appendHeader(make([]byte, 32), 7, 0, ""), eph...), ek...)
 		return append(out, make([]byte, 2112-len(out))...)
 	}
 	p := &kemSpy{CryptoProvider: f.p}
@@ -547,7 +537,7 @@ func TestGarbageDoesNotReachTheKEM(t *testing.T) {
 	}
 	p = &kemSpy{CryptoProvider: f.p}
 	bad := hello(mustKEMKey(t, f.p))
-	bad[2111] = 1
+	bad[2095] = 1
 	if n, err := accept(t, p, f, bad); n != 0 || !errors.Is(err, noise.ErrMessage) || p.calls() != [3]int{} {
 		t.Errorf("an NN hello with a payload: %d answers, %v, KEM calls %v", n, err, p.calls())
 	}
@@ -582,20 +572,20 @@ func TestKEMFailureEndsTheHandshake(t *testing.T) {
 	})
 }
 
-// the shortest and the longest selector leave a message at its one size
+// the shortest and the longest address leave every message at its one size
 func TestHybridMessagesHaveOneSize(t *testing.T) {
 	for _, tc := range []struct {
 		mode          byte
 		selector      int
 		first, second int
-	}{{modeAnonymous, 0, 509, 480}, {modeClient, 0, 477, 480}, {modePeer, 1, 476, 480}, {modePeer, 64, 413, 480}} {
+	}{{modeAnonymous, 0, 397, 480}, {modeClient, 0, 365, 480}, {modePeer, 1, 365, 480}, {modePeer, 64, 365, 480}} {
 		fx := flights(t, jcrypto.SuiteC25519, tc.mode)
 		f, err := formatOf(fx.p, KEMDefault)
 		if err != nil {
 			t.Fatal(err)
 		}
-		header := append([]byte{f.version, tc.mode, byte(tc.selector)}, strings.Repeat("a", tc.selector)...)
-		if a, b := f.firstPayload(tc.mode, len(header)), f.secondPayload(); a != tc.first || b != tc.second {
+		header := appendHeader(nil, f.version, tc.mode, strings.Repeat("a", tc.selector))
+		if a, b := f.firstPayload(tc.mode), f.secondPayload(); a != tc.first || b != tc.second {
 			t.Fatalf("mode %d with %d bytes of address: payloads of %d and %d, want %d and %d", tc.mode, tc.selector, a, b, tc.first, tc.second)
 		}
 		ini, err := newHandshake(fx.p, f, tc.mode, true, fx.local, Peer{LinkPub: fx.peer.StaticPub}, header)
@@ -609,8 +599,11 @@ func TestHybridMessagesHaveOneSize(t *testing.T) {
 		}
 		defer resp.Close()
 		first, err := ini.WriteMessage(make([]byte, tc.first))
-		if err != nil || len(header)+len(first) != 2112 {
-			t.Fatalf("mode %d: a first message of %d bytes: %v", tc.mode, len(header)+len(first), err)
+		if err != nil || len(first) != 1997 {
+			t.Fatalf("mode %d: a first message of %d bytes: %v", tc.mode, len(first), err)
+		}
+		if flight, err := sealFlight(fx.p, f, tc.mode, fx.peer.StaticPub, header, first); err != nil || len(flight) != 2112 {
+			t.Fatalf("mode %d: a first flight of %d bytes: %v", tc.mode, len(flight), err)
 		}
 		if _, err := resp.ReadMessage(first); err != nil {
 			t.Fatal(err)
@@ -625,17 +618,11 @@ func TestHybridMessagesHaveOneSize(t *testing.T) {
 	}
 }
 
-// fixed ephemeral and KEM values of noise/testdata/hybrid.json
+// the fixed KEM values of noise/testdata/hybrid.json
 type hybridFixture struct {
 	jcrypto.CryptoProvider
-	t                *testing.T
-	eph, seed, ek, k string
-	ct               string
-}
-
-func (p *hybridFixture) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
-	priv := fixedSecret(p.t, p.eph)
-	return priv, basePoint(p.t, p.CryptoProvider, priv), nil
+	t               *testing.T
+	seed, ek, k, ct string
 }
 
 func (p *hybridFixture) GenerateKEM() (*secmem.Buffer, []byte, error) {
@@ -660,8 +647,8 @@ func basePoint(t *testing.T, p jcrypto.CryptoProvider, priv *secmem.Buffer) []by
 
 // the hybrid handshakes under the real prologue, wire.Version 2 and the address
 // relay-1:9000, computed by the Python implementation behind
-// noise/testdata/hybrid.json: SHA-256 of each message without the header, the
-// transcript hash and the Split keys. idI is 32 bytes 11 and idR 32 bytes 22
+// link/testdata/link.json: SHA-256 of each message of the handshake, the first
+// without its envelope, the transcript hash and the Split keys. idI is 32 bytes 11 and idR 32 bytes 22
 func TestHybridLinkVectors(t *testing.T) {
 	raw, err := os.ReadFile("../noise/testdata/hybrid.json")
 	if err != nil {
@@ -679,16 +666,16 @@ func TestHybridLinkVectors(t *testing.T) {
 		first, second string
 		sid, i2r, r2i string
 	}{
-		{"NN", modeAnonymous, nil, nil, "1197855e1e7edb5ce9ee18fa4a0b4d04e3761d3a25b66eaeb7efed8a88dad970", "4ac9daac9d005730fd9bb36886113f9e6dc8a04df996de16b705d3d923f4cb5e",
-			"7c4ce11d1714a14218b9e0c8da7bf9568037df65f46aef93a813dd5e774f5560", "b20cb950add1b6802b0d89c99511f03a3fd4ef7fc4992deddb2e8d6acb70eba3", "1a3762ee919ae8846299536d706c74d14a6e24a128a8be4944fa4b3edde94970"},
-		{"NK", modeClient, nil, nil, "9d1893f8ae753d2fc1b64bf7d78c1987f8250d7f74f2492f6ff6a449e4750d93", "5bc74222701d2fbf4a95e9d65eee03e889665bac680461019e6faffc841150ea",
-			"79d84649c9ff0a1efeccc6b8e516ba220d6978f065ff8442a5b5d85e235ee3b6", "621c89a2568c2bb634845cfcf75d3c70dd99fa44286d5c9b2291191dd670d1df", "4df41f8f13b9f79387cedbbfd6c1b8f044cedb0957b2dfc86c2ad14ccc6aa39e"},
-		{"NK, idR", modeClient, nil, idR, "fec892d0bb36bc2a7a79420cba9de3004b854f9f042feb986c4a8b599391f522", "3143b4a8bd12c458d4afc4740a33033b27fd64500acc8df4a6ff01c20565e308",
-			"0898e52a5683b52ecc8a2c38c4544123ed2b1ca536f0d71273bc56276d320067", "621c89a2568c2bb634845cfcf75d3c70dd99fa44286d5c9b2291191dd670d1df", "4df41f8f13b9f79387cedbbfd6c1b8f044cedb0957b2dfc86c2ad14ccc6aa39e"},
-		{"KK", modePeer, nil, nil, "efc3887e7975d4d344acec60a03a617fe6cbb9526acd29a9f200df76d3353ba8", "646572ed579b8fdb943aa1662f7a41ded7db2ba84b5c8ffc09200df8ac6cc389",
-			"87aba015d7ee9abc98f43a6cd3992d9fcc1bfa962cf105d7701a8fa6aeedb403", "9c2603e7e41c2ac13c3835973ac240d4d00a306b0f7f13ffa4be644c1941cfea", "ee77821b0806759444448ceedb12e4773ad53eef2d0fcbd73372b73c937de978"},
-		{"KK, idI and idR", modePeer, idI, idR, "5def703dc8dcb47e20213ddc4ff716f7f3ccb36220770b4a9cb72a6856718cc4", "e87b22b671b4db4cebe8ec11b07bdc085b422ba5c6086d00e3a480f700af619e",
-			"470885eeed8bffe18eeec5f470be5123526739ba67b047040e148b2e49f223d2", "9c2603e7e41c2ac13c3835973ac240d4d00a306b0f7f13ffa4be644c1941cfea", "ee77821b0806759444448ceedb12e4773ad53eef2d0fcbd73372b73c937de978"},
+		{"NN", modeAnonymous, nil, nil, "f4dfb8e256539a2ba0a757c89c000b7efbc475cc51d45bd437ff702a12e25c95", "d03223ce9b17b2357cfd994bd14262473271745594239dfb7676d12ba85c0b22",
+			"f64e2a53c656df86e1e814330329efc640b6f00f6a4d33c75845d518d5a5fa0a", "b20cb950add1b6802b0d89c99511f03a3fd4ef7fc4992deddb2e8d6acb70eba3", "1a3762ee919ae8846299536d706c74d14a6e24a128a8be4944fa4b3edde94970"},
+		{"NK", modeClient, nil, nil, "2be0ce00aae1a9e8dc1c94b5dd7acf357b66007fbbb3268837f92090d54652cb", "3fa3f30bc15cd7efa9f7a89b3e7dafd78a130e9470cf215ba990989b27791dab",
+			"1af01152c2e6aa8d2c8e9b131b62fd6631c765d2af7dde67ffc29da99c01f338", "621c89a2568c2bb634845cfcf75d3c70dd99fa44286d5c9b2291191dd670d1df", "4df41f8f13b9f79387cedbbfd6c1b8f044cedb0957b2dfc86c2ad14ccc6aa39e"},
+		{"NK, idR", modeClient, nil, idR, "8b7fe63e39374f71002d1fcd12b5dbd893fbd982fc1c16a7c54d9adebc8804b7", "f046427f1ef0f8c337c8283abdfa87e11aeadb00326b218b1b0ca3a29923274a",
+			"795dd16f2ecc17260c7774288f6a237bddb0165caf9541b5564c8e564b493ee9", "621c89a2568c2bb634845cfcf75d3c70dd99fa44286d5c9b2291191dd670d1df", "4df41f8f13b9f79387cedbbfd6c1b8f044cedb0957b2dfc86c2ad14ccc6aa39e"},
+		{"KK", modePeer, nil, nil, "bed241faca0277fd4263509d5923bdb1f9f0a177fbbeae0a3aacd5eb78de4f75", "c54d673ad1ea3e37fa39dcf89068aaf7d9301318bd131f98c95c39301be7325c",
+			"116aa4f2672aa1c04663180fb0c66e15050d6ff266455bab602e0476d62c56c6", "9c2603e7e41c2ac13c3835973ac240d4d00a306b0f7f13ffa4be644c1941cfea", "ee77821b0806759444448ceedb12e4773ad53eef2d0fcbd73372b73c937de978"},
+		{"KK, idI and idR", modePeer, idI, idR, "596944feb0f384e6cb3a44959ec4ea6ca3495cedcd830f9397e7c62d2dc89191", "548abe08abf81c3f4a3754c59a09aa725352e3045bd5d4fb8195d9ed9bdd7b81",
+			"82f7cf11b18fd461bc90584da6058ee89ec2cc4d43f87dc93440713e6100fc37", "9c2603e7e41c2ac13c3835973ac240d4d00a306b0f7f13ffa4be644c1941cfea", "ee77821b0806759444448ceedb12e4773ad53eef2d0fcbd73372b73c937de978"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := providerOf(t, jcrypto.SuiteC25519)
@@ -698,8 +685,13 @@ func TestHybridLinkVectors(t *testing.T) {
 				return Local{StaticPriv: priv, StaticPub: basePoint(t, p, priv), Identity: id, Addr: addr}
 			}
 			i, r := static(v.SI, "relay-1:9000", tc.idI), static(v.SR, "", tc.idR)
-			pi := &hybridFixture{p, t, v.EI, v.Seed, v.EK, v.K, v.CT}
-			pr := &hybridFixture{p, t, v.ER, v.Seed, v.EK, v.K, v.CT}
+			fixture := func(eph string) *hybridFixture {
+				priv := fixedSecret(t, eph)
+				defer priv.Release()
+				keys := [][2]string{{eph, hex.EncodeToString(basePoint(t, p, priv))}}
+				return &hybridFixture{&fixedProvider{CryptoProvider: p, t: t, keys: keys}, t, v.Seed, v.EK, v.K, v.CT}
+			}
+			pi, pr := fixture(v.EI), fixture(v.ER)
 			f, err := formatOf(p, KEMDefault)
 			if err != nil {
 				t.Fatal(err)
@@ -708,7 +700,7 @@ func TestHybridLinkVectors(t *testing.T) {
 			if tc.mode == modePeer {
 				selector = i.Addr
 			}
-			header := append([]byte{5, tc.mode, byte(len(selector))}, selector...)
+			header := appendHeader(nil, 7, tc.mode, selector)
 			ini, err := newHandshake(pi, f, tc.mode, true, i, Peer{LinkPub: r.StaticPub, Identity: tc.idR}, header)
 			if err != nil {
 				t.Fatal(err)
@@ -719,7 +711,7 @@ func TestHybridLinkVectors(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer resp.Close()
-			first, err := ini.WriteMessage(make([]byte, f.firstPayload(tc.mode, len(header))))
+			first, err := ini.WriteMessage(make([]byte, f.firstPayload(tc.mode)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -780,38 +772,10 @@ func TestHybridLinkVectors(t *testing.T) {
 			}
 			_ = c.Close()
 			_ = s.Close()
-			if !bytes.Equal(wa.out[0], append(bytes.Clone(header), first...)) || !bytes.Equal(wb.out[0], second) {
+			_, sentHeader, sent, err := openFlight(p, f, AcceptConfig{Local: r, AllowAnonymous: true}, wa.out[0])
+			if err != nil || !bytes.Equal(sentHeader, header) || !bytes.Equal(sent, first) || !bytes.Equal(wb.out[0], second) {
 				t.Fatal("a link writes other messages than the known answer")
 			}
 		})
 	}
-}
-
-// a foreign or a silent connection holds three bytes and not a whole message
-func TestFirstFlightWaitsForItsHeader(t *testing.T) {
-	f, err := formatOf(providerOf(t, jcrypto.SuiteC25519), KEMDefault)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &askedReader{r: bytes.NewReader([]byte{5, 1, 0})}
-	if _, err := readFirstFlight(r, f); err == nil {
-		t.Fatal("a header alone passed as a message")
-	}
-	if len(r.asked) < 2 || r.asked[0] != 3 || r.asked[1] != 2109 {
-		t.Fatalf("read into buffers of %v bytes, want 3 and then the other 2109", r.asked)
-	}
-	r = &askedReader{r: bytes.NewReader(make([]byte, 2112))}
-	if _, err := readFirstFlight(r, f); err == nil || len(r.asked) != 1 {
-		t.Fatalf("a foreign header went on to a read of %v bytes", r.asked)
-	}
-}
-
-type askedReader struct {
-	r     io.Reader
-	asked []int
-}
-
-func (a *askedReader) Read(b []byte) (int, error) {
-	a.asked = append(a.asked, len(b))
-	return a.r.Read(b)
 }

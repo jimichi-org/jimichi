@@ -48,9 +48,10 @@ const (
 	lastNumber = math.MaxUint32
 
 	handshakeName = "e2e/kk"
-	// 0x01 derived the record keys from a hash chain: without a change here the
-	// two versions would shake hands and open no record of each other
-	prologueVersion = 0x02
+	// 0x01 derived the record keys from a hash chain and 0x02 knew no renewal, so it
+	// takes a part of one for a record that does not open: without a change here the
+	// versions would shake hands and lose records of each other
+	prologueVersion = 0x03
 	exchangeCheck   = "e2e/check"
 	exchangeStep    = "e2e/step"
 	purposeStepKey  = "e2e/step/key"
@@ -151,9 +152,12 @@ type Options struct {
 	// how long it keeps the private half of a kk1 at most, stored or not. Zero is
 	// 7.5 timeouts: the 7.5 min a conversation adds up from the bounds of a mailbox
 	HandshakeLife time.Duration
-	StaleFetches  int
-	Seen          int
-	Now           func() time.Time
+	// the pause between two renewals of the keys. Zero starts none and sets no
+	// bound on the age of the keys; a responder still answers
+	RenewEvery   time.Duration
+	StaleFetches int
+	Seen         int
+	Now          func() time.Time
 }
 
 func (o Options) withDefaults() Options {
@@ -186,12 +190,22 @@ type Stats struct {
 	Stale                        uint64
 	// asks of the responder that opened at the initiator
 	AsksReceived uint64
+	// renewals this side finished, its attempts and answers that failed, and
+	// sessions erased for their age
+	Renewals, StepFailures, Expired uint64
+	// from the own message of a renewal to the first record under its keys
+	RenewalLast, RenewalWorst time.Duration
 }
 
 type chain struct {
 	dir byte
+	// of the handshake the tree came from: in every context of its keys
+	sid []byte
 	// the held nodes of the key tree, see tree.go
 	slots *secmem.Buffer
+	// the first number the slots cover: n or, once the leaf of n is prepared, n+1.
+	// Behind n in a tree made before the numbers moved on
+	from uint64
 	// on the sending chain only: slot 32 holds the leaf of n
 	ready bool
 	// the next number to seal, or the next one expected
@@ -252,9 +266,11 @@ type Session struct {
 	heldUntil int
 	// how many times this epoch either has begun
 	holds      int
-	sid        []byte
 	send, recv chain
-	fetches    int
+	// when the oldest material of the trees was made
+	bornAt  time.Time
+	renew   renewal
+	fetches int
 
 	seen ring
 
@@ -439,7 +455,8 @@ func (s *Session) drop() {
 	}
 	s.send.release()
 	s.recv.release()
-	s.offer, s.accepted, s.sid = offer{}, nil, nil
+	s.renew.release()
+	s.offer, s.accepted = offer{}, nil
 	s.eI, s.parts, s.taken = nil, assembly{}, assembly{}
 	s.established, s.confirmed, s.stale, s.needsRecord, s.asked, s.doubted = false, false, false, false, false, false
 	s.fetches, s.heldUntil, s.holds = 0, 0, 0
@@ -594,7 +611,12 @@ func (s *Session) SealDummy() ([]byte, error) {
 	if err := s.canSeal(false); err != nil {
 		return nil, err
 	}
-	return s.sealInner(s.dummyFill(), false)
+	fill, part := s.dummyFill()
+	rec, err := s.sealInner(fill, false)
+	if err == nil && part {
+		s.renew.out.advance()
+	}
+	return rec, err
 }
 
 // Discard does the work of SealDummy under a key no record takes and erases
@@ -607,16 +629,20 @@ func (s *Session) Discard() error {
 	if err := s.canSeal(false); err != nil {
 		return err
 	}
-	_, err := s.sealInner(s.dummyFill(), true)
+	fill, _ := s.dummyFill()
+	_, err := s.sealInner(fill, true)
 	return err
 }
 
-func (s *Session) dummyFill() func(inner []byte) {
-	flags := flagDummy
-	if s.role == RoleResponder && !s.confirmed {
-		flags |= flagAsk
+// a dummy carries the next part of a renewal while there is one
+func (s *Session) dummyFill() (fill func(inner []byte), part bool) {
+	switch {
+	case s.role == RoleResponder && !s.confirmed:
+		return func(inner []byte) { inner[0] = flagDummy | flagAsk }, false
+	case s.renew.out.msg != nil:
+		return func(inner []byte) { s.renew.out.fill(s.renew.attempt, inner) }, true
 	}
-	return func(inner []byte) { inner[0] = flags }
+	return func(inner []byte) { inner[0] = flagDummy }, false
 }
 
 // a variable so an internal test can see where the plaintext is allocated
@@ -638,7 +664,7 @@ func (s *Session) sealInner(fill func(inner []byte), discard bool) ([]byte, erro
 		clear(rec)
 		return nil, nil
 	}
-	s.needsRecord, s.asked = false, false
+	s.needsRecord, s.asked, s.renew.owed = false, false, false
 	if dummy {
 		s.stats.DummiesSent++
 	} else {
@@ -743,9 +769,10 @@ func notOpened(err error) error {
 	return err
 }
 
-// a fresh kk1 replaces a session only while that one is absent, unconfirmed or
-// stale: a key-compromise impersonation or an old kk1 the ring forgot resets no
-// live session, since without se nobody but the initiator confirms
+// a fresh kk1 replaces a session only while that one is absent, unconfirmed,
+// stale or halfway from its renewal to the end of its keys, whose initiator may
+// have erased them first: a key-compromise impersonation or an old kk1 the ring
+// forgot resets no other session, since without se nobody but the initiator confirms
 func (s *Session) receiveKK1(rec []byte) (Event, error) {
 	if s.accepted != nil && bytes.Equal(rec, s.accepted) {
 		return Event{}, ErrCopy
@@ -776,11 +803,15 @@ func (s *Session) receiveKK1(rec []byte) (Event, error) {
 // after a kk1 opened: the previous session stands until kk2 and both trees are
 // ready
 func (s *Session) answer(hs *noise.HandshakeState, tag []byte, write func() ([][]byte, error)) error {
+	now := s.opt.Now()
 	s.seen.add(tag)
-	if s.established && s.confirmed && !s.stale {
+	if s.established && s.confirmed && !s.stale && !s.olderThan(RenewDeadline/2) {
 		s.doubt()
 		return ErrRefusedHandshake
 	}
+	// the initiator has dropped its side of them, and they would lock pages while
+	// the new session is built
+	s.renew.dropNext()
 	reply, err := write()
 	if err != nil {
 		return err
@@ -790,7 +821,7 @@ func (s *Session) answer(hs *noise.HandshakeState, tag []byte, write func() ([][
 		return err
 	}
 	hs.Close()
-	if err := s.establish(sid, r2i, i2r); err != nil {
+	if err := s.establish(sid, r2i, i2r, now); err != nil {
 		return err
 	}
 	s.epoch++
@@ -823,7 +854,7 @@ func (s *Session) complete() error {
 	i2r, r2i, sid, err := s.hs.Split()
 	if err == nil {
 		s.hs.Close()
-		err = s.establish(sid, i2r, r2i)
+		err = s.establish(sid, i2r, r2i, s.writtenAt)
 	}
 	if err != nil {
 		s.restart()
@@ -834,28 +865,26 @@ func (s *Session) complete() error {
 }
 
 // takes over the two roots. The previous session goes only once both trees
-// stand, so a full key memory leaves it as it was
-func (s *Session) establish(sid []byte, send, recv *secmem.Buffer) error {
-	sendSlots, err := newSlots(send)
-	send.Release()
-	if err != nil {
-		recv.Release()
-		return err
-	}
-	recvSlots, err := newSlots(recv)
-	recv.Release()
-	if err != nil {
-		sendSlots.Release()
-		return err
-	}
-	s.drop()
+// stand, so a full key memory leaves it as it was. The keys are as old as the own
+// message of the handshake
+func (s *Session) establish(sid []byte, send, recv *secmem.Buffer, bornAt time.Time) error {
 	sendDir, recvDir := dirI2R, dirR2I
 	if s.role == RoleResponder {
 		sendDir, recvDir = dirR2I, dirI2R
 	}
-	s.sid = sid
-	s.send = chain{dir: sendDir, slots: sendSlots}
-	s.recv = chain{dir: recvDir, slots: recvSlots}
+	out, err := s.newChain(sendDir, sid, send, 0)
+	if err != nil {
+		recv.Release()
+		return err
+	}
+	in, err := s.newChain(recvDir, sid, recv, 0)
+	if err != nil {
+		out.release()
+		return err
+	}
+	s.drop()
+	s.send, s.recv, s.bornAt = out, in, bornAt
+	s.renew.since, s.renew.pause = s.opt.Now(), s.opt.RenewEvery
 	s.established = true
 	s.stats.Handshakes++
 	return nil
@@ -879,24 +908,27 @@ func (s *Session) receiveData(rec []byte) (Event, error) {
 	if n >= lastNumber {
 		return Event{}, ErrWindow
 	}
-	mk, next, err := s.openKey(n)
-	if err != nil {
-		return Event{}, err
+	inner, next, err := s.openData(c, n, rec)
+	renewed := err == ErrBad && s.renew.recv.slots != nil
+	if renewed {
+		inner, next, err = s.openData(&s.renew.recv, n, rec)
 	}
-	inner, err := s.open(mk, rec)
 	if err != nil {
-		next.Release()
 		return Event{}, err
 	}
 	defer secmem.Zero(inner)
-	body, dummy, ask, ok := parseInner(inner)
+	body, flags, ok := parseInner(inner)
+	ask := flags&flagAsk != 0
 	if !ok || ask && s.role != RoleInitiator {
 		next.Release()
 		return Event{}, ErrBad
 	}
 
+	if renewed {
+		s.adoptNext()
+	}
 	c.slots.Release()
-	c.slots = next
+	c.slots, c.from = next, n+1
 	s.stats.Lost += n - c.n
 	if shift := n + 1 - c.n; shift >= bitmapSize {
 		c.opened = 0
@@ -916,15 +948,32 @@ func (s *Session) receiveData(rec []byte) (Event, error) {
 	}
 	// a record without the ask shows that the responder is confirmed
 	s.asked = ask
+	s.renew.heard = s.renew.heard || !ask
 	if ask {
 		s.stats.AsksReceived++
 	}
-	if dummy {
+	if flags&flagPart != 0 {
+		s.takeStep(body)
+	}
+	if flags&flagDummy != 0 {
 		s.stats.DummiesReceived++
 		return Event{Kind: EventDummy}, nil
 	}
 	s.stats.Received++
 	return Event{Kind: EventMessage, Body: body}, nil
+}
+
+// ErrBad only when the record does not open under the tree of c
+func (s *Session) openData(c *chain, n uint64, rec []byte) (inner []byte, next *secmem.Buffer, err error) {
+	mk, next, err := s.openKey(c, n)
+	if err != nil {
+		return nil, nil, err
+	}
+	if inner, err = s.open(mk, rec); err != nil {
+		next.Release()
+		return nil, nil, err
+	}
+	return inner, next, nil
 }
 
 func (s *Session) open(mk *secmem.Buffer, rec []byte) ([]byte, error) {
@@ -941,18 +990,28 @@ func (s *Session) open(mk *secmem.Buffer, rec []byte) ([]byte, error) {
 	return inner, nil
 }
 
-// flags with bit 0 for a dummy and bit 1 for an ask, which only a dummy
-// carries, the length, the body and zeroes; a dummy is empty
-func parseInner(inner []byte) (body []byte, dummy, ask, ok bool) {
-	if len(inner) != InnerSize || inner[0]&^(flagDummy|flagAsk) != 0 || inner[0] == flagAsk {
-		return nil, false, false, false
+// the flags, the length, the body and zeroes. A message has no flag, an ask and a
+// part of a renewal are dummies, and only a part has a body
+func parseInner(inner []byte) (body []byte, flags byte, ok bool) {
+	if len(inner) != InnerSize {
+		return nil, 0, false
 	}
-	dummy, ask = inner[0]&flagDummy != 0, inner[0]&flagAsk != 0
 	n := int(binary.BigEndian.Uint16(inner[1:innerHeader]))
-	if n > MaxBody || (dummy && n != 0) || !allZero(inner[innerHeader+n:]) {
-		return nil, false, false, false
+	if n > MaxBody || !allZero(inner[innerHeader+n:]) {
+		return nil, 0, false
 	}
-	return bytes.Clone(inner[innerHeader : innerHeader+n]), dummy, ask, true
+	switch flags = inner[0]; flags {
+	case 0:
+		ok = true
+	case flagDummy, flagDummy | flagAsk:
+		ok = n == 0
+	case flagDummy | flagPart:
+		ok = n > stepHeader
+	}
+	if !ok {
+		return nil, 0, false
+	}
+	return bytes.Clone(inner[innerHeader : innerHeader+n]), flags, true
 }
 
 func (s *Session) Fetched() {
@@ -991,12 +1050,8 @@ func (s *Session) Tick() bool {
 	return false
 }
 
-// by the wall clock or the running time, whichever says so first: Sub alone goes
-// by the running time, which stands still while the host sleeps on Linux, and the
-// wall clock alone could be set back
 func (s *Session) kk1Expired(now time.Time) bool {
-	return now.Sub(s.writtenAt) >= s.opt.HandshakeLife ||
-		now.Round(0).Sub(s.writtenAt.Round(0)) >= s.opt.HandshakeLife
+	return elapsed(now, s.writtenAt) >= s.opt.HandshakeLife
 }
 
 func (s *Session) Stats() Stats {

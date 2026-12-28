@@ -16,13 +16,21 @@ func (c *Conversation) onTick() {
 		return
 	}
 	now := c.now()
+	if c.session != nil {
+		// first of all: no record of this tick goes under keys past their age
+		c.session.Expire()
+		c.syncEpoch(now)
+	}
 	c.request(now)
 	if c.session == nil || c.finished {
 		return
 	}
-	// a restart and the next leaf would hold the request back by work whose
-	// moment another side picks. Without a circuit there is nothing to hold back
+	// a restart, a renewal and the next leaf would hold the request back by work
+	// whose moment another side picks. Without a circuit there is nothing to hold back
 	c.session.Tick()
+	if c.circ != nil {
+		c.session.Renew()
+	}
 	c.syncEpoch(now)
 	c.session.Prepare()
 }
@@ -221,7 +229,12 @@ func (c *Conversation) isCutOff(now time.Time) bool {
 
 func (c *Conversation) fresh(now time.Time, need bool) *put {
 	s := c.session
-	if c.catchUp == 0 && s.CanSealReal() {
+	seal, part := s.Due()
+	need = need || seal
+	// a part of a renewal and a message take turns
+	part = part && !c.partLast
+	c.partLast = part
+	if !part && c.catchUp == 0 && s.CanSealReal() {
 		if it := c.takeBody(); it != nil {
 			rec, err := s.Seal(it.body)
 			if err == nil {

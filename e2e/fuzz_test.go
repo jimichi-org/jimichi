@@ -23,9 +23,10 @@ func FuzzParseInner(f *testing.F) {
 	message := make([]byte, InnerSize)
 	message[2] = 2
 	copy(message[innerHeader:], "hi")
-	dummy, ask := make([]byte, InnerSize), make([]byte, InnerSize)
+	dummy, ask, part := make([]byte, InnerSize), make([]byte, InnerSize), make([]byte, InnerSize)
 	dummy[0], ask[0] = flagDummy, flagDummy|flagAsk
-	for _, inner := range [][]byte{message, dummy, ask} {
+	copy(part, []byte{flagDummy | flagPart, 0, 6, 0, 0, 0, 1, 4, 9})
+	for _, inner := range [][]byte{message, dummy, ask, part} {
 		f.Add(inner)
 	}
 	f.Fuzz(func(t *testing.T, raw []byte) {
@@ -34,24 +35,20 @@ func FuzzParseInner(f *testing.F) {
 		if copy(inner, raw); len(raw) > InnerSize {
 			inner = raw
 		}
-		body, dummy, ask, ok := parseInner(inner)
+		body, flags, ok := parseInner(inner)
 		if !ok {
-			if body != nil {
-				t.Fatalf("a refused record gives %x", body)
+			if body != nil || flags != 0 {
+				t.Fatalf("a refused record gives %02x and %x", flags, body)
 			}
 			return
 		}
 		again := make([]byte, InnerSize)
-		if dummy {
-			again[0] |= flagDummy
-		}
-		if ask {
-			again[0] |= flagAsk
-		}
-		again[1], again[2] = byte(len(body)>>8), byte(len(body))
+		again[0], again[1], again[2] = flags, byte(len(body)>>8), byte(len(body))
 		copy(again[innerHeader:], body)
-		if !bytes.Equal(again, inner) || dummy && len(body) > 0 || ask && !dummy {
-			t.Fatalf("% x is accepted as %d bytes, dummy %v, ask %v", inner[:innerHeader], len(body), dummy, ask)
+		part, dummy := flags&flagPart != 0, flags&flagDummy != 0
+		if !bytes.Equal(again, inner) || dummy && !part && len(body) > 0 || part && len(body) <= stepHeader ||
+			flags != 0 && !dummy || part && flags&flagAsk != 0 || flags > 7 {
+			t.Fatalf("% x is accepted as flags %02x and %d bytes", inner[:innerHeader], flags, len(body))
 		}
 	})
 }

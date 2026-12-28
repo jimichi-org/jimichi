@@ -61,7 +61,7 @@ func TestPartsInAnyOrder(t *testing.T) {
 			}
 		}
 		mustReceive(t, resp, sealDummy(t, ini), EventDummy)
-		if !bytes.Equal(ini.sid, resp.sid) {
+		if !bytes.Equal(ini.send.sid, resp.recv.sid) {
 			t.Fatalf("order %v: two transcripts", order)
 		}
 		ini.Close()
@@ -313,7 +313,7 @@ func TestAWholeKK2ThatDoesNotOpenStartsOver(t *testing.T) {
 	}
 }
 
-// fails the nth call from now of the operations the hybrid handshake makes
+// fails the nth call from now of the operations a handshake makes
 type failingNth struct {
 	jcrypto.CryptoProvider
 	left int
@@ -339,6 +339,13 @@ func (p *failingNth) Agree(priv *secmem.Buffer, pub []byte, ctx jcrypto.Context)
 		return nil, errInjected
 	}
 	return p.CryptoProvider.Agree(priv, pub, ctx)
+}
+
+func (p *failingNth) MixKey(chain, secret *secmem.Buffer, ctx jcrypto.Context) (*secmem.Buffer, error) {
+	if p.fail() {
+		return nil, errInjected
+	}
+	return p.CryptoProvider.MixKey(chain, secret, ctx)
 }
 
 func (p *failingNth) DeriveKey(k *secmem.Buffer, purpose string, ctx jcrypto.Context, size int) (*secmem.Buffer, error) {
@@ -474,7 +481,7 @@ func sealOverRecv(t testing.TB, s *Session) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	twin := &Session{p: s.p, role: RoleInitiator, established: true, nonce: s.nonce, sid: s.sid, send: chain{dir: s.recv.dir, slots: slots, n: s.recv.n}}
+	twin := &Session{p: s.p, role: RoleInitiator, established: true, nonce: s.nonce, send: chain{dir: s.recv.dir, sid: s.recv.sid, slots: slots, from: s.recv.from, n: s.recv.n}}
 	defer twin.send.release()
 	return mustSeal(t, twin, "the session it had")
 }

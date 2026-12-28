@@ -420,6 +420,7 @@ func (e *eventPeer) start(rate time.Duration, contact e2e.Card) error {
 	}
 	if e.conv, err = conversation.Start(conversation.Config{
 		Provider: e.p, Self: e.id, Fetch: e.fetch, First: first, Dial: e.dial, Rate: rate, CoverPuts: true,
+		Session: e2e.Options{RenewEvery: E2ERenew},
 	}); err != nil {
 		_ = first.Close()
 		return err

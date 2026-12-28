@@ -1,5 +1,5 @@
 // Package noise shares transactional NN, NK and KK token processing between link and E2E profiles;
-// the link also runs the hybrid variants of the three, E2E the hybrid KK.
+// the link also runs the hybrid variants of the three and the one-way N, E2E the hybrid KK.
 package noise
 
 import (
@@ -30,6 +30,12 @@ const (
 type Pattern struct {
 	PreInitiator, PreResponder []Token
 	Messages                   [][]Token
+}
+
+// one message to a known static key, and no transport after it
+var canonicalN = Pattern{
+	PreResponder: []Token{TokenS},
+	Messages:     [][]Token{{TokenE, TokenES}},
 }
 
 var canonicalNN = Pattern{
@@ -65,6 +71,7 @@ var canonicalKKhfs = Pattern{
 	Messages:     [][]Token{{TokenE, TokenES, TokenE1, TokenSS}, {TokenE, TokenEE, TokenEKEM1, TokenSE}},
 }
 
+var N = clonePattern(canonicalN)
 var NN = clonePattern(canonicalNN)
 var NK = clonePattern(canonicalNK)
 var KK = clonePattern(canonicalKK)
@@ -96,7 +103,7 @@ func canonicalPattern(p Pattern) (Pattern, string, error) {
 	for _, c := range []struct {
 		p    Pattern
 		name string
-	}{{canonicalNN, "NN"}, {canonicalNK, "NK"}, {canonicalKK, "KK"},
+	}{{canonicalN, "N"}, {canonicalNN, "NN"}, {canonicalNK, "NK"}, {canonicalKK, "KK"},
 		{canonicalNNhfs, "NN" + hybridSuffix}, {canonicalNKhfs, "NK" + hybridSuffix}, {canonicalKKhfs, "KK" + hybridSuffix}} {
 		if samePattern(p, c.p) {
 			return clonePattern(c.p), c.name, nil
@@ -256,7 +263,7 @@ func newNoise(cfg NoiseConfig, allocate func(int) (*secmem.Buffer, error)) (*Han
 		}
 		local = staticSnapshot{raw: cfg.Local, pub: bytes.Clone(pub)}
 	}
-	if base == "KK" && (local == nil || len(cfg.RemoteStatic) == 0) || base == "NK" && (cfg.Initiator && len(cfg.RemoteStatic) == 0 || !cfg.Initiator && local == nil) {
+	if base == "KK" && (local == nil || len(cfg.RemoteStatic) == 0) || (base == "NK" || base == "N") && (cfg.Initiator && len(cfg.RemoteStatic) == 0 || !cfg.Initiator && local == nil) {
 		return nil, ErrConfig
 	}
 	return newHandshake(Config{Provider: cfg.Provider, Pattern: pattern,
@@ -304,7 +311,7 @@ func newHandshake(cfg Config, backend symmetricBackend, size int) (*HandshakeSta
 		return nil, err
 	}
 	noiseLink, production := backend.(noiseBackend)
-	if strings.HasSuffix(name, hybridSuffix) && !production {
+	if (name == "N" || strings.HasSuffix(name, hybridSuffix)) && !production {
 		return nil, ErrPattern
 	}
 	cfg.Pattern = pattern
@@ -394,6 +401,8 @@ func (hs *HandshakeState) MixHash(d []byte) error {
 }
 
 func (hs *HandshakeState) Done() bool { return hs.msg == len(hs.pattern.Messages) }
+
+func (hs *HandshakeState) oneWay() bool { return len(hs.pattern.Messages) == 1 }
 
 func (hs *HandshakeState) myTurn() bool {
 	return !hs.closed && !hs.split && !hs.Done() && (hs.msg%2 == 0) == hs.initiator
@@ -598,7 +607,7 @@ func (hs *HandshakeState) read(st *step, msg []byte) ([]byte, error) {
 // Split hands the two direction keys to the caller and keeps nothing secret;
 // sid is the final transcript hash
 func (hs *HandshakeState) Split() (i2r, r2i *secmem.Buffer, sid []byte, err error) {
-	if hs.closed || hs.split || !hs.Done() {
+	if hs.closed || hs.split || !hs.Done() || hs.oneWay() {
 		return nil, nil, nil, ErrState
 	}
 	if hs.ck == nil {
@@ -614,7 +623,7 @@ func (hs *HandshakeState) Split() (i2r, r2i *secmem.Buffer, sid []byte, err erro
 }
 
 func (hs *HandshakeState) SplitTransport() (i2r, r2i *CipherState, sid []byte, err error) {
-	if !hs.production || hs.closed || hs.split || !hs.Done() {
+	if !hs.production || hs.closed || hs.split || !hs.Done() || hs.oneWay() {
 		return nil, nil, nil, ErrState
 	}
 	first, second, err := hs.backend.split(hs.p, hs.symmetricState)

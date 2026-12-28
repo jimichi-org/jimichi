@@ -596,15 +596,42 @@ type view struct {
 	Asked                          bool
 	StoredAt                       time.Time
 	Fetches, HeldUntil, Holds      int
-	Accepted, SID                  []byte
+	Accepted, SendSID, RecvSID     []byte
 	Offer                          offer
 	EI                             []byte
 	Parts, Taken                   assembly
 	SendSlots, RecvSlots           []byte
 	SendReady, Doubted             bool
 	SendN, RecvN, RecvOpened       uint64
+	SendFrom, RecvFrom             uint64
 	Seen                           []string
 	SeenNext                       int
+	Born                           time.Time
+	Renew                          renewalView
+}
+
+type renewalView struct {
+	Attempt              uint32
+	Waiting, Owed, Heard bool
+	Send, Recv           []byte
+	MadeAt, ReadAt       time.Time
+	Since                time.Time
+	Pause                time.Duration
+	Out                  outgoing
+	In                   incoming
+}
+
+func (r *renewal) view() renewalView {
+	v := renewalView{Attempt: r.attempt, Waiting: r.hs != nil, Owed: r.owed, Heard: r.heard,
+		MadeAt: r.madeAt, ReadAt: r.readAt, Since: r.since, Pause: r.pause, Out: r.out, In: r.in}
+	v.In.msg = bytes.Clone(r.in.msg)
+	if r.send.slots != nil {
+		v.Send = bytes.Clone(r.send.slots.Bytes())
+	}
+	if r.recv.slots != nil {
+		v.Recv = bytes.Clone(r.recv.slots.Bytes())
+	}
+	return v
 }
 
 func (s *Session) view() view {
@@ -620,7 +647,7 @@ func (s *Session) view() view {
 	v.Asked, v.Doubted = s.asked, s.doubted
 	v.StoredAt, v.Fetches = s.offer.storedAt, s.fetches
 	v.HeldUntil, v.Holds = s.heldUntil, s.holds
-	v.Accepted, v.SID = bytes.Clone(s.accepted), bytes.Clone(s.sid)
+	v.Accepted, v.SendSID, v.RecvSID = bytes.Clone(s.accepted), bytes.Clone(s.send.sid), bytes.Clone(s.recv.sid)
 	if s.send.slots != nil {
 		v.SendSlots = bytes.Clone(s.send.slots.Bytes())
 	}
@@ -629,7 +656,9 @@ func (s *Session) view() view {
 	}
 	v.SendReady = s.send.ready
 	v.SendN, v.RecvN, v.RecvOpened = s.send.n, s.recv.n, s.recv.opened
+	v.SendFrom, v.RecvFrom = s.send.from, s.recv.from
 	v.Seen, v.SeenNext = slices.Clone(s.seen.keys), s.seen.next
+	v.Born, v.Renew = s.bornAt, s.renew.view()
 	return v
 }
 

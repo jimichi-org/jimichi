@@ -94,7 +94,7 @@ func assertNoCircuit(t *testing.T, r *Relay, delivered, dials *atomic.Int64) {
 }
 func TestPeerFirstFlightAndPaddingCreateNoCircuit(t *testing.T) {
 	for _, kind := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
-		for _, attack := range []string{"padding", "replay", "kci"} {
+		for _, attack := range []string{"padding", "replay", "forgotten replay", "kci"} {
 			t.Run(kind.String()+"/"+attack, func(t *testing.T) {
 				p, err := suite.New(kind)
 				if err != nil {
@@ -115,15 +115,20 @@ func TestPeerFirstFlightAndPaddingCreateNoCircuit(t *testing.T) {
 				s := serveOn(t, p, Config{Peers: func(addr string) (Peer, bool) { return Peer{LinkPub: bytes.Clone(ipub)}, addr == selected }, Deliver: func(uint64, []byte) []byte { delivered.Add(1); return nil }, Dial: func(_ context.Context, _, _ string) (net.Conn, error) {
 					dials.Add(1)
 					return nil, errors.New("unexpected extension")
-				}}, tracked, func(r *Relay) { tracked.relay = r })
+				}}, tracked, func(r *Relay) {
+					tracked.relay = r
+					if attack == "forgotten replay" {
+						r.replays = nil
+					}
+				})
 				var local noise.DHStatic = noise.NewKeyPair(p, ipriv, ipub)
 				if attack == "kci" {
 					ipriv.Release()
 					local = compromisedResponder{p, s.r.cfg.StaticPriv, ipub, s.pub}
 				}
 				version, size := HelloFormat(p, link.KEMDefault)
-				header := append([]byte{version, 2, byte(len(selected))}, []byte(selected)...)
-				pattern, payload := kkHello(p, len(header), len(ipub))
+				header := helloHeader(version, 2, selected)
+				pattern, payload := kkHello(p, len(ipub))
 				hs, err := noise.NewNoise(noise.NoiseConfig{Provider: p, Pattern: pattern, Initiator: true, Prologue: linkPrologue(p, "kk", header), Local: local, RemoteStatic: s.pub})
 				if err != nil {
 					t.Fatal(err)
@@ -133,7 +138,10 @@ func TestPeerFirstFlightAndPaddingCreateNoCircuit(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				flight := append(header, first...)
+				flight := sealHello(t, p, s.pub, header, first)
+				if len(flight) != size {
+					t.Fatalf("a first flight of %d bytes, want %d", len(flight), size)
+				}
 				var handled <-chan struct{}
 				connect := func() net.Conn {
 					raw, err := net.DialTimeout("tcp", s.addr, time.Second)
@@ -197,6 +205,14 @@ func TestPeerFirstFlightAndPaddingCreateNoCircuit(t *testing.T) {
 				raw = connect()
 				if _, err := raw.Write(flight); err != nil {
 					t.Fatal(err)
+				}
+				if attack == "replay" {
+					if n, err := raw.Read(answer); n != 0 || err != io.EOF {
+						t.Fatalf("a copy got %d bytes, %v", n, err)
+					}
+					finishHandler(t, handled)
+					assertNoCircuit(t, s.r, &delivered, &dials)
+					return
 				}
 				if _, err := io.ReadFull(raw, answer); err != nil {
 					t.Fatal(err)

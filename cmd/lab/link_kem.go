@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/suite"
@@ -79,4 +80,19 @@ func e2eKEMTag(kem string) string {
 		return ""
 	}
 	return " e2e_kem=" + kem
+}
+
+// a report from before the field had no renewals of the keys
+func renewOf(every string) string {
+	if every == "" {
+		return time.Duration(0).String()
+	}
+	return every
+}
+
+func e2eRenewTag(every string) string {
+	if renewOf(every) == renewOf("") {
+		return ""
+	}
+	return " e2e_renew=" + every
 }

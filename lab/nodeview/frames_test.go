@@ -6,14 +6,17 @@ import (
 )
 
 func TestFrameReassemblyEverySplit(t *testing.T) {
-	var flight, frame [528]byte
+	var flight [flightSize]byte
+	var frame [528]byte
 	for i := range flight {
 		flight[i] = byte(i)
+	}
+	for i := range frame {
 		frame[i] = byte(i*7 + 3)
 	}
 	all := append(append([]byte(nil), flight[:]...), frame[:]...)
 	for split := 0; split <= len(all); split++ {
-		r := reassembler{flight: make([]byte, 528), frame: make([]byte, 528)}
+		r := reassembler{flight: make([]byte, flightSize), frame: make([]byte, 528)}
 		flights, frames := 0, 0
 		onFlight := func(b []byte) {
 			flights++
@@ -36,15 +39,15 @@ func TestFrameReassemblyEverySplit(t *testing.T) {
 }
 
 func TestFrameReassemblyFragmentCoalesceAndPartial(t *testing.T) {
-	// 100+500+456 bytes contain one 528-byte flight and one 528-byte frame
-	b := make([]byte, 1056)
-	r := reassembler{flight: make([]byte, 528), frame: make([]byte, 528)}
+	// 100+2100+440 bytes contain one 2112-byte flight and one 528-byte frame
+	b := make([]byte, 2640)
+	r := reassembler{flight: make([]byte, flightSize), frame: make([]byte, 528)}
 	flight, frame := 0, 0
 	onFlight := func([]byte) { flight++ }
 	onFrame := func([]byte) { frame++ }
 	r.add(b[:100], onFlight, onFrame)
-	r.add(b[100:600], onFlight, onFrame)
-	r.add(b[600:], onFlight, onFrame)
+	r.add(b[100:2200], onFlight, onFrame)
+	r.add(b[2200:], onFlight, onFrame)
 	if flight != 1 || frame != 1 {
 		t.Fatalf("fragment totals %d %d", flight, frame)
 	}

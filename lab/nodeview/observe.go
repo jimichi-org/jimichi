@@ -144,6 +144,8 @@ type collector struct {
 	now                   func() int64
 	latch                 latchRecord
 	visits                [6]uint64
+	// the port of the peer behind a first message; nil outside a node
+	readFlight func([]byte) uint16
 }
 
 const (

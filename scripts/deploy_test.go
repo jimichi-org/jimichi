@@ -346,6 +346,19 @@ func TestEveryClientOfTheStandStatesTheSession(t *testing.T) {
 			}
 		}
 	}
+	// the client of a foreign anchor ends before any session
+	renewals := 0
+	for name, args := range runs {
+		switch every := flagValue(args, "-renew-every"); {
+		case every == "60s":
+			renewals++
+		case every != "" || !strings.Contains(name, "e2e.sh"):
+			t.Errorf("%s renews the keys every %q, want 60s at both sides of a conversation", name, every)
+		}
+	}
+	if renewals != 4 {
+		t.Errorf("%d clients state the pause between renewals, want 4", renewals)
+	}
 	echo := regexp.MustCompile(`-exit["',\s=-]+echo`)
 	for file, text := range files {
 		if echo.MatchString(text) {

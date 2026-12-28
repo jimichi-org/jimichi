@@ -19,13 +19,15 @@ const (
 )
 
 // opens with the sender, so as initiator the recipient sends the confirming
-// dummy first
+// dummy first. The last messages go under renewed keys
 var denyScript = []scenario.Line{
 	{FromSender: true, Body: []byte("the meeting moves to thursday")},
 	{Body: []byte("noted")},
 	{FromSender: true, Dummy: true},
 	{Dummy: true},
+	{Renewal: true},
 	{FromSender: true, Body: []byte("bring the signed copy")},
+	{Body: []byte("it is with me")},
 }
 
 // a demonstration, not a measurement: the verdicts for one suite and both
@@ -67,6 +69,7 @@ type denyRecord struct {
 	From  string `json:"from"`
 	Kind  string `json:"kind"`
 	Dummy bool   `json:"dummy,omitempty"`
+	Part  bool   `json:"part,omitempty"`
 	Size  int    `json:"size"`
 	Body  string `json:"body,omitempty"`
 	Hex   string `json:"hex"`
@@ -239,7 +242,7 @@ func denyRecords(t *scenario.Transcript) []denyRecord {
 		if r.FromSender {
 			from = "sender"
 		}
-		out[i] = denyRecord{From: from, Kind: kinds[r.Kind], Dummy: r.Dummy, Size: len(r.Bytes), Body: string(r.Body), Hex: hex.EncodeToString(r.Bytes)}
+		out[i] = denyRecord{From: from, Kind: kinds[r.Kind], Dummy: r.Dummy, Part: r.Part, Size: len(r.Bytes), Body: string(r.Body), Hex: hex.EncodeToString(r.Bytes)}
 	}
 	return out
 }

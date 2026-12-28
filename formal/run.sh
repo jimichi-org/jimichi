@@ -24,6 +24,18 @@ kk    with_confirmation           FTTTFTFF
 kk    with_directions             TTTFTTFF
 kk    with_ratchet                FTFFFTFF
 kk    with_ring                   TTTTTFFF
+renew -                           TTTTTF
+renew with_es                     FFTTFF
+renew with_ss                     TTTFTF
+renew with_ee                     FTTTTF
+renew with_se                     FTFTFF
+renew with_cards_in_prologue      TFFFTF
+renew with_session_in_prologue    TFFFTF
+renew with_attempt_in_prologue    TFFFTF
+renew with_switch_on_record       FTTTTF
+renew with_directions             TTTTFF
+reader -                          TF
+reader with_ee                    FF
 deny  -                           T
 deny  with_unsigned               N
 deny  with_receiver_key           N
@@ -53,7 +65,7 @@ run_case() {
 	trap 'rm -rf "$dir"' RETURN
 	cp ./*.pv ./*.pvl "$dir"
 	case $model in
-	kk | deny) libs=(primitives kk) ;;
+	kk | renew | reader | deny) libs=(primitives kk) ;;
 	*) libs=(primitives) ;;
 	esac
 	files=("$dir/$model.pv")
@@ -76,10 +88,10 @@ run_case() {
 		-e 's/^RESULT .* cannot be proved\.$/?/p' | tr -d '\n')
 	if [ "${#got}" = "${#want}" ] && matches "$want" "$got" &&
 		{ [[ $want != *N* ]] || grep -q '^A trace has been found\.$' <<<"$out"; }; then
-		printf 'ok   %-5s %-28s %-8s %ss\n' "$model" "$flags" "$got" "$((SECONDS - start))"
+		printf 'ok   %-6s %-28s %-8s %ss\n' "$model" "$flags" "$got" "$((SECONDS - start))"
 		return 0
 	fi
-	printf 'FAIL %-5s %-28s want %s got %s %ss\n' "$model" "$flags" "$want" "$got" "$((SECONDS - start))"
+	printf 'FAIL %-6s %-28s want %s got %s %ss\n' "$model" "$flags" "$want" "$got" "$((SECONDS - start))"
 	printf '%s\n' "$out" | grep -E '^(RESULT|Error)|rror:' | sed 's/^/     /'
 	return 1
 }

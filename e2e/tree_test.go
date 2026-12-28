@@ -13,6 +13,15 @@ import (
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 )
 
+func treeRoot(t testing.TB) *secmem.Buffer {
+	t.Helper()
+	root, err := secmem.NewFrom(seqBytes(0, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
 // a session with nothing but the two trees, both from the root 00..1f under
 // SID 20..3f and the direction 01
 func treeSession(t testing.TB, p jcrypto.CryptoProvider) *Session {
@@ -21,16 +30,9 @@ func treeSession(t testing.TB, p jcrypto.CryptoProvider) *Session {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Session{p: p, sid: seqBytes(0x20, 32), established: true, role: RoleInitiator, nonce: nonce}
+	s := &Session{p: p, established: true, role: RoleInitiator, nonce: nonce}
 	for _, c := range []*chain{&s.send, &s.recv} {
-		root, err := secmem.NewFrom(seqBytes(0, 32))
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.dir = dirI2R
-		c.slots, err = newSlots(root)
-		root.Release()
-		if err != nil {
+		if *c, err = s.newChain(dirI2R, seqBytes(0x20, 32), treeRoot(t), 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -41,14 +43,14 @@ func treeSession(t testing.TB, p jcrypto.CryptoProvider) *Session {
 // takes number m as Receive would and returns its record key
 func (s *Session) jump(t testing.TB, m uint64) []byte {
 	t.Helper()
-	mk, next, err := s.openKey(m)
+	mk, next, err := s.openKey(&s.recv, m)
 	if err != nil {
 		t.Fatal(err)
 	}
 	key := bytes.Clone(mk.Bytes())
 	mk.Release()
 	s.recv.slots.Release()
-	s.recv.slots, s.recv.n = next, m+1
+	s.recv.slots, s.recv.from, s.recv.n = next, m+1, m+1
 	return key
 }
 
@@ -309,12 +311,9 @@ func TestTreeAnyOrder(t *testing.T) {
 // node (level, first) straight from the root
 func treeNode(t *testing.T, s *Session, level int, first uint64) []byte {
 	t.Helper()
-	node, err := secmem.NewFrom(seqBytes(0, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
+	node := treeRoot(t)
 	for l := treeDepth; l > level; l-- {
-		ctx, err := s.nodeContext(dirI2R, l, first>>l<<l)
+		ctx, err := s.nodeContext(seqBytes(0x20, 32), dirI2R, l, first>>l<<l)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -371,7 +370,7 @@ func nodesOver(t *testing.T, s *Session, last uint64) [][]byte {
 		if level == 0 {
 			return
 		}
-		ctx, err := s.nodeContext(dirI2R, level, first)
+		ctx, err := s.nodeContext(seqBytes(0x20, 32), dirI2R, level, first)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -387,11 +386,7 @@ func nodesOver(t *testing.T, s *Session, last uint64) [][]byte {
 			walk(child, level-1, at)
 		}
 	}
-	root, err := secmem.NewFrom(seqBytes(0, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	walk(root, treeDepth, 0)
+	walk(treeRoot(t), treeDepth, 0)
 	return out
 }
 

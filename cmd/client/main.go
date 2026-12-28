@@ -68,6 +68,7 @@ func main() {
 	drainEvery := flag.Int("drain-every", 0, "only with -cover-puts: every N-th request of a circuit carries no put, so a backlog drains; 0 turns it off, else 4, 8 or 16")
 	respond := flag.Bool("respond", false, "answer every message of the contact with its number and text")
 	handshakeTimeout := flag.Duration("handshake-timeout", 60*time.Second, "how long the initiator waits for the answer to its handshake once the mailbox holds it, then starts over; it also keeps the private half of that handshake in memory for at most 5.5 min plus twice this, or until the host wakes if it sleeps past that; with a KEM at least 40 times -rate, which is checked, and 40 times the -rate of a slower peer, which is not")
+	renewEvery := flag.Duration("renew-every", 60*time.Second, "pause between two renewals of the keys of the conversation, 10s to 10m and at least 40 times -rate with a KEM or 20 times without one; keys are erased 15 min past this pause after they were made, renewed or not; 0 turns both off and leaves a copy of the keys good for the whole session; set it the same at both clients")
 	vaultPath := flag.String("vault", "", "the container file whose volume gives the identity and holds the contact, opened by PUT /vault/init or /vault/unlock of -admin; under -sandbox strict a new one wants an empty directory, not the root of a volume with lost+found; empty keeps the identity in RAM for the process only")
 	flag.Parse()
 
@@ -97,7 +98,7 @@ func main() {
 		hops: *hops, count: *count, missing: *missing, drainEvery: *drainEvery,
 		fixed: *fixed, auth: *auth, consistency: *consistency, harden: *harden, coverPuts: *coverPuts, respond: *respond,
 		rate: *rate, jitter: *jitter, interval: *interval,
-		skew: *skew, handshakeTimeout: *handshakeTimeout, vault: *vaultPath, sandbox: level,
+		skew: *skew, handshakeTimeout: *handshakeTimeout, renewEvery: *renewEvery, vault: *vaultPath, sandbox: level,
 	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)

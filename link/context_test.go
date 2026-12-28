@@ -13,10 +13,11 @@ func TestHandshakePrologueFields(t *testing.T) {
 	for _, s := range []jcrypto.Suite{jcrypto.SuiteC25519, jcrypto.SuiteGOST} {
 		p, _ := suite.New(s)
 		for mode, name := range []string{"nn", "nk", "kk"} {
-			for _, version := range []byte{4, 5} {
-				header := []byte{version, byte(mode), 0}
+			for _, version := range []byte{6, 7} {
+				header := append([]byte{version, byte(mode), 0}, make([]byte, 64)...)
 				if mode == 2 {
-					header = append([]byte{version, 2, 9}, []byte("n.test:80")...)
+					header[2] = 9
+					copy(header[3:], "n.test:80")
 				}
 				want := append([]byte("jimichi/link/v1/"+s.String()+"/"+name), 0, wire.Version)
 				want = binary.BigEndian.AppendUint16(want, uint16(len(header)))

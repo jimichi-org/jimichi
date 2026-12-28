@@ -20,7 +20,7 @@ Commands: [Reproduce](#reproduce). What is measured today and what is planned: [
 
 ## Results
 
-Every series below that has a link was recorded over the classical one (a 528-byte handshake). On c25519 the link is now hybrid, and its cost has not been measured ([EXPERIMENT](EXPERIMENT.md#the-link-of-the-testbed)).
+Every series below that has a link was recorded over the classical one, with handshake messages of 528 bytes. On c25519 the link is now hybrid, and on both suites the messages take 2112 bytes with the first one sealed; the cost of either has not been measured ([EXPERIMENT](EXPERIMENT.md#the-link-of-the-testbed)).
 
 A passive observer sees only when frames cross the entry link and the last link between relays. It
 counts frames per time window for every flow and correlates every entry flow with every exit flow.

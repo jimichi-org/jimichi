@@ -207,10 +207,11 @@ var phases = []phase{
 	{"half of the first message", func(t *testing.T, p jcrypto.CryptoProvider, serve func(Config, net.Listener) *served) func() {
 		s := serve(Config{}, listenLoopback(t))
 		raw := dialFrom(t, s, "127.0.0.1")
-		version, size := HelloFormat(p, link.KEMDefault)
-		hello := make([]byte, size/2)
-		hello[0], hello[1] = version, 1
-		if _, err := raw.Write(hello); err != nil {
+		_, size := HelloFormat(p, link.KEMDefault)
+		if _, err := raw.Write(s.pub[:1]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := raw.Write(make([]byte, size/2-1)); err != nil {
 			t.Fatal(err)
 		}
 		waitUntil(t, "the connection taken", teardownLimit, func() bool { return s.r.inboundLinks() == 1 })

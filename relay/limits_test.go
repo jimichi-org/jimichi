@@ -681,12 +681,13 @@ func TestAdmissionLimitsRefuseAndCount(t *testing.T) {
 }
 
 // the zeroes above mean something only while an admitted hello costs what they
-// count: one encapsulation at the responder, by the cost counter of the refusals
+// count: the agreement of the envelope, es and ee, and one encapsulation at the
+// responder, by the cost counter of the refusals
 func TestAnAdmittedHelloCostsOneEncapsulation(t *testing.T) {
 	s, cost := serveCounted(t, Config{Deliver: echo})
 	idleLink(t, s)
-	if k, a, m := cost.keyPairs.Load(), cost.agreements.Load(), cost.kems.Load(); k != 1 || a != 2 || m != 1 {
-		t.Fatalf("an admitted NK hello cost %d key pairs, %d agreements and %d KEM operations, want 1, 2 and 1", k, a, m)
+	if k, a, m := cost.keyPairs.Load(), cost.agreements.Load(), cost.kems.Load(); k != 1 || a != 3 || m != 1 {
+		t.Fatalf("an admitted NK hello cost %d key pairs, %d agreements and %d KEM operations, want 1, 3 and 1", k, a, m)
 	}
 }
 

@@ -518,6 +518,7 @@ func relayChild(c *childIO) (err error) {
 		return fail(ReasonIPC)
 	}
 	col.view.position = uint8(self)
+	col.readFlight = flightReader(p, linkPriv, linkPub)
 	ring, e := relay.NewOnionRing(op, onionPriv, onionPub, 0)
 	if e != nil {
 		return fail(ReasonEnrollment)

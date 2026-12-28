@@ -85,13 +85,13 @@ func (s *Session) skipTo(t testing.TB, n uint64) {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	leaf, next, err := s.descend(s.send.slots, s.send.dir, s.send.n, n-1)
+	leaf, next, err := s.descend(&s.send, n-1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	leaf.Release()
 	s.send.slots.Release()
-	s.send.slots, s.send.n, s.send.ready = next, n, false
+	s.send.slots, s.send.from, s.send.n, s.send.ready = next, n, n, false
 }
 
 // a forged number costs at most 65 DeriveKey and one Open and changes nothing,

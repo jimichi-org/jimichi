@@ -13,11 +13,17 @@ import (
 
 // the values the documentation states, held literally
 func TestDocumentedValues(t *testing.T) {
-	if treeDepth != 32 || prologueVersion != 2 || bitmapSize != 64 || RecordSize != 392 || InnerSize != 371 || MaxBody != 368 || QueueSize != 16 {
+	if treeDepth != 32 || prologueVersion != 3 || bitmapSize != 64 || RecordSize != 392 || InnerSize != 371 || MaxBody != 368 || QueueSize != 16 {
 		t.Fatalf("tree %d, prologue %d, bitmap %d, record %d, inner %d, body %d, queue %d",
 			treeDepth, prologueVersion, bitmapSize, RecordSize, InnerSize, MaxBody, QueueSize)
 	}
+	if RenewDeadline != 15*time.Minute || StepRetry != 10*time.Second || stepChunk != 363 {
+		t.Fatalf("deadline %v, retry %v, %d bytes of a renewal in a part", RenewDeadline, StepRetry, stepChunk)
+	}
 	o := Options{}.withDefaults()
+	if o.RenewEvery != 0 {
+		t.Fatalf("renewals every %v without being asked for", o.RenewEvery)
+	}
 	if o.HandshakeTimeout != 60*time.Second || o.HandshakeLife != 450*time.Second || o.StaleFetches != 450 || o.Seen != 64 || o.Now == nil {
 		t.Fatalf("defaults %+v", o)
 	}

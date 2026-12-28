@@ -247,7 +247,12 @@ func command(args []string, stdout, stderr io.Writer) int {
 	binList := fs.String("bins", "100ms", "comma-separated observation windows, each scored on the same runs")
 	repeats := fs.Int("repeats", 1, "runs per configuration")
 	out := fs.String("out", "artifacts", "directory for the json report")
-	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, and one level of exponential delay at the relays, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, with -cover-plan clock, relays on their own clocks, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, circuit setup, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of -bench-packages, conversation: block 1, two entry links of one conversation through a mailbox, silent: the flow distinguisher, forward gaps of silent flows against talking ones at add-1x and fixed-2x, events: block 2, one cut link or none, and the other end of its circuit named by openings, closings and frames, -repeats counts its blocks of three runs, trace: records the frame times of runs of paced levels, shuffled in each repeat, and scores nothing, flow: exports recorded traces for a trained attack and judges its scores, no traffic")
+	set := fs.String("set", "main", "main: cover strategies, rates: constant rate at several speeds, paced: relays on their own clocks, and one level of exponential delay at the relays, mark: active timing marks with sham controls and survival, paths: the choice of a chain among -nodes with -rogue of them rogue, no traffic, deny: a recipient forges a conversation of the end-to-end layer, no traffic, renewal: how long a copy of the session state of one client opens records, on a model clock, no traffic, cover: payload against cover cells at the entry, immediate with cover against constant rate, with -cover-plan clock, relays on their own clocks, keymem: cooperative object exposure with both policies and every endpoint fixed, vault: block 5, the second area of a container against one-volume files with its controls, trace, integrity and cost, compromise: registered one/two-node views and trust cases, collude: registered residual linking, mailbox: registered request/record distinction, perf: block 6, circuit setup, latency per hop, chain capacity and a node on pinned CPUs on both suites, bench: block 6, reads go test -bench calls of -bench-packages, conversation: block 1, two entry links of one conversation through a mailbox, silent: the flow distinguisher, forward gaps of silent flows against talking ones at add-1x and fixed-2x, events: block 2, one cut link or none, and the other end of its circuit named by openings, closings and frames, -repeats counts its blocks of three runs, trace: records the frame times of runs of paced levels, shuffled in each repeat, and scores nothing, flow: exports recorded traces for a trained attack and judges its scores, no traffic")
+	renewEvery := fs.Duration("renew-every", 60*time.Second, "renewal set: pause between two renewals of the keys, as -renew-every of the client")
+	renewPeriod := fs.Duration("renew-period", 200*time.Millisecond, "renewal set: request period of both clients")
+	renewDelay := fs.Int("renew-delay", 2, "renewal set: ticks from the seal of a record to its receipt")
+	renewMessages := fs.Int("renew-messages", 5, "renewal set: a message of each side every so many ticks, 0 for none")
+	renewWindow := fs.Duration("renew-window", 150*time.Second, "renewal set: model time after a copy in which records are tried, at least twice the pause and a renewal")
 	peerRate := fs.Duration("peer-rate", 200*time.Millisecond, "conversation set: request period of side A; side B fetches at this or twice it")
 	markReplay := fs.String("mark-replay", "", "mark set: replay a mark-v1 observation JSONL without truth")
 	rev := fs.String("rev", "unknown", "code revision recorded in every row")
@@ -336,6 +341,10 @@ func command(args []string, stdout, stderr io.Writer) int {
 		}
 		if strings.HasPrefix(name, "bench-") && *set != "bench" {
 			fmt.Fprintf(stderr, "-%s requires -set bench\n", name)
+			return 2
+		}
+		if strings.HasPrefix(name, "renew-") && *set != "renewal" {
+			fmt.Fprintf(stderr, "-%s requires -set renewal\n", name)
 			return 2
 		}
 		if name == "peer-rate" && *set != conversationTopology {
@@ -509,6 +518,11 @@ func command(args []string, stdout, stderr io.Writer) int {
 			f.duration = traceDuration
 		}
 		return traceCommand(f, stdout, stderr)
+	}
+
+	if *set == "renewal" {
+		return renewalCommand(renewalFlags{explicit: explicit, positional: fs.NArg(), suite: *suiteName, rev: *rev, out: *out, copies: *repeats, seed: *seed,
+			every: *renewEvery, period: *renewPeriod, delay: *renewDelay, messageEvery: *renewMessages, window: *renewWindow}, stdout, stderr)
 	}
 
 	if *set == "silent" && !explicit["flows"] {

@@ -160,7 +160,7 @@ func newVaultBed(t *testing.T, p jcrypto.CryptoProvider, path, mailboxAddr strin
 	}
 	b := &vaultBed{p: p, out: &logBuffer{}, path: path, stop: make(chan os.Signal, 1), exits: make(chan int, 4)}
 	t.Cleanup(func() { checkVaultLines(t, b.out.String()) })
-	f := peerFlags{mailbox: mailboxAddr, vault: path, hops: 3, rate: 50 * time.Millisecond, coverPuts: true, handshakeTimeout: time.Minute}
+	f := peerFlags{mailbox: mailboxAddr, vault: path, hops: 3, rate: 50 * time.Millisecond, coverPuts: true, handshakeTimeout: time.Minute, renewEvery: time.Minute}
 	b.va = newVaultAdmin(p, f, log.New(b.out, "", 0), exists)
 	b.va.e2eKEM = suiteKEM(t, p)
 	srv := httptest.NewServer(b.va.handler())
@@ -292,6 +292,11 @@ type statusFields struct {
 	Asks               uint64  `json:"asks"`
 	Answers            uint64  `json:"answers"`
 	AsksReceived       uint64  `json:"asks_received"`
+	Renewals           uint64  `json:"renewals"`
+	StepFailures       uint64  `json:"step_failures"`
+	Expired            uint64  `json:"expired"`
+	RenewalLastMS      int64   `json:"renewal_last_ms"`
+	RenewalWorstMS     int64   `json:"renewal_worst_ms"`
 	RoundTrips         uint64  `json:"round_trips"`
 	LastRoundTripAt    *string `json:"last_round_trip_at"`
 	LastRoundTripMS    *int64  `json:"last_round_trip_ms"`
@@ -1657,7 +1662,7 @@ func TestAVolumeWithoutAKEMOpensWithNone(t *testing.T) {
 	if c := b.card(t); c.KEM != e2e.KEMNone || c.Bytes()[0] != 1 {
 		t.Fatalf("the own card is of KEM %v, version %d", c.KEM, c.Bytes()[0])
 	}
-	if lines := b.lines(); !slices.ContainsFunc(lines, func(l string) bool { return strings.HasSuffix(l, ", e2e_kem=none") }) {
+	if lines := b.lines(); !slices.ContainsFunc(lines, func(l string) bool { return strings.HasSuffix(l, ", e2e_kem=none, renew=60s") }) {
 		t.Fatalf("no circuit line names the KEM: %q", lines)
 	}
 }

@@ -165,6 +165,21 @@ func TestScoreEventsOfARunThatWasNotReady(t *testing.T) {
 	}
 }
 
+func TestEventsReportCarriesThePauseBetweenRenewals(t *testing.T) {
+	if row := scoreEvents(eventsRunOf(lab.CutClient), "cut-client"); row.E2ERenew != lab.E2ERenew.String() {
+		t.Errorf("the row says %q, the clients ran with %v", row.E2ERenew, lab.E2ERenew)
+	}
+	for said, want := range map[string]string{"": "0s", "0s": "0s", "1m0s": "1m0s"} {
+		rows := eventsSeries(1, 0)
+		for i := range rows {
+			rows[i].E2ERenew = said
+		}
+		if sum := summariseEvents(rows); sum.E2ERenew != want {
+			t.Errorf("rows with %q: the summary says %q, want %q", said, sum.E2ERenew, want)
+		}
+	}
+}
+
 func eventsRowOf(condition string, block int, exit, client string) eventsRow {
 	r := eventsRow{Condition: condition, Block: block, Ready: true, Clients: 6, Hops: 3, Suite: "c25519", BaseSeed: 1, Rev: "abc"}
 	r.loadMark = checkedMark(false)

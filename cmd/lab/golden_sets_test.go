@@ -147,10 +147,14 @@ func goldenBenchCalls(t *testing.T) map[int]benchCall {
 	return parsedCalls(t, texts...)
 }
 
-var e2eKEMLine = regexp.MustCompile(`(?m)^ *"e2e_kem": "none",\n`)
+var (
+	e2eKEMLine   = regexp.MustCompile(`(?m)^ *"e2e_kem": "none",\n`)
+	e2eRenewLine = regexp.MustCompile(`(?m)^ *"e2e_renew": "0s",\n`)
+)
 
-// the lines of the one field the conversation reports got since, and nothing else
-func withoutE2EKEM(b []byte) []byte { return e2eKEMLine.ReplaceAll(b, nil) }
+// the lines of the two fields the conversation reports got since, and nothing else
+func withoutE2ERenew(b []byte) []byte { return e2eRenewLine.ReplaceAll(b, nil) }
+func withoutE2EKEM(b []byte) []byte   { return e2eKEMLine.ReplaceAll(withoutE2ERenew(b), nil) }
 
 // the summaries and what is printed of them as a function of their rows, for
 // runs over the classical link: a level added to the lab leaves the bytes of
@@ -189,7 +193,8 @@ func TestSetSummaryBytes(t *testing.T) {
 		{"compare", reportBytes(t, compare(mainRows)), "f79ff01362c7cc0d6af25561d042e2e974fcfb8974aaa75154ea4fe4c68c7f69", 1146},
 		{"silent", reportBytes(t, silent), "89d982478c3bc7528a7c289559b25f73fa40e85bec812e2886f9c0deb7c0e5c7", 6695},
 		{"silent print", printed(func(w io.Writer) { printSilentSummary(w, silent) }), "6c9df4acc40a1a6eb6cc8dcb6397c96ca8daf270a477a4a2339a7e8097cc5f90", 1451},
-		{"conversation", reportBytes(t, talk), "6eb85c4200d9a2cc10ca05ffc6e93f90325274e5380cf9f799db4ce619f3fcbf", 21099},
+		{"conversation", reportBytes(t, talk), "884930fa1d4fbc8201c37cf012a2f74c96bfbee93266ad522994802350ae4a03", 21432},
+		{"conversation before e2e_renew", withoutE2ERenew(reportBytes(t, talk)), "6eb85c4200d9a2cc10ca05ffc6e93f90325274e5380cf9f799db4ce619f3fcbf", 21099},
 		{"conversation before e2e_kem", withoutE2EKEM(reportBytes(t, talk)), "e3b680b0ea59703b24ad0aa812fbd8dd39d5c9c72f2557c13b683d809870c4ea", 20766},
 		{"conversation print", printed(func(w io.Writer) { printConversationSummary(w, talk) }), "c05789e72fc9aa49e2c0ce023542739aa3abe7a186367beeb0c01f279b128369", 1936},
 		{"bench", reportBytes(t, bench), "0dc7022e8a5d1f2ba68c67ad4b6b56033f5e8715ad3fb22c326c09b545a3c0c1", 18266},

@@ -20,9 +20,9 @@ import (
 )
 
 // report structs that name a suite and no link of their own: the denial of a
-// transcript, the container and the password stretch measure none, and a
-// benchmark of link has the KEM in the name of its leaf
-var withoutALink = map[string]bool{"benchRow": true, "benchExpected": true, "denyReport": true, "VaultReport": true, "StretchTrial": true, "StretchManifest": true}
+// transcript, the copy of a session, the container and the password stretch
+// measure none, and a benchmark of link has the KEM in the name of its leaf
+var withoutALink = map[string]bool{"benchRow": true, "benchExpected": true, "denyReport": true, "renewalReport": true, "VaultReport": true, "StretchTrial": true, "StretchManifest": true}
 
 // every row and every summary that names its suite names the KEM of its links
 func TestReportsNameTheLinkKEM(t *testing.T) {
@@ -98,7 +98,7 @@ func TestReportsNameTheEndToEndKEM(t *testing.T) {
 	if lab.E2EKEM.String() != "none" {
 		t.Fatalf("the contacts of the harness run %v: its rows no longer compare with the recorded series", lab.E2EKEM)
 	}
-	for _, v := range []any{conversationRow{}, conversationLine{}, conversationSummary{}, denyRow{}} {
+	for _, v := range []any{conversationRow{}, conversationLine{}, conversationSummary{}, eventsRow{}, eventsSummary{}, denyRow{}} {
 		if !slices.Contains(jsonKeys(v), "e2e_kem") {
 			t.Errorf("%T names no KEM of the end-to-end handshake", v)
 		}
@@ -110,6 +110,17 @@ func TestChildOverAnotherLinkIsRefused(t *testing.T) {
 	for said, ok := range map[string]bool{"mlkem1024": true, "none": false, "": false} {
 		if err := sameLink(perf.Ready{LinkKEM: said}, c); (err == nil) != ok {
 			t.Errorf("a child over %q for a cell over %v: %v", said, c.kem, err)
+		}
+	}
+}
+
+func TestReportsNameThePauseBetweenRenewals(t *testing.T) {
+	if lab.E2ERenew != 0 {
+		t.Fatalf("the clients of the harness renew their keys every %v: its rows no longer compare with the recorded series", lab.E2ERenew)
+	}
+	for _, v := range []any{conversationRow{}, conversationLine{}, conversationSummary{}, eventsRow{}, eventsSummary{}} {
+		if !slices.Contains(jsonKeys(v), "e2e_renew") {
+			t.Errorf("%T names no pause between renewals", v)
 		}
 	}
 }
@@ -198,6 +209,15 @@ func TestLinesDoNotMixLinkKEMs(t *testing.T) {
 	if len(sum.Lines) != 2 || sum.E2EKEM != "none" || sum.Lines[0].E2EKEM != "mlkem1024" || *sum.Lines[0].AUC.Median != 0.9 || sum.Lines[1].E2EKEM != "none" || *sum.Lines[1].AUC.Median != 0.6 ||
 		sum.Lines[0].Unflagged.E2EKEM != "mlkem1024" || sum.Lines[0].Unflagged.Runs != 1 {
 		t.Errorf("conversation over two handshakes: %s", encode(t, sum.Lines))
+	}
+	for i := range talk {
+		talk[i].E2EKEM, talk[i].E2ERenew = "none", []string{"", "0s", "1m0s", "0s"}[i]
+	}
+	// a row from before the field joins the ones without renewals: 0.5, 0.6, 0.7
+	sum = summariseConversation(talk, 0.2, 1, 0.001)
+	if len(sum.Lines) != 2 || sum.E2ERenew != "0s" || sum.Lines[0].E2ERenew != "0s" || sum.Lines[0].Runs != 3 || *sum.Lines[0].AUC.Median != 0.6 ||
+		sum.Lines[1].E2ERenew != "1m0s" || *sum.Lines[1].AUC.Median != 0.9 || sum.Lines[1].Unflagged.E2ERenew != "1m0s" || sum.Lines[1].Unflagged.Runs != 1 {
+		t.Errorf("conversation with renewals and without: %s", encode(t, sum.Lines))
 	}
 
 	var timed []perfRow
@@ -330,22 +350,23 @@ func TestNamesCarryTheKEM(t *testing.T) {
 }
 
 // the KEM of the end-to-end handshake has a name of its own beside that of the
-// link: in the header, on each of the six lines and in the three tests
-func TestNamesCarryTheE2EKEM(t *testing.T) {
+// link: in the header, on each of the six lines and in the three tests. The pause
+// between renewals stands in the same places
+func TestNamesCarryTheE2EKEMAndTheRenewals(t *testing.T) {
 	var talk []conversationRow
 	for _, r := range goldenConversationRows() {
-		r.E2EKEM = "mlkem1024"
+		r.E2EKEM, r.E2ERenew = "mlkem1024", "1m0s"
 		talk = append(talk, r)
 	}
 	sum := summariseConversation(talk, 0.2, 3, 0.001)
 	if !slices.ContainsFunc(sum.Tests, func(ts coverTest) bool {
-		return ts.Name == "leak-cover against cover e2e_kem=mlkem1024 at 10ms"
+		return ts.Name == "leak-cover against cover e2e_kem=mlkem1024 e2e_renew=1m0s at 10ms"
 	}) {
 		t.Errorf("no test names the handshake: %s", encode(t, sum.Tests))
 	}
 	var b bytes.Buffer
 	printConversationSummary(&b, sum)
-	if n := strings.Count(b.String(), " e2e_kem=mlkem1024"); n != 1+6+3 || strings.Contains(b.String(), " kem=") {
+	if n := strings.Count(b.String(), " e2e_kem=mlkem1024 e2e_renew=1m0s"); n != 1+6+3 || strings.Contains(b.String(), " kem=") {
 		t.Errorf("the handshake named %d times, want 10, and the link never:\n%s", n, b.String())
 	}
 }
@@ -370,7 +391,7 @@ func TestLinkKEMRefusals(t *testing.T) {
 			refusal{[]string{"-set", set, "-link-kem", "none,mlkem1024"}, "runs over one link"},
 			refusal{[]string{"-set", set, "-suite", "gost", "-link-kem", "mlkem1024"}, jcrypto.ErrNoKEM.Error()})
 	}
-	for _, set := range []string{"mark", "keymem", "bench", "vault", "paths", "deny"} {
+	for _, set := range []string{"mark", "keymem", "bench", "vault", "paths", "deny", "renewal"} {
 		cases = append(cases, refusal{[]string{"-set", set, "-link-kem", "none"}, requires})
 	}
 	for _, set := range []string{"compromise", "collude", "mailbox"} {

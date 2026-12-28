@@ -84,12 +84,43 @@ English | [Русский](../ru/LIMITATIONS.md)
   but no protection class is claimed.
 - The two suites do not mix. A node runs one suite, and a client refuses an anchor or descriptor
   of the other one, so GOST and c25519 users form separate networks and anonymity sets. The
-  transport frames are 528 bytes on both suites, but the suite is not hidden: a handshake message
-  takes 2112 bytes and starts with 0x05 on c25519 with the KEM of the link, 528 and 0x04 on GOST,
-  public-key encoding depends on the suite, and descriptors travel over plain
-  HTTP with its name. The NN/NK/KK mode and KK initiator address are clear in the header. Hiding
-  the suite and role in the first message is planned
-  ([#57](https://github.com/jimichi-org/jimichi/issues/57)).
+  transport frames are 528 bytes and the handshake messages 2112 on both suites, with the KEM of the link
+  and without, but the suite is not hidden: either message starts with a public key, and whoever tries it
+  against the equation of the curve knows the suite for sure
+  ([#74](https://github.com/jimichi-org/jimichi/issues/74)). Descriptors travel over plain HTTP with its name.
+- The envelope of the first message (ARCHITECTURE, "Link encryption") hides the role, the address of the node
+  that dials, the version and with it the KEM setting. A test of lab compares the messages of clients and
+  nodes and of both suites by length, first bytes, entropy and the share of ones; it is a check for a large
+  difference and no measurement. Still visible:
+  - the addresses and ports of both hosts. The list of the nodes is public, so whoever knows it knows the
+    role by the address. The envelope helps where an address does not say it: a client behind one address
+    with a node, a node missing from the observer's list, a recording without addresses;
+  - time: from the opening of the connection to the first message and from it to the second. KK makes more
+    agreements than NK, the suites differ in work, and so do a hybrid and a classical link. The time of the
+    answer is not evened out;
+  - the time of an answer to a recorded message sent again, but rarely. A node answers a first message once and
+    refuses a copy after one agreement whatever it holds. It remembers a bounded number of messages
+    (ARCHITECTURE, "Link encryption"), so once enough later messages have come, a copy is answered once more,
+    and one more time of an answer is seen, from which the role can be guessed. Anyone can send such later
+    messages; only the limits on connections slow them. A restart does not bring the answer back: the node
+    forgets the messages but has another link key, to which they do not open. The work of NK and KK is not
+    made equal. If a copy comes before the original, the original is the one refused;
+  - the key at the start of the second message too, and so the suite;
+  - what follows the handshake: the number and the rate of frames, the life of the link, whether it was
+    closed at once;
+  - everything about NN, whose header is in the clear behind a key of zeroes: the baseline claims nothing
+    here;
+  - the header of a recorded message to whoever takes the link key of the responder later or breaks its
+    curve: the envelope has no forward secrecy and no KEM
+    ([#263](https://github.com/jimichi-org/jimichi/issues/263)). The frames stay closed.
+- Link keys are public, so anyone can make an envelope that opens. A node answers none of the wrong ones
+  and closes the connection after 2112 bytes or at the deadline, but that behaviour is itself visible to
+  whoever probes it ([#74](https://github.com/jimichi-org/jimichi/issues/74)). The time of a refusal differs by
+  how far the message got: an envelope that does not open, a header, version or address the node does not take,
+  a message inside that does not open. So it shows which version the node runs and whether the named address is
+  in its current list with a verified key; the roster itself is public.
+- The set of seen first messages is in the memory of a node: whoever has an image of it can check which
+  recorded messages this node opened. It holds neither roles nor addresses nor times.
 - As a whole neither suite is post-quantum: all signatures and all key agreement, except the hybrid
   handshakes of the link and of the end-to-end layer on c25519, rest on one 256-bit elliptic curve per
   suite. If it fails later, what is recorded now opens in spite of the ephemeral keys, the rotation of the
@@ -248,6 +279,37 @@ English | [Русский](../ru/LIMITATIONS.md)
   chain can cause it: the client tolerates no such reply and keeps no count across restarts. A
   party on the wire cannot put a frame of its own on an authenticated link, but a frame it
   damages or a connection it breaks closes the circuit all the same. This is a denial of service.
+- A request lost before the mailbox is not repeated on its circuit and costs a rebuild (ARCHITECTURE,
+  subsection "Conversation", Lost request). These are rules of the design, in ticks and timeouts, not
+  measurements:
+  - What it carried goes again on the next circuit. The first request of that circuit leaves, if its first
+    dial succeeds and -jitter is not set (a failed dial doubles the pause, up to 60 s), after k requests
+    lost in a row, no later than k periods, a round trip, the pause of 1 s, the build of the circuit and 2
+    periods after the first lost one; when nothing passes any more, no later than 10 s, the pause, the build
+    and 4 periods. For example, at a period of 200 ms, a round trip of 4 periods and an immediate build one lost
+    request puts its message 11 ticks back, and a circuit that carries nothing 57, if the end took no reply with
+    it.
+  - The end of a circuit may come before the replies still on their way and take them with it. The records in
+    them are gone, and the records whose 01 was among them go again, ahead of the lost one. Without cover puts
+    each of these adds a round trip to its delay, until the copies end at the keepalive; after the reply timeout
+    they add one round trip in all. In the example an end that takes one reply puts the message 13 ticks back.
+    With cover puts, outside stall mode, they go one per tick, and the lost one still leaves within the time above.
+  - Every loss costs that much again. When every n-th request is lost, the lost one and those sent within the
+    round trip behind it do not get through, and none is sent during the rebuild: a side with a message on every
+    tick falls further behind with each loss. Every loss also shows as the end of one circuit and the
+    setup of another.
+  - With cover puts the messages behind the lost one are as late as it is. Without them the records in flight at
+    a close go as copies, one round trip each, and new messages wait behind them; after the reply timeout only
+    the first record takes a round trip, the others go one per tick.
+  - The messages of the contact wait for the first request of the new circuit. Without cover puts nothing is
+    left of the delay once the queue is empty. With them the contact goes on putting, so each tick without a
+    fetch keeps its later messages a tick later, up to 15 ticks at the default queue depth, until ticks without
+    a put drain the queue (the item on cover puts below).
+  - A loss while the session is set up holds the session back by the same time, if the end took no reply with a
+    record of the handshake. A kk1 or kk2 in such a reply, or one part of it, is gone: unless another stored
+    copy of it comes, that costs the wait of 60 s for kk2 and a new handshake.
+  - All this is about a loss on the way to the exit. An exit that takes a request, gives no reply of the mailbox
+    to it and goes on with the circuit keeps the outcome of the puts unknown (the item on delivery above).
 - NK from a client to its entry authenticates the pinned responder to the initiator; the entry
   does not authenticate the client. It neither authorises the client nor proves roster membership.
   KK uses static keys from verified roster entries but does not prove honest node behaviour.
@@ -267,12 +329,13 @@ English | [Русский](../ru/LIMITATIONS.md)
   certificate certifies the address, and its bytes change on renewal. The setup transcript binds
   an identity only with -auth. The client does not compare bundles of different nodes; enroll
   compares addresses, signing keys and onion keys, but not link keys.
-- The first KK message is replayable, and responder static-key compromise permits forging it
-  as a selected initiator (KCI). Acceptance proves no initiator freshness. Handshake payloads
-  contain only zeroes, no setup or application data. A responder starts unconfirmed: WriteCell
-  before the first authenticated initiator frame returns nonfatal ErrUnconfirmed without I/O or
-  a nonce change. Padding also confirms the key and is then discarded. A first message alone
-  creates no circuit or setup effect.
+- A copy of the first KK message is refused only while the node remembers it (at least the last 131072;
+  after a restart it does not open, the link key is another one), and responder static-key compromise
+  permits forging one as a selected initiator (KCI). Acceptance proves no initiator freshness. Handshake
+  payloads contain only zeroes, no setup or application data. A responder starts unconfirmed: WriteCell
+  before the first authenticated initiator frame returns nonfatal ErrUnconfirmed without I/O or a nonce
+  change. Padding also confirms the key and is then discarded. A first message alone creates no circuit
+  or setup effect.
 - The answer confirms the responder to the initiator; only the first authenticated initiator
   frame confirms transport keys to the responder. A fresh responder ephemeral prevents old
   transport from opening. Under the Noise payload-property model, responder outbound transport
@@ -280,8 +343,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   required secrets remain safe and ephemerals are handled correctly. Applying those properties
   to the custom primitive combinations is a composition assumption, without an independent
   proof. The responder sends no transport before confirmation. The first NN message carries
-  clear unauthenticated padding; the mode and KK selector are visible
-  ([#57](https://github.com/jimichi-org/jimichi/issues/57)).
+  a clear header and clear unauthenticated padding.
 - The hybrid link handshake (CRYPTO, "Hybrid link handshake") acts only on c25519 with the KEM of the
   link on: a recording of such a link does not open while at least one of the two halves, X25519 or
   ML-KEM-1024, holds, under the assumptions of CRYPTO; there is no ready proof of these exact patterns.
@@ -292,19 +354,24 @@ English | [Русский](../ru/LIMITATIONS.md)
     authenticated by X25519 keys and Ed25519 signatures
     ([#259](https://github.com/jimichi-org/jimichi/issues/259)), and it takes both post-quantum
     signatures and a static KEM ([#263](https://github.com/jimichi-org/jimichi/issues/263));
-  - it does not hide static keys from whoever broke the curve: ek is encrypted under the key from es, and
-    the tag tests a candidate node key;
+  - it does not hide static keys from whoever broke the curve: the envelope opens, ek is encrypted under the
+    key from es, and the tag tests a candidate node key;
   - once the seed is released, copies made by the library remain in memory: σ, which gives back the
     decapsulation key, m' and K' (CRYPTO, "Known gaps"), until the memory is reused. A node has no
     measure secret, so an image of its memory can open the KEM half of a recent handshake. The heap
     copies of the handshake ck, its PRK and the last derived block open a recorded link on their own,
     with neither half broken, hybrid or classical, until the memory is reused;
   - the strength of the generator of the OS is not checked and conformance to FIPS 203 is not claimed;
+  - any 2112 bytes cost the responder one agreement and the check of one tag, on either suite; before the
+    envelope a foreign version cost nothing and a valid header, open to anyone, the same agreement. A good
+    envelope around a foreign message costs one agreement more than that message did. The buffer of the
+    message is held from the start of the connection;
   - a valid foreign NN or NK message costs the responder one more encapsulation, and an NN one can be
-    composed by anyone, without a key of the node. A recorded first message replayed to the same node
-    costs as much, KK included: the responder does not remember first messages. The replay gives no
-    link. A foreign setup costs a node one more key generation and decapsulation. The cost is not
-    measured; the existing limits on connections, handshakes and setups hold it back;
+    composed by anyone, without a key of the node. A copy of a first message costs one agreement and gets no
+    answer while the node remembers the message; once it does not, the copy costs as much as the message, KK
+    included, and gives no link. A copy of an NN message is not told apart. A foreign setup costs a node one
+    more key generation and decapsulation. The cost is not measured; the existing limits on connections,
+    handshakes and setups hold it back;
   - the measurement series ran over the classical link, and the effect of the hybrid one on circuit setup
     is not measured.
 - The hybrid end-to-end handshake (CRYPTO, "Hybrid KK handshake") acts only on c25519 with -e2e-kem suite or
@@ -313,8 +380,8 @@ English | [Русский](../ru/LIMITATIONS.md)
     ([#77](https://github.com/jimichi-org/jimichi/issues/77));
   - an adversary who breaks X25519 during the handshake and holds both cards passes for either side: the card
     carries the KEM algorithm only and no key ([#258](https://github.com/jimichi-org/jimichi/issues/258));
-  - the KEM enters once per session: whoever took the key tree from memory reads on until a new handshake
-    ([#136](https://github.com/jimichi-org/jimichi/issues/136));
+  - with -renew-every 0 the KEM enters once per session: whoever took the key tree from memory reads on until a
+    new handshake;
   - what was recorded before the measure was on, sessions with -e2e-kem none and GOST stay classical
     ([#260](https://github.com/jimichi-org/jimichi/issues/260));
   - the mailbox tells the handshake from data, as before, and now sees that the measure is on: five records a
@@ -367,7 +434,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   of at most 65535 bytes; a 16-byte tag permits at most 65519 transport plaintext bytes. The bound
   includes keys and tags, not associated data; oversize input changes no state or nonce. link
   accepts only its own sizes: a frame of 528 bytes (a 512-byte cell and tag) and a handshake message
-  of 2112 or 528 bytes, by the KEM setting of the link. A nonce is a
+  of 2112 bytes. A nonce is a
   zero prefix followed by LE64(n); MaxUint64 is not used. Success advances the counter;
   authentication failure does not.
 - A failed noise message or Split preserves prior state and ownership, but for a refusal of the
@@ -381,8 +448,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   required I/O deadline failure and a key at its message limit close the entire link and both ciphers.
   Later calls return the first terminal error without I/O. ErrUnconfirmed is a nonfatal
   exception. These failures give no availability against a neighbour that breaks the connection.
-- There is no version negotiation or automatic fallback. A link takes one first byte, 0x05 with the
-  KEM or 0x04 without it, and rejects the other of the two, the former 0 and 1 and draft version 3. A
+- There is no version negotiation or automatic fallback. A link takes one version, 7 with the
+  KEM or 6 without it, and rejects the other of the two and the former 0, 1, 3, 4 and 5. A
   node or a client with another -link-kem builds no link with the network. Nodes, clients, helpers and
   observers update together;
   the cell version, cards and end-to-end records do not change. A full rollout, suite switch
@@ -590,21 +657,35 @@ English | [Русский](../ru/LIMITATIONS.md)
     Each at most once in 30 s, with no limit per epoch;
   - at either side with new messages waiting behind copies, by the mailbox or a node that keeps the outcome of
     the puts unknown and then lets a good reply through: the messages are sealed from the 01 of the last
-    copied record on, one per tick, with no limit per epoch.
+    copied record on, one per tick, with no limit per epoch;
+  - at both sides in every renewal of the keys, of a pair that says nothing too, by the mailbox, while a node of
+    the circuit can hold the reply back: the last part of the initiator's message, once handed out, makes the
+    responder seal the parts of its answer, the last part of the answer makes the initiator seal one record under
+    the new keys, and that record makes the responder seal one of its own, these two once per renewal. The parts
+    of the answer are sealed in a pass at once and, while a part of it is withheld, in one more pass every 10 s
+    until the renewal completes or the keys reach their age, -renew-every + 15 min. No limit per epoch;
+  - at the initiator, of a pair that says nothing too, by the mailbox, while a node of the circuit can hold the
+    reply back: the parts of its first message are sealed P (-renew-every) after the last renewal ended or, in
+    a new session, with the first record of the confirmed responder if P has passed by then. The mailbox delays
+    either by what it withholds, the confirming record of the initiator included, so it picks this moment too.
+    Until a part of the answer comes, a pass follows every 10 s, with no limit per epoch.
 
   A spoiled reply and a closed circuit call for no seal of a waiting record at their moment, a message or a
   dummy: the same bytes go out again until 01 or the keepalive (ARCHITECTURE, subsection "Conversation",
   Unknown outcome). A dummy gets a new record in its place as a message does, so the number of new records
   does not tell them apart. Marks from asks, answers and old kk1s are thus bounded per epoch, from refusals by
   the messages the mailbox stores in between or the 30 s the copies last, from held replies by the 10 s each
-  takes, from copies by the same 30 s, and from messages that wait behind copies by the number of messages;
-  marks on both sides still link the two entries. With cover puts, the default, a record is sealed on every
-  tick while the session can seal: the ticks of a handshake and of a stale session seal nothing, nor do
+  takes, from copies by the same 30 s, from messages that wait behind copies by the number of messages, and
+  from renewals by the pause P between them and the 10 s between two passes of one; marks on both sides still
+  link the two entries. With cover puts, the default, a record is sealed on every tick while the
+  session can seal: the ticks of a handshake and of a stale session seal nothing, nor do
   those with a copy or with a full window. A drain slot does the same work of sealing as an ordinary tick in
   the same state. A record opened right before a tick delays the request by a time that depends on its
   number, with cover puts as well (CRYPTO, "Hash ratchet", the cost). A record that does not open costs the
   same descent, so with a forged number the mailbox picks both the moment and the size of the delay, up to
-  65 DeriveKey per reply. A kk1 or kk2 handed out right before a tick delays the request by the key
+  65 DeriveKey per reply, and up to 2 x 65 DeriveKey and two Open while a renewal holds the next receiving
+  keys, a time the mailbox can prolong by holding records back. A kk1 or kk2 handed out right before a tick
+  delays the request by the key
   agreements and the preparation of leaf 0 (64 DeriveKey), once per accepted handshake, with cover puts as
   well; a new kk1 at a restart is written after the send and does not delay the request of its tick, except
   after a failed kk2, where it is written when the reply is handled (ARCHITECTURE, Epochs). A forged kk1
@@ -635,10 +716,12 @@ English | [Русский](../ru/LIMITATIONS.md)
 - A circuit of the receiver that goes silent loses up to one record per request until the reply
   timeout: the mailbox removed them when it handed them out, and they are not sent again
   ([#84](https://github.com/jimichi-org/jimichi/issues/84)). A confirmed session survives any number of
-  such circuits, and with -cover-puts=false circuits closed before the reply timeout and late replies as
+  such circuits up to the bound on the age of its keys (the renewal of the keys below), and with
+  -cover-puts=false circuits closed before the reply timeout and late replies as
   well: copies end 30 s after the last sealed record. If the requests do not reach the mailbox either, the
   peer goes stale after 90 s: a stale initiator starts a new handshake, and a confirmed responder refuses it
-  until it goes stale itself. The messages of the responder wait for the new session, up to about 4 min from
+  until it goes stale itself or its keys are older than P + 7.5 min. The messages of the responder wait for the
+  new session, up to about 4 min from
   its return (ARCHITECTURE, subsection "Conversation").
 - A message stored under a session the initiator holds no more is lost, and its sender does not learn of it
   ([#84](https://github.com/jimichi-org/jimichi/issues/84)). It happens in these cases:
@@ -646,6 +729,8 @@ English | [Русский](../ru/LIMITATIONS.md)
     copy before the new kk1 reached it, and with cover puts one message more, if the mailbox had refused it:
     its copies go on after the kk1;
   - a restarted responder loses what the initiator sealed before it went stale, up to 90 s of messages;
+  - when the age of the keys is over, what waited in the queue under them is lost, and what the side whose keys
+    end later sealed before the new handshake reached it;
   - a responder back within about a round trip of the 90 s without the mailbox may have a message on its way
     when the initiator goes stale;
   - with a queue deeper than the default 16 a responder back after 90 s without the mailbox may seal messages
@@ -764,12 +849,42 @@ English | [Русский](../ru/LIMITATIONS.md)
   1 s and the separate descriptive controls explicitly use 30 s. With a round trip longer than
   W x rate, ticks without put show.
   A refused put shows the contact and the mailbox that the other side does not fetch.
-- There is no post-compromise recovery: a hash ratchet without a DH ratchet, and a new handshake
-  after staleness gives it only on the side. A gap in the numbers leads to no new handshake: a
-  session lives under one root until it goes stale, a restart or number 2^32 - 1, with no time limit
-  ([#136](https://github.com/jimichi-org/jimichi/issues/136)). Whoever holds the recipient's private
-  identity key (KCI), or a mailbox that replays an old kk1, can only reset a session that is absent,
-  unconfirmed or stale (CRYPTO, "End-to-end layer").
+- Recovery after a compromise is bounded (CRYPTO, "Renewal of the keys"). Whoever copied the memory of a client
+  once and lost access stops opening records after the next renewal of the keys, or after the one that follows if
+  the copy was taken in the middle of a renewal: about a minute and two renewals while records are delivered.
+  Under any delay the time is at most 2(P + 15 min), where P is -renew-every: 32 min with the defaults, 50 min at
+  10m. Whoever substitutes records without the identity key can make renewals fail, and then the same bound
+  holds. Whoever also took the identity key and substitutes records instead of only reading them stays in the
+  conversation ([#160](https://github.com/jimichi-org/jimichi/issues/160)). Lasting access to the device is not
+  covered.
+- The times of a renewal count by the wall clock and by the running time of the host, whichever ends first. The
+  client looks at them on the ticks of the conversation, so the bound is exceeded while it cannot act: a sleeping
+  host or a stuck process holds the keys until the next tick. A machine paused and resumed with neither clock
+  moved forward holds them longer by the length of the pause. Setting the wall clock forwards past the bound
+  costs one handshake.
+- If the copy holds the state of the random generator of the process, the first renewal may not help: the times
+  count from the moment the kernel renews the key of its generator, up to 60 s after the copy on Linux 6.12.
+- Keys older than P + 15 min are erased even if a renewal did not complete, and a new handshake follows;
+  messages under the old keys that still waited in the queue are lost. So a confirmed session survives silent
+  circuits only while they are silent for no longer than what is left of that time, and two long silences in a row
+  share it. When -renew-every is 0 at the initiator alone, the responder erases its keys once every P + 15 min,
+  and what the initiator puts until it goes stale is lost each time, up to 90 s of messages. With two different
+  values other than 0 the side with the smaller P erases its keys sooner in a long outage, and what the other
+  side puts under them until it goes stale or takes a new handshake is lost.
+- Without cover puts a renewal adds puts: once every P while the answer arrives, otherwise a pass over the parts
+  every 10 s until the renewal completes or the keys reach P + 15 min. The mailbox can pick when
+  the parts of the initiator's first message, those of the answer and the record each side owes after the change
+  are sealed (the list of seals above).
+- The longer the request period, the larger the share of requests a renewal takes and the longer it lasts. Under
+  load a part takes a place a message would have taken.
+- The work of a renewal comes after the request, but the mailbox picks its tick as well, by handing out the last
+  part. If it takes longer than the period, the next request is late. By how much is not measured.
+- With -renew-every 0 there are neither renewals nor the bound, and a copy of the keys opens every later record of
+  the session.
+- Whoever holds the recipient's private identity key (KCI), or a mailbox that replays an old kk1 or held back one
+  it never handed out, can only reset a session that is absent, unconfirmed, stale or with keys older than
+  P + 7.5 min (CRYPTO, "End-to-end layer"). It gives no content: the responder seals no message before a record of
+  the initiator. The conversation stands until the initiator goes stale, and a new handshake after that.
 - The private half of e_I, and in the hybrid the ML-KEM seed too, stays in the memory of the initiator until
   kk2 comes. A mailbox that does not store kk1 keeps it there for up to 7.5 min from the writing of kk1, and
   one that stored it and does not hand kk2 out for 60 s; then the initiator erases them and starts over with
@@ -812,10 +927,11 @@ English | [Русский](../ru/LIMITATIONS.md)
   follows the rules of Noise for KKhfs under a cipher name of its own, and no interoperability with stock
   Noise libraries is claimed. The symbolic model
   ([formal/README.md](../../formal/README.md)) covers the classical KK handshake over CryptoProvider with
-  the record keys from a hash chain and two records in each direction, the hybrid one with an abstract
-  KEM for the secrecy of the session keys and not the agreement of the two sides, and the key tree at
-  depth 3, all with perfect primitives, and the GOST composition is checked by a harness
-  matched on c25519 and by a separate Python implementation (CRYPTO).
+  the record keys from a hash chain and two records in each direction, the classical renewal of its keys,
+  the hybrid one with an abstract KEM for the secrecy of the session keys and not the agreement of the two
+  sides, and the key tree at depth 3, all with perfect primitives. The renewal of the hybrid one has no
+  model. The GOST composition is checked by a harness matched on c25519 and by a separate Python
+  implementation (CRYPTO).
 - Deniable authentication between clients is offline only (THREAT_MODEL, "Deniability"). Not
   claimed: online deniability, against a judge acting together with the recipient during the
   session; deniability of metadata: the mailbox sees which circuit puts a record into which queue

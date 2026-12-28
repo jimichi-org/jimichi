@@ -20,7 +20,7 @@ import (
 //	T  = "jimichi/v2/<suite>/transcript/<exchange>" || 00 || u8(n) || n times (u16be(len) || part)
 //	Q        = Hash(T(mailbox/queue, F))[0:16]
 //	card     = 01 | suite | 26 | mailbox | Q | S
-//	h0       = Hash(T(noise/e2e/kk, 02, card_I, card_R)); MixHash(S_I), MixHash(S_R)
+//	h0       = Hash(T(noise/e2e/kk, 03, card_I, card_R)); MixHash(S_I), MixHash(S_R)
 //	MixHash  h = Hash(T(noise/hash, h, d))
 //	kk1      MixHash(01), MixHash(E_I), es and ss under Hash(T(noise/dh, h, 04)) and
 //	         (.., 06), ck = MixKey(es, ss), k1 = DeriveKey(ck, noise/key, Hash(T(noise/key, h))),
@@ -53,8 +53,8 @@ import (
 // held by a standard example in crypto/gost and providertest. A separate Python
 // implementation of both suites, with Streebog, Kuznyechik, MGM and VKO written
 // from the standards, has since given the same values. The KEK of each GOST
-// agreement, for whoever recomputes VKO: es 46938105.., ss 7c203bd7..,
-// ee 2738d397.., se 372edd27...
+// agreement, for whoever recomputes VKO: es ada909b1.., ss a6db5793..,
+// ee ba8b855c.., se 193dfe61...
 type e2eVector struct {
 	suite                  jcrypto.Suite
 	sI, SI, sR, SR         string
@@ -92,36 +92,36 @@ var e2eVectors = []e2eVector{
 		qR:        "2bb76210f9e763355d2e7ceb5d405651",
 		cardHashI: "f74f1d9262641938452a6c904f336237c83804d8db698a7cd54448d24a5ce293",
 		cardHashR: "ca0098fbb33562ca5e68670fc7c68e9be483598671b9295ddc5bcbe60ce0354b",
-		h0:        "46a2dacf36e5ebceaaa171e63143123342f59d261c0232cd12ec4d267755c741",
-		hPre:      "94355018f59cd4752ac0ebf9b0bf409bc888748de89b8d4335d48c0a089b41d4",
-		hKind1:    "b7789026f122f9c7c8282f5ef4ec39156eb3d6a6ef8e47caf007e81c71ea70b7",
-		hE1:       "113fc344cc427dfe6c9b3101015533569c4736acfa6f4d2c03c9d1f17ec58f6a",
-		es:        "9b88aa7fa1826ad06388566d0dff488a23b3d96c235006ec0a6f46908ed5767d",
-		ss:        "35eeab2e68e07983f9b10acc86c7c32c343b615fa1d5eaa9421d59e1749c5554",
-		ck1:       "ac06fb603cace7b62eb5327d5fb89799a22d320fee1648a0d5980de227897be6",
-		k1:        "1008f8f0c387bc30985b30cd2d261f301c5bdc1653a9f8f40c993338b6aff5f1",
-		hKK1:      "dfb70f950a4f429132a5e72869e723107ab52ef4f18c4942710632d0d2338b6e",
-		hashKK1:   "17e9dc82f4f5f5e756360a3a3913c646c6ae0f6a83138d494af1cdea26fecaf4",
-		hE2:       "a904ba3a46ecd66cb2851e0a2fcc8e6d00f49cc65fe35969e3cef1b5d336984a",
-		ee:        "8a87024cf224646d1c149ef897b9b3a5f34ce8839a8a708feb7e932426f0fe78",
-		se:        "3fc65eb0c10b6ed603efd05d76a62e66924138982d0f181240ba073f5048fbb5",
-		ck2:       "e13b8042158e9f2b88109ff162a53f013eb0b444c7fdc603ffa736364b0fb2a0",
-		k2:        "f58710d07fe9e7a314f2829f39174b36f0ed5e9fb0f78a1f876f14a3f0fdaee8",
-		hashKK2:   "f53ec89df5f2010315deac96b0542c4b2294832cb1b7db58ea5c8cc98d73aa7c",
-		sid:       "f818b68beafa05416a9180ddfbd40c0504d730e58916ffcbcd12dac3d8fdafdd",
-		i2r:       "266b96f6cf943ccdf161b63fa30ca6d662a3b0a2293edc9477c46eec8e1790a4",
-		r2i:       "5e53d8dfa88b3e9c8c65ecf28067f82a1dee7b16bb3a094f40c6b4377800051d",
-		mk0I:      "3ef3c91d88cd851ca392c2dc2b78a42ada9dd263d22651994976c45672b32eb0",
-		dataI:     "c6241987525c1e598b3beffddc04f3702709ae5dad35359d95e3d826f5c43478",
-		mk0R:      "6af99273cc035689dd06988d0e878305e335dec2bc4bb6e8dcbc964b5e31f5f3",
-		dataR:     "bd89f7a7ae23d7091cd92239fe08ba96570432029cf45a5bd37038f6e35ddd14",
-		dummyI:    "4441d232e9d1120c05119323e927a71c3f190578f06e2af407298d60c24d61ef",
+		h0:        "e98dd7820ac3f2d990d4b16455f7ca5a76813100849ac7b10016f1da729685d8",
+		hPre:      "b3436a2a4ffe7d2a5dc91545f055ea38d1ab2709f239fa163f8203a8bbd740bd",
+		hKind1:    "2c415a675d6d8c57f51a73cf2719927c3312a9198bf04122d33f26fd7a63710e",
+		hE1:       "941173619526ab314f6d18245ee3a3164911c53f0e094b80cdcac63520c58a10",
+		es:        "2c92d50b2ceceedd7af1cc63542dc25d3816a259b54e409aec957209157515ca",
+		ss:        "55fcb5c67793ee67fa0c9ca51c2c3ad0b1b2ea2b32bef7559418e5d4320632e2",
+		ck1:       "8d1d1576d9c5f2f55e3ef147d040c4bd6e41bd2ac58307aab9e6995b79849a00",
+		k1:        "5be2aac9063ff57cbda5cee2591ca6484a19183b686c295b631635c6bd740256",
+		hKK1:      "58620ea742a42fa37353091e334d1ada56087349da798dd84420281f2d4616b3",
+		hashKK1:   "5de838dd2850ea3bad1a99bb15249682a6433017f5c6ab4a42c37de24d2ea085",
+		hE2:       "8c5ca95963b947fe5632a49485a83c3657b7da5352128928f28219b6756994f7",
+		ee:        "8c16d111d8ce4ca2d6727c89cc2d59b1303f768ec7b00a389fc454ac612756e6",
+		se:        "66722172b06fd4ca2bcc4528ed8ae89b228649281d999ff536546e49031fab18",
+		ck2:       "f550e51ba52efa9ce3032f7dfafbc8e5215077f98839e9272fb2569f3571b2d3",
+		k2:        "86d1624a8378ca6d8140c2f097517ff28b23446827fec6da4936bfcb2035322f",
+		hashKK2:   "9903f803dd03fbba6ed2423e10067c5650608ddce1e168ed1feb72030e8c2c58",
+		sid:       "3351ba984268105a1fa02837a94131dbee88eff69d5f0876cbe59dad02d753db",
+		i2r:       "0b367a654803c26bcfb99d4b6928fa06687d5005132aeb9027a9fe154159db1b",
+		r2i:       "b7c71927307639a96dcb6467b2275975b15244131cb1633efcfb2bc627b0ffbb",
+		mk0I:      "60a8ce808cef47d322fece79f1c824a67b1b8e86723677d8c6d3c22b916d49d2",
+		dataI:     "7ada3f058421b5f6c057756a7ee3f22b86fe4ad5cdf9c3047305e909bf3034e2",
+		mk0R:      "7a429039ae027f4c202a174507f852a5d5aeff859132c43ca93ebde1778b86bd",
+		dataR:     "df05e153dafd5a6618f85d28d53050665957aa85a293949b47a6a2fd4224aaa5",
+		dummyI:    "dce9c7be142534a943292da4969c22377bfea9a352b596bd83adbd65ae700f33",
 		mkI: []string{
-			"cfe2dc7978fd8bacedb924e30afde3c41aa5bfba1d8ca64a41994696fb25523b",
-			"ef9052211f6dfda8f5ba0e25f4c0b642ad07bd0ff5ea66f46cee0a38f871aaa4",
-			"a43d27ed84c8362c8517323760e28e5205285454969ad4b3e86882ba58d4ba74",
+			"0c7336269923b4a18f95dbc1253643caa60418c0a9af3e7e262b52248e4278f2",
+			"05d0b86c0b979f84de110dc358d89074ee20e45c12b29a8faab3e4b907179897",
+			"9f9cf59de01f3603a620315af60dc002b8307be4efa8b07b4ed308df8e1034e0",
 		},
-		data3: "b025772040768b9a6cd31dd9e297282d64855b0f528bd3cef1f01355466a8cc8",
+		data3: "2b5570aac9f58aab20b900db75bb00e19d87a1f4859ed43d3bd93f16a2f27d52",
 	},
 	{
 		suite: jcrypto.SuiteGOST,
@@ -142,37 +142,37 @@ var e2eVectors = []e2eVector{
 		qR:        "68a5779ba1e5a07385e74bd9fa049055",
 		cardHashI: "644a67e8f423a437c9cfe491cac7acd682d4ccd286777fefb9ae04a3d3cbb72d",
 		cardHashR: "d5f7b34d623e3c44812a8e4ad7cceb2f57450d2f41d704bfe27c8a667ab5ba90",
-		h0:        "73901b97cf6a3d007c5d959bc9d5cf842df5967547816c1037c4330506d2d663",
-		hPre:      "1321140c03620157a62fbd94c1c161551e1c2c3954c2086ae699c9a77e95a7c0",
-		hKind1:    "136637613884cf554b43c17764f2780cb3da5ba783a4d7164a529d1e7d7571ac",
-		hE1:       "01cb7162469e1c700bd2e8c351f1edad1c9a4c5c709ef5a1088ee69835315fcd",
-		es:        "221e74b7281bf44c387d53f01307588c43da65c88a307f64eaf67051e54abdf0",
-		ss:        "9976183cb41e254671142b0d73be5bea9b20a423142d2eea2b337789ee6abbd9",
-		ck1:       "d6d9e6e041c1c47c94f3486283cad0f766024c69053be7871c95126c6abf5991",
-		k1:        "f1f48fd14fd1c3c295f2fe9412d3945cbc19b67e5972373c74f6fc776e242526",
-		hKK1:      "ccbaa0b5561bc22b6b36c92d409b60e46a26c6dfa8ed48053944585a5801d767",
-		hashKK1:   "6f06077e300f4074402a477a37d7ec59f71a7e7b89295b2f8b2417172bc86eb3",
-		hE2:       "b4d69026d0b1e953f0994e00a5ef9e465a0265c29c7697389ba33e7d72196844",
-		ee:        "f00e55f8e5cd83203fba9167e3332c64869c5d2a9336c998e6e3d090d8abbe87",
-		se:        "1c4c00703b52ef4e191cf080b5c729df9d85df12727fa703cdaf031b83450573",
-		ck2:       "3e1824ca8bc4ea2eba2d42f2b9cfdb22f20606a0f600a96e02f53ce574fc441e",
-		k2:        "0d95bccd2a0361beeaeb3cf61e1f161fc317283722c7f25126a76b83541e7350",
-		hashKK2:   "867744f8ecdccd7b25b1ef36de69d2ce7197679296422afc41b8d6fde9363cdc",
-		sid:       "cf306af63cc9e7a2c4c37e7968b9d62d4bd98a3fec087553e284dc54c6cce1f7",
-		i2r:       "6a464068b762b8a5beaedf1f63deeabaa229d6386f33fb5044d1214cf3f184af",
-		r2i:       "5ceb1666105771e7b09a7a5685f558da065297cf5b53c9b21caff5c33b301c72",
-		mk0I:      "c607203477762da21e096bd7c5144c6577c860d26f82d8ea1b73983e5827cfa1",
-		dataI:     "72b9d97c2838602a891b997e67ae320043c51d3c6533945d47e409376c5cab1d",
-		mk0R:      "c13e4ec7ce48bbed5b07f80f7a3f812734ef500e882f45caa5cf12674a5ba5fe",
-		dataR:     "a4ed0408ff92eabb1437a7aa21deccb1f2a63fefa51fee549acf7c221b41bf8f",
-		dummyI:    "688180e56e9ded54a0bd438aa652e1603e0b52cb701f130750e3d4183319885d",
+		h0:        "9fb4ac80e6e38b5ce9e708bdcb81c7c4ce4f38d812638691790ad983afa4119e",
+		hPre:      "2a00893cb02529eec2e26b66d2abbbc38867022317e8576e3646c48667841a77",
+		hKind1:    "962c05addab1ed76009063bba3c28f0cbb29e7f5f98c6fa6e78e6f44d377d8c3",
+		hE1:       "51e278f482109c25f7514b3033afe4717cb7caf21b03a5616fe4f2db379c716f",
+		es:        "5f690dc67e0910b0b93e27f3570d4e6cd0ee86bda8536f45373ffb8d09a7a01a",
+		ss:        "9a66b4473d29974fae1aef3b5a236c928ba2d12324968c98232aba5fa349cb18",
+		ck1:       "4029bd894fb8d156d3ddb59dbb46389ad858d284ff1ca3453fbe6cd298c2fe18",
+		k1:        "28538d6443cc4aeecdee793bbebbfbc9adb6afd9e2d0fe1bd743fae867aafc19",
+		hKK1:      "1a49c8e8e668d90dc592ad6cb4351879fc6fa05fb12934e0218cff581127cb49",
+		hashKK1:   "9cc55bc095baad1d6f02b9d304fbaf8a650876de3b8c2124294661fd69027f82",
+		hE2:       "20bb898333d8f20cbe24598c2dc72aba473c8269b33099b14302e8e89a84d7cb",
+		ee:        "8c9b28a1879fd0809726e9ac39cd1defea2bb6cb23b9829b6e7c2a4321e67a7a",
+		se:        "7efe828d0b6861af7446b4e89248890a75106ff8571abde300c29daf73de3214",
+		ck2:       "164fc6efb033a0b8c22cda6d45e11634395304a8e16a73a5da1af3ee318faf05",
+		k2:        "3c4bf98d73282a007c52fa71e6e1fe5418ba91b45633451f0c5baf5302d185be",
+		hashKK2:   "f2ff5f194348038a8c02b1fb9aa5ec198726a966c8d43d25617feca20c1c98d9",
+		sid:       "241bd92b62423f02c427374a08800138616b08c53ec6f12aa5cf25e9cb34ab53",
+		i2r:       "50d36ffbefc80eed837e23cb269114403c995338405ff305216ee3b27439c43b",
+		r2i:       "c5c2f2200476f08a6347fd28ec3114e0b390fb3c33bc7f7f9e28ba9a88aa5628",
+		mk0I:      "6b5fca2f4145a36007e118cc29aa12be7fa2da574187dc6113d814685f572cdd",
+		dataI:     "16ae2537fa9c1a6b94d6c6cb77c6ab0d44aa3674c48256cd53340ef1e469e930",
+		mk0R:      "3d44d916f0dd62be325d6d4e4aa2f387f417b7c46b29101295fad40fccd28684",
+		dataR:     "f4bc3a41c38796ac4eeb06038a9f4d921ca62e6a7481eb3c840f01b5a3110842",
+		dummyI:    "0c55e54c908b517ac6a550a16d9428ff2d959802456ae9e64f98c450db0a061f",
 		mkI: []string{
-			"655f1155d78c162f0e3262c479755f22295c7bb574ac88fa27fcd21a6895d5e5",
-			"dadccd1dbdc1c48c493f653e426b20f48bc6c244fedd61f05fd099bbaca96229",
-			"ffdb064faf8f3b6dc6cfde43399445027804ea0a6dded8749cd1d10136de4c08",
+			"aaa7a63be772c75e872df0d2e0b8f08db45233e2b937aac8247ad06e3212bf03",
+			"f300a2f668f77d8bc6794d9e7b18b86e2c2a51fa07070304558bf94c14a2910e",
+			"bda50073f5629952dbf01ed7bb34cccdf0c5f526760cdc2ede714b82a37adc45",
 		},
-		data3: "274adbc694720e5006e4ad4a72eb49567be86d36c709b5c53e035c9ee4261b2b",
-		ukm:   []string{"88d2bb4fc893e05b", "5dd07adc4e02f289", "783954b888d11855", "6c802ed1eb0c4baa"},
+		data3: "124c3593b3ffcce86f0ed6464e374d5964f2537f5a59861798c0447387f7a739",
+		ukm:   []string{"2053dfcbc11dda50", "c9bc719601da733c", "1ee278365dd6c2c7", "7c8c7265ea7babfc"},
 	},
 }
 
@@ -314,7 +314,8 @@ func TestVectors(t *testing.T) {
 				name string
 				vs   vectorSide
 			}{{"initiator", ini}, {"responder", resp}} {
-				checkHex(t, side.name+" SID", side.vs.s.sid, v.sid)
+				checkHex(t, side.name+" SID of the sending tree", side.vs.s.send.sid, v.sid)
+				checkHex(t, side.name+" SID of the receiving tree", side.vs.s.recv.sid, v.sid)
 				// the transcript hashes are outputs of Hash, the secrets outputs of
 				// Agree, MixKey and DeriveKey; both sides reach every one of them
 				for _, h := range []struct{ name, want string }{

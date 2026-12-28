@@ -1,6 +1,6 @@
 (* the key schedule of the KK handshake of package e2e over the noise state
-   machine and of its hash ratchet, shared by kk.pv and deny.pv; load after
-   primitives.pvl *)
+   machine and of its hash ratchet, shared by kk.pv, renew.pv, reader.pv and
+   deny.pv; load after primitives.pvl *)
 
 (* protections of the code, each one removed in a run of its own by run.sh *)
 letfun with_es = true.

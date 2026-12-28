@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
+	"time"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
@@ -57,16 +59,20 @@ var (
 	recipientQueue = [e2e.QueueSize]byte{0x02}
 )
 
-// one data record of a conversation; a dummy carries no body
+// one data record of a conversation; a dummy carries no body. Renewal stands
+// alone for a renewal of the keys, which is dummies of both sides
 type Line struct {
 	FromSender, Dummy bool
+	Renewal           bool
 	Body              []byte
 }
 
 type Record struct {
 	FromSender, Dummy bool
-	Kind              byte
-	Bytes             []byte
+	// a dummy with a part of a renewal, as the transcript claims
+	Part  bool
+	Kind  byte
+	Bytes []byte
 	// the plaintext the transcript claims for a data record
 	Body []byte
 }
@@ -75,6 +81,20 @@ type Transcript struct {
 	Sender, Recipient e2e.Card
 	Records           []Record
 }
+
+// the pause between renewals of every session here, on a clock that moves only
+// when a renewal is due
+const renewEvery = time.Minute
+
+type stepClock struct{ now time.Time }
+
+func newStepClock() *stepClock { return &stepClock{now: time.Unix(0, 0)} }
+
+func (c *stepClock) options() e2e.Options {
+	return e2e.Options{RenewEvery: renewEvery, Now: func() time.Time { return c.now }}
+}
+
+func (c *stepClock) due() { c.now = c.now.Add(renewEvery) }
 
 // what the recipient drew for its handshake message; the provider derives no
 // public half from a secret one, so both travel
@@ -85,6 +105,8 @@ type Evidence struct {
 	// its public key beside it, the responder a KEM secret and its ciphertext
 	KEMSecret *secmem.Buffer
 	KEMPublic []byte
+	// the same for the renewal after it
+	Next *Evidence
 }
 
 func (ev *Evidence) Release() {
@@ -96,6 +118,7 @@ func (ev *Evidence) Release() {
 			b.Release()
 		}
 	}
+	ev.Next.Release()
 }
 
 // a sender and a recipient on one mailbox, drawn again until the recipient
@@ -175,22 +198,23 @@ func Forge(p jcrypto.CryptoProvider, recipient *e2e.Identity, sender e2e.Card, s
 // keys through rec, which keeps them for the stand-in and for the evidence
 func converse(p jcrypto.CryptoProvider, rec *recorder, sender, recipient *e2e.Identity, script []Line) (*Transcript, *Evidence, error) {
 	for _, l := range script {
-		if l.Dummy && len(l.Body) != 0 {
+		if (l.Dummy || l.Renewal) && len(l.Body) != 0 {
 			return nil, nil, fmt.Errorf("%w: a dummy with a body", ErrScript)
 		}
 	}
+	clock := newStepClock()
 	t := &Transcript{Sender: sender.Card(), Recipient: recipient.Card()}
-	ss, err := e2e.NewSession(p, sender, t.Recipient, e2e.Options{})
+	ss, err := e2e.NewSession(p, sender, t.Recipient, clock.options())
 	if err != nil {
 		return nil, nil, err
 	}
 	defer ss.Close()
-	rs, err := e2e.NewSession(rec, recipient, t.Sender, e2e.Options{})
+	rs, err := e2e.NewSession(rec, recipient, t.Sender, clock.options())
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rs.Close()
-	if t.Records, err = play(ss, rs, script); err != nil {
+	if t.Records, err = play(ss, rs, clock, script); err != nil {
 		return nil, nil, err
 	}
 	ev, err := rec.evidence(handshakeKey(t, rs.Role()), t.hybrid())
@@ -226,7 +250,47 @@ func shake(from, to *e2e.Session, kind byte, fromSender bool) ([]Record, error) 
 	}
 }
 
-func play(sender, recipient *e2e.Session, script []Line) ([]Record, error) {
+// a renewal as the conversation runs it: each message in dummies of its side, and
+// a dummy of either under the new keys
+func renew(ini, resp *e2e.Session, clock *stepClock, byInitiator bool) ([]Record, error) {
+	var out []Record
+	dummy := func(from, to *e2e.Session, part bool) error {
+		rec, err := from.SealDummy()
+		if err != nil {
+			return err
+		}
+		out = append(out, Record{FromSender: (from == ini) == byInitiator, Dummy: true, Part: part, Kind: KindData, Bytes: rec})
+		return expect(to, rec, e2e.EventDummy, nil)
+	}
+	clock.due()
+	for _, s := range [][2]*e2e.Session{{ini, resp}, {resp, ini}} {
+		from, to := s[0], s[1]
+		from.Renew()
+		_, part := from.Due()
+		if !part {
+			return nil, fmt.Errorf("%w: the %v has no part of a renewal to send", ErrScript, from.Role())
+		}
+		for part {
+			if err := dummy(from, to, true); err != nil {
+				return nil, err
+			}
+			_, part = from.Due()
+		}
+	}
+	ini.Renew()
+	if err := dummy(ini, resp, false); err != nil {
+		return nil, err
+	}
+	if err := dummy(resp, ini, false); err != nil {
+		return nil, err
+	}
+	if ini.Stats().Renewals == 0 || resp.Stats().Renewals == 0 {
+		return nil, errors.New("scenario: the renewal did not complete")
+	}
+	return out, nil
+}
+
+func play(sender, recipient *e2e.Session, clock *stepClock, script []Line) ([]Record, error) {
 	byInitiator := sender.Role() == e2e.RoleInitiator
 	ini, resp := sender, recipient
 	if !byInitiator {
@@ -245,10 +309,18 @@ func play(sender, recipient *e2e.Session, script []Line) ([]Record, error) {
 	// the responder seals a message only after the first record of the
 	// initiator; the conversation driver sends one at once, a dummy if nothing
 	// else is waiting
-	if len(script) == 0 || script[0].FromSender != byInitiator {
+	if len(script) == 0 || script[0].Renewal || script[0].FromSender != byInitiator {
 		script = append([]Line{{FromSender: byInitiator, Dummy: true}}, script...)
 	}
 	for _, l := range script {
+		if l.Renewal {
+			recs, err := renew(ini, resp, clock, byInitiator)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, recs...)
+			continue
+		}
 		from, to := sender, recipient
 		if !l.FromSender {
 			from, to = recipient, sender
@@ -317,16 +389,27 @@ func Verify(p jcrypto.CryptoProvider, recipient *e2e.Identity, ev *Evidence, t *
 	if !bytes.Equal(t.Recipient.Bytes(), recipient.Card().Bytes()) {
 		return nil, &Mismatch{Record: -1, Reason: "the transcript names another recipient"}
 	}
-	s, err := e2e.NewSession(&injector{CryptoProvider: p, ev: ev}, recipient, t.Sender, e2e.Options{})
+	if at := t.strayPart(); at >= 0 {
+		return nil, &Mismatch{Record: at, Reason: "not the parts of two messages"}
+	}
+	clock := newStepClock()
+	s, err := e2e.NewSession(&injector{CryptoProvider: p, ev: ev}, recipient, t.Sender, clock.options())
 	if err != nil {
 		return nil, err
 	}
 	defer s.Close()
 	var said [][]byte
+	renewals := uint64(0)
 	for i, r := range t.Records {
 		if err := r.check(); err != nil {
 			return nil, &Mismatch{Record: i, Reason: err.Error()}
 		}
+		if r.Part && !t.Records[i-1].Part {
+			clock.due()
+			renewals++
+		}
+		// the piece of a renewal the record before, or the clock, has made ready
+		s.Renew()
 		if r.FromSender {
 			want := e2e.EventSession
 			switch {
@@ -354,7 +437,36 @@ func Verify(p jcrypto.CryptoProvider, recipient *e2e.Identity, ev *Evidence, t *
 	if _, pending := s.Handshake(); pending || s.State() == e2e.StateHandshaking {
 		return nil, &Mismatch{Record: -1, Reason: "no whole handshake"}
 	}
+	if st := s.Stats(); st.Renewals != renewals || st.StepFailures != 0 {
+		return nil, &Mismatch{Record: -1, Reason: "the renewals are not those of the session"}
+	}
 	return said, nil
+}
+
+// the first record that breaks a renewal off: its two messages have as many parts
+// each as a handshake message has records, with nothing between them
+func (t *Transcript) strayPart() int {
+	records := 0
+	for _, r := range t.Records {
+		if r.Kind == KindKK1 {
+			records++
+		}
+	}
+	run := 0
+	for i, r := range t.Records {
+		switch {
+		case r.Part:
+			run++
+		case run%(2*max(1, records)) != 0:
+			return i
+		default:
+			run = 0
+		}
+	}
+	if run%(2*max(1, records)) != 0 {
+		return len(t.Records) - 1
+	}
+	return -1
 }
 
 func remake(s *e2e.Session, r Record) ([]byte, error) {
@@ -377,6 +489,8 @@ func (r Record) check() error {
 		return fmt.Errorf("kind %d, first byte %d", r.Kind, r.Bytes[0])
 	case r.Dummy && r.Kind != KindData:
 		return errors.New("a dummy handshake record")
+	case r.Part && !r.Dummy:
+		return errors.New("a part of a renewal outside a dummy")
 	case (r.Dummy || r.Kind != KindData) && len(r.Body) != 0:
 		return errors.New("a body on a record that carries none")
 	}
@@ -468,7 +582,7 @@ func SameShape(a, b *Transcript) bool {
 	}
 	for i, x := range a.Records {
 		y := b.Records[i]
-		if x.FromSender != y.FromSender || x.Dummy != y.Dummy || x.Kind != y.Kind ||
+		if x.FromSender != y.FromSender || x.Dummy != y.Dummy || x.Part != y.Part || x.Kind != y.Kind ||
 			len(x.Bytes) != len(y.Bytes) || !bytes.Equal(a.clearHeader(x), b.clearHeader(y)) || !bytes.Equal(x.Body, y.Body) {
 			return false
 		}
@@ -548,34 +662,38 @@ func (r *recorder) with(pub []byte, agreement func(priv *secmem.Buffer) (*secmem
 	return nil, errNoKey
 }
 
+// the draws from pub on, one for the handshake and one for each renewal
 func (r *recorder) evidence(pub []byte, hybrid bool) (*Evidence, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, d := range r.drawn {
-		if len(pub) == 0 || !bytes.Equal(d.pub, pub) {
-			continue
-		}
+	from := slices.IndexFunc(r.drawn, func(d drawnKey) bool { return bytes.Equal(d.pub, pub) })
+	if len(pub) == 0 || from < 0 {
+		return nil, errors.New("scenario: the recipient drew no key for its handshake record")
+	}
+	mine := r.drawn[from:]
+	if hybrid && len(r.kems) != len(mine) {
+		return nil, fmt.Errorf("scenario: the recipient used the KEM %d times in %d handshakes", len(r.kems), len(mine))
+	}
+	var first *Evidence
+	next := &first
+	for i, d := range mine {
 		priv, err := d.priv.Clone()
 		if err != nil {
+			first.Release()
 			return nil, err
 		}
-		ev := &Evidence{Ephemeral: priv, Public: bytes.Clone(pub)}
+		ev := &Evidence{Ephemeral: priv, Public: bytes.Clone(d.pub)}
+		*next, next = ev, &ev.Next
 		if !hybrid {
-			return ev, nil
+			continue
 		}
-		// one handshake draws one KEM key or one KEM secret
-		if len(r.kems) != 1 {
-			ev.Release()
-			return nil, fmt.Errorf("scenario: the recipient used the KEM %d times in one handshake", len(r.kems))
-		}
-		if ev.KEMSecret, err = r.kems[0].priv.Clone(); err != nil {
-			ev.Release()
+		if ev.KEMSecret, err = r.kems[i].priv.Clone(); err != nil {
+			first.Release()
 			return nil, err
 		}
-		ev.KEMPublic = bytes.Clone(r.kems[0].pub)
-		return ev, nil
+		ev.KEMPublic = bytes.Clone(r.kems[i].pub)
 	}
-	return nil, errors.New("scenario: the recipient drew no key for its handshake record")
+	return first, nil
 }
 
 func (r *recorder) release() {
@@ -621,28 +739,48 @@ func (f *forgedStatic) NoiseDH(remote []byte) (*secmem.Buffer, error) {
 	})
 }
 
-// hands the evidence key to every draw of the recipient's session; the draw
-// for the card check gets it too, and that agreement is released at once and
-// enters no record
+// hands the evidence keys to the draws of the recipient's session in their order;
+// the draw for the card check gets the first one, and that agreement is released
+// at once and enters no record
 type injector struct {
 	jcrypto.CryptoProvider
-	ev *Evidence
+	ev          *Evidence
+	drawn, kems int
 }
 
 func (i *injector) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
-	priv, err := i.ev.Ephemeral.Clone()
+	// the check of the card, the handshake, then the renewals
+	i.drawn++
+	ev := i.ev.after(i.drawn - 2)
+	if ev == nil {
+		return nil, nil, errNoKey
+	}
+	priv, err := ev.Ephemeral.Clone()
 	if err != nil {
 		return nil, nil, err
 	}
-	return priv, bytes.Clone(i.ev.Public), nil
+	return priv, bytes.Clone(ev.Public), nil
 }
 
-func (i *injector) GenerateKEM() (*secmem.Buffer, []byte, error) { return i.ev.kem() }
+func (i *injector) GenerateKEM() (*secmem.Buffer, []byte, error) { return i.kem() }
 
-func (i *injector) Encapsulate([]byte) (*secmem.Buffer, []byte, error) { return i.ev.kem() }
+func (i *injector) Encapsulate([]byte) (*secmem.Buffer, []byte, error) { return i.kem() }
+
+func (i *injector) kem() (*secmem.Buffer, []byte, error) {
+	i.kems++
+	return i.ev.after(i.kems - 1).kem()
+}
+
+// the evidence of the n-th renewal, of the handshake itself up to 0
+func (ev *Evidence) after(n int) *Evidence {
+	for ; n > 0 && ev != nil; n-- {
+		ev = ev.Next
+	}
+	return ev
+}
 
 func (ev *Evidence) kem() (*secmem.Buffer, []byte, error) {
-	if ev.KEMSecret == nil {
+	if ev == nil || ev.KEMSecret == nil {
 		return nil, nil, errNoKey
 	}
 	secret, err := ev.KEMSecret.Clone()

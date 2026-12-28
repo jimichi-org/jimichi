@@ -20,7 +20,7 @@ func TestAFailureOfThePeerIsNotLocal(t *testing.T) {
 		writes int
 	}{
 		{"no answer", genuine, nil, 1},
-		{"a foreign answer", genuine, bytes.Repeat([]byte{0xA5}, f.f.size), 1},
+		{"a foreign answer", genuine, bytes.Repeat([]byte{0xA5}, flightSize), 1},
 		{"a published key of small order", Peer{LinkPub: make([]byte, f.f.pub)}, nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -31,8 +31,12 @@ func TestAFailureOfThePeerIsNotLocal(t *testing.T) {
 			}
 		})
 	}
-	garbage := append(bytes.Clone(f.first[:3+len(f.local.Addr)]), bytes.Repeat([]byte{0xA5}, f.f.size-3-len(f.local.Addr))...)
-	for name, hello := range map[string][]byte{"no hello": nil, "a hello that does not open": garbage} {
+	garbage := bytes.Repeat([]byte{0xA5}, flightSize)
+	inside, err := sealFlight(f.p, f.f, modePeer, f.peer.StaticPub, f.header, garbage[:len(f.message)])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, hello := range map[string][]byte{"no hello": nil, "a hello that does not open": garbage, "a message inside it that does not open": inside} {
 		_, err := AcceptWithConfig(&scriptedSocket{input: hello}, f.p, AcceptConfig{Local: f.peer,
 			Peers: func(string) (Peer, bool) { return Peer{LinkPub: f.local.StaticPub}, true }})
 		if !errors.Is(err, ErrHandshake) || errors.Is(err, ErrLocal) {

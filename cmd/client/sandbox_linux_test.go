@@ -175,11 +175,12 @@ func TestClientWantsADirectoryOfItsOwn(t *testing.T) {
 	pr.terminate(t)
 }
 
-// two clients talk, lose every circuit and build new ones, stop and go on, and
-// one of them creates its container and opens it again, while a call outside
-// the list, or a listed one with other arguments, ends the process: without the
-// trap the runtime would swallow some of those errors, and a new version of Go
-// could bring one. TestTrapUnlisted of internal/sandbox shows that the trap works
+// two clients talk, lose every circuit and build new ones, stop and go on, renew
+// their keys, and one of them creates its container and opens it again, while a
+// call outside the list, or a listed one with other arguments, ends the process:
+// without the trap the runtime would swallow some of those errors, and a new
+// version of Go could bring one. TestTrapUnlisted of internal/sandbox shows that
+// the trap works
 func TestNoClientCallOutsideTheList(t *testing.T) {
 	if err := sandbox.Check(sandbox.Strict); err != nil && strings.Contains(err.Error(), "cgo") {
 		t.Skip("the measure needs CGO_ENABLED=0")
@@ -202,7 +203,8 @@ func TestNoClientCallOutsideTheList(t *testing.T) {
 			// a restarted client is taken back once both of these have passed
 			stale := max(3*time.Second, 40*bed.rate).String()
 			trap := []string{trapCallsVar + "=1", staleAfterVar + "=" + stale}
-			args := append([]string{"-handshake-timeout", stale, "-count", "0", "-interval", (messageTicks * bed.rate).String(), "-respond"}, strict...)
+			every := max(minRenewEvery, 40*bed.rate)
+			args := append([]string{"-handshake-timeout", stale, "-renew-every", every.String(), "-count", "0", "-interval", (messageTicks * bed.rate).String(), "-respond"}, strict...)
 			path := vaultPath(t)
 			a, b := bed.start(t, "a", trap, append([]string{"-vault", path}, args...)...), bed.start(t, "b", trap, args...)
 			admin := a.locked(t)
@@ -231,6 +233,9 @@ func TestNoClientCallOutsideTheList(t *testing.T) {
 				}
 			}
 			awaitTrip(t, admin, 2)
+			// the container is written, so a renews its keys under its second filter
+			bed.wait(t, "a renewal", bed.legs(8)+ticksOf(every, bed.rate), func() bool { return vaultStatus(t, admin).Renewals > 0 })
+			awaitTrip(t, admin, 1)
 			clean(t, a)
 
 			again := bed.start(t, "a again", trap, append([]string{"-vault", path}, args...)...)

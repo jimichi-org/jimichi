@@ -754,6 +754,7 @@ func TestPeerFlagRefusalIsCodeTwoBeforeTheNetwork(t *testing.T) {
 		{"an unknown end-to-end KEM", []string{"-e2e-kem", "mlkem768"}},
 		{"end-to-end ML-KEM on GOST", []string{"-suite", "gost", "-e2e-kem", "mlkem1024"}},
 		{"a handshake timeout below 40 periods", []string{"-handshake-timeout", (39 * bed.rate).String()}},
+		{"a pause between renewals under 10 s", []string{"-renew-every", "9s"}},
 	} {
 		extra := c.extra
 		t.Run(c.name, func(t *testing.T) {
@@ -827,7 +828,7 @@ func TestPeerWithAnotherLinkKEMBuildsNoCircuit(t *testing.T) {
 
 	pr = bed.start(t, "hybrid", nil, "-harden=false", "-keymem", "none")
 	pr.admin(t)
-	if out := pr.out.String(); !regexp.MustCompile(`(?m) circuit of 3 hops among 3 listed nodes to the mailbox, request period \S+, link_kem=mlkem1024, e2e_kem=mlkem1024$`).MatchString(out) || strings.Contains(out, "-link-kem") {
+	if out := pr.out.String(); !regexp.MustCompile(`(?m) circuit of 3 hops among 3 listed nodes to the mailbox, request period \S+, link_kem=mlkem1024, e2e_kem=mlkem1024, renew=60s$`).MatchString(out) || strings.Contains(out, "-link-kem") {
 		t.Fatalf("the start of a hybrid client:\n%s", out)
 	}
 	pr.stop(t)
@@ -853,7 +854,7 @@ func TestPeersOfTwoKEMsDoNotPair(t *testing.T) {
 			t.Fatalf("%s takes the card of the other: %d %q", pr.name, code, text)
 		}
 	}
-	if out := without.out.String(); !strings.Contains(out, "WARNING: -e2e-kem none, ") || !strings.Contains(out, ", e2e_kem=none\n") {
+	if out := without.out.String(); !strings.Contains(out, "WARNING: -e2e-kem none, ") || !strings.Contains(out, ", e2e_kem=none, renew=60s\n") {
 		t.Fatalf("the start of a client without the KEM:\n%s", out)
 	}
 	if st := bed.store.Stats(); st.Puts != 0 {
