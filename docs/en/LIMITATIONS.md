@@ -988,7 +988,11 @@ English | [Русский](../ru/LIMITATIONS.md)
   recorded link; the working memory of math/big on GOST; heap copies of the secret a setup was
   opened with and of hop keys, those of circuits already torn down included, which live until a
   garbage collection, up to 10 s, and open the recorded cells of their circuit without any onion key
-  (CRYPTO, known gaps). The copies of a released onion key are erased by a collection right after the
+  (CRYPTO, known gaps); on c25519 the HChaCha20 subkeys that Seal and Open of a cell, of a frame and
+  of a link handshake message left on the stacks, those of closed links and circuits included, which
+  the collection does not erase: they stay until that memory is overwritten, without a term, and on a
+  link such a subkey opens every recorded frame under the key of its direction
+  ([#39](https://github.com/jimichi-org/jimichi/issues/39)). The copies of a released onion key are erased by a collection right after the
   release; without the measure secret or with `-sweep-every 0` they and the other copies stay longer.
 - With -onion-rotate 0, the measurement baseline and the way the lab harness runs its nodes, the
   link key is the onion key as well and lives until the node restarts: a neighbour that kept the

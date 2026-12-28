@@ -16,7 +16,7 @@ English | [Русский](../ru/GLOSSARY.md)
 | Transparency log | a public append-only log by which anyone can check that they were shown the same as everyone else; planned |
 | Autonomous system (AS) | a part of the internet run by one network operator; its observer sees every link that crosses it |
 | Fixed chain | the first nodes of the list in the listed order instead of a random choice, for measurements that need a known path |
-| Ephemeral key | a key that lives for one session; its buffer is zeroed afterwards, while the copies the libraries made live until a garbage collection, up to 10 s in a node, and without the measure secret until that memory is reused (CRYPTO, "Known gaps") |
+| Ephemeral key | a key that lives for one session; its buffer is zeroed afterwards, while the heap copies of operations under Secret live until a garbage collection, up to 10 s in a node, and without the measure secret until that memory is reused; the HChaCha20 subkeys of Seal and Open outside Secret on c25519 and the working memory of math/big on GOST have no term (CRYPTO, "Known gaps") |
 | Node sandbox | the rights a node gives up once started: files through Landlock, system calls through seccomp (ARCHITECTURE) |
 | Client sandbox | the same for the client, which keeps its container file until it is read or written (ARCHITECTURE) |
 | KEM | key encapsulation mechanism: from the public key of the recipient the sender makes a secret and a ciphertext, and the recipient gets the same secret out of the ciphertext with the private key (CRYPTO, "KEM") |
