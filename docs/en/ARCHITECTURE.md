@@ -3121,15 +3121,18 @@ is indistinguishable from it.
   nodes of kind get the limit of Docker, 8 MiB on many Linux hosts, so scripts/e2e.sh lifts it for
   containerd on every node before it deploys and leaves a systemd drop-in with
   `LimitMEMLOCK=infinity`; a node without a limit is left as it is. Another cluster needs the same
-  drop-in, Docker needs `--ulimit memlock=-1`. The start line of a relay says `lockall=on`, and e2e
-  checks it. scripts/swapcheck.sh checks the measure on one node in a cgroup short of memory, with a
+  drop-in, Docker needs `--ulimit memlock=-1`. The start line of a relay says
+  `lockall=on, secret=on`, and e2e checks it. scripts/swapcheck.sh checks the measure on one node in a cgroup short of memory, with a
   control without lockall.
-- The client image is built with GOEXPERIMENT=runtimesecret (`--build-arg
-  GOEXPERIMENT=runtimesecret`, make images, scripts/redeploy.sh, CI), the relay image without: a
-  relay has no work under secmem.Secret, and a runtime with the experiment would check the mode at
-  every allocation of the cell path. The client's runtime.Version() is
-  `go1.27.5-X:runtimesecret`; the version gates of the lab take both forms. The scripts build
-  jimichi with the experiment, since otherwise the vault subcommands refuse `-keymem all`.
+- The relay and client images are built with GOEXPERIMENT=runtimesecret (`--build-arg
+  GOEXPERIMENT=runtimesecret`, make images, scripts/redeploy.sh, CI): operations with keys run under
+  secmem.Secret, and a build without the experiment refuses `-keymem all` with code 1.
+  runtime.Version() of both is `go1.27.5-X:runtimesecret`; the version gates of the lab take both
+  forms. The scripts build jimichi with the experiment too, for the same reason.
+- Once every -sweep-every, 10 s by default, and right after an onion key is released a node collects
+  garbage, which erases what operations with keys left on the heap (CRYPTO, "Memory"). The period
+  follows the clock of the node and does not depend on the traffic, and 0 turns it off. The start line
+  gives it as `sweep_every`.
 - The clients use the Recreate strategy and the selector `{app: client, client: a|b}`; in
   deploy/base every pod is a new identity. A full deployment, protocol rollout, suite switch or
   rollback requires a complete stop barrier; per-Deployment Recreate does not replace it. make

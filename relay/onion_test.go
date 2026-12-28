@@ -136,6 +136,66 @@ func TestOnionKeyOpensThroughGraceAndNotAfterRetire(t *testing.T) {
 	})
 }
 
+// whether each agreement and each opened layer ran under Secret
+type ringWatch struct {
+	jcrypto.CryptoProvider
+	seen []bool
+}
+
+type ringWatchAEAD struct {
+	jcrypto.AEAD
+	w *ringWatch
+}
+
+func (w *ringWatch) Agree(priv *secmem.Buffer, peerPub []byte, ctx jcrypto.Context) (*secmem.Buffer, error) {
+	w.seen = append(w.seen, secmem.SecretActive())
+	return w.CryptoProvider.Agree(priv, peerPub, ctx)
+}
+
+func (w *ringWatch) NewAEAD(key *secmem.Buffer) (jcrypto.AEAD, error) {
+	a, err := w.CryptoProvider.NewAEAD(key)
+	if err != nil {
+		return nil, err
+	}
+	return &ringWatchAEAD{a, w}, nil
+}
+
+func (a *ringWatchAEAD) Open(dst, nonce, ct, ad []byte) ([]byte, error) {
+	a.w.seen = append(a.w.seen, secmem.SecretActive())
+	return a.AEAD.Open(dst, nonce, ct, ad)
+}
+
+// the layer Open decrypts names the next relay, so the whole opening runs under
+// Secret where the policy has it and the build can erase: one agreement and one
+// AEAD for each of the two live keys
+func TestRingOpensUnderSecret(t *testing.T) {
+	policy := secmem.CurrentPolicy()
+	t.Cleanup(func() { _ = secmem.SetPolicy(policy) })
+	onEverySuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
+		for _, on := range []bool{true, false} {
+			pol := secmem.Protected
+			pol.Secret = on
+			if err := secmem.SetPolicy(pol); err != nil {
+				t.Fatal(err)
+			}
+			ring, old := newRing(t, p, 0)
+			rotate(t, p, ring)
+			w := &ringWatch{CryptoProvider: p}
+			if err := opens(t, w, ring, setupFor(t, p, old.pub)); err != nil {
+				t.Fatal(err)
+			}
+			if len(w.seen) != 4 {
+				t.Fatalf("%d calls seen, want 4", len(w.seen))
+			}
+			for i, active := range w.seen {
+				if active != (on && secmem.SecretAvailable()) {
+					t.Fatalf("with secret %v call %d ran under Secret: %v", on, i, active)
+				}
+			}
+		}
+	})
+}
+
 func TestSetupReplayIsRefusedByTheKeyThatOpenedIt(t *testing.T) {
 	onEverySuite(t, func(t *testing.T, p jcrypto.CryptoProvider) {
 		ring, old := newRing(t, p, 0)

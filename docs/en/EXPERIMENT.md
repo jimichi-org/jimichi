@@ -2832,6 +2832,9 @@ Changed after this series ([#139](https://github.com/jimichi-org/jimichi/issues/
 - VKO of the GOST suite multiplies by `k + r·q` with a new r at every call ([#60](https://github.com/jimichi-org/jimichi/issues/60),
   CRYPTO, "Libraries"), a number about twice as long as the key. The GOST rows of setup at a node, the
   model s̄ and the GOST/c25519 ratio of a setup describe the multiplication by the key itself.
+- The operations with keys of both providers and the opening of a setup layer run under Secret. The rows
+  of setup at a node are from before that and leave its cost out, which on GOST makes a setup several
+  times dearer (LIMITATIONS); no series of that cost is recorded yet.
 - New benchmarks: BenchmarkVKO (crypto/gost), BenchmarkDeliver (mailbox), BenchmarkRecordSeal,
   BenchmarkPrepare and BenchmarkRecordOpen (e2e),
   BenchmarkTick (conversation, a fake circuit), BenchmarkSecretDo (secmem), BenchmarkVaultOpen
@@ -2840,11 +2843,18 @@ Changed after this series ([#139](https://github.com/jimichi-org/jimichi/issues/
 - The levels all and nolock still differ in locking only: nolock is all without lock, secret is
   in both. The manifest records the policy in force (secmem.Effective): on a build without the
   experiment all is named `offheap,lock,dontdump,zero`.
-- The lab of blocks 1-3 and 6 and nodeview is built without the experiment, like the relay image
-  and every published series; only the lab for keymem is built with it. The round trip and chain
-  latency of block 6 therefore leave out the cost of Secret on the client tick, which the deployed
-  client image pays; that cost is given only by the benchmark pairs, as the median of paired ratios
-  with and without the experiment.
+- The lab of blocks 1-3 and 6 and nodeview is built without the experiment, like every published
+  series; only the lab for keymem is built with it. The round trip and chain latency of block 6
+  therefore leave out the cost of Secret on the client tick and in the setups and handshakes of a
+  node, which the deployed images pay; that cost will come from the benchmark pairs alone, as the median
+  of paired ratios with and without the experiment, and no such pair is recorded for a node yet.
+  The same numbers leave out a cost on the cell path of a node: a runtime with the experiment checks
+  the secret mode at every allocation, those of a relayed cell among them. It has not been measured.
+- The child node of the parts node and middle and the process of the part latency collect garbage
+  once every 10 s, as a node does with the default -sweep-every; a latency run longer than the period
+  that saw no collection where there should be one gives no row. The collection runs only in a lab
+  built with the experiment: without it there is nothing to erase and it is not called. In the part
+  latency one collection serves the nodes, the client and the load.
 
 go test -bench covers key generation, key agreement,
 signing, verification, one AEAD layer of a cell, the transcript hash, the derivation of the hop

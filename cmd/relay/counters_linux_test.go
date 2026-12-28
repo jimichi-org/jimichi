@@ -20,7 +20,7 @@ import (
 func TestNodeShortOfDescriptorsPrintsNothing(t *testing.T) {
 	admin := freeAddr(t)
 	cmd := exec.Command(sandboxtest.Build(t, "0"), "-listen", "127.0.0.1:0", "-info", "127.0.0.1:0", "-stats", admin,
-		"-auth=false", "-keymem", "all", "-sandbox", "auto")
+		"-auth=false", "-keymem", heldKeymem(false), "-sandbox", "auto")
 	out := startNode(t, cmd)
 	started := out.String()
 	addrs := listening.FindStringSubmatch(started)

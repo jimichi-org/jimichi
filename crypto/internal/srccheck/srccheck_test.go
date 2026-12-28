@@ -110,3 +110,77 @@ func TestParam(t *testing.T) {
 		}
 	}
 }
+
+const provider = `package p
+
+func (p *Provider) Good(priv *secmem.Buffer) ([]byte, error) {
+	if priv == nil || priv.Len() != size {
+		return nil, bad
+	}
+	out := make([]byte, 32)
+	var err error
+	secmem.Secret(func() { err = library.Use(priv.Bytes(), out) })
+	return out, err
+}
+
+func (p *Provider) ReadsBefore(priv *secmem.Buffer) ([]byte, error) {
+	if len(priv.Bytes()) != size {
+		return nil, bad
+	}
+	out := make([]byte, 32)
+	secmem.Secret(func() { library.Use(priv.Bytes(), out) })
+	return out, nil
+}
+
+func (p *Provider) ReadsAfter() (*secmem.Buffer, error) {
+	var out []byte
+	secmem.Secret(func() { out = library.Make() })
+	return secmem.NewFrom(out)
+}
+
+func (p *Provider) Names(priv *secmem.Buffer) {
+	use := func() { library.Use(priv.Bytes()) }
+	secmem.Secret(use)
+}
+
+func (p *Provider) Never(priv *secmem.Buffer) int { return priv.Len() }
+
+func (p *Provider) Refuses(*secmem.Buffer) error { return bad }
+
+func (p *Provider) Hands(priv *secmem.Buffer) error { return elsewhere(priv) }
+
+func (p *Provider) Public(pub []byte) bool { return library.Verify(pub) }
+
+func (p *Provider) private(priv *secmem.Buffer) []byte { return priv.Bytes() }
+`
+
+// by hand: seven methods of provider are exported and take or give a buffer;
+// Good and Refuses pass, Hands passes once elsewhere is allowed, and the other
+// four are refused for the first call outside Secret, or for no Secret at all
+func TestOutsideSecret(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "p.go", provider, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"Good":        "",
+		"ReadsBefore": "ReadsBefore calls priv.Bytes outside secmem.Secret",
+		"ReadsAfter":  "ReadsAfter calls secmem.NewFrom outside secmem.Secret",
+		"Names":       "Names calls library.Use outside secmem.Secret",
+		"Never":       "Never never calls secmem.Secret",
+		"Refuses":     "",
+		"Hands":       "",
+	}
+	methods := KeyMethods([]*ast.File{f})
+	if len(methods) != len(want) {
+		t.Fatalf("%d methods found, want %d", len(methods), len(want))
+	}
+	for _, fn := range methods {
+		if got := OutsideSecret(fn, "elsewhere"); got != want[fn.Name.Name] {
+			t.Errorf("%s: %q, want %q", fn.Name.Name, got, want[fn.Name.Name])
+		}
+		if fn.Name.Name == "Hands" && OutsideSecret(fn) == "" {
+			t.Error("Hands passes with elsewhere not allowed")
+		}
+	}
+}

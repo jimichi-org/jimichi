@@ -3068,13 +3068,16 @@ F           = DeriveKey(k_s, "vault/fetch", ctx_id, 16)                      п�
   получают предел Docker, на многих хостах Linux 8 МиБ, поэтому scripts/e2e.sh до развёртывания снимает
   предел у containerd каждого узла и оставляет drop-in systemd с `LimitMEMLOCK=infinity`; узел без
   предела он не трогает. В другом кластере нужен тот же drop-in, в Docker `--ulimit memlock=-1`. Строка
-  старта relay пишет `lockall=on`, и e2e её проверяет. scripts/swapcheck.sh проверяет меру на одном узле
+  старта relay пишет `lockall=on, secret=on`, и e2e её проверяет. scripts/swapcheck.sh проверяет меру на одном узле
   в cgroup с нехваткой памяти, с контролем без lockall.
-- Образ client собирается с GOEXPERIMENT=runtimesecret (`--build-arg GOEXPERIMENT=runtimesecret`,
-  make images, scripts/redeploy.sh, CI), образ relay без: у relay нет работы под secmem.Secret, а
-  рантайм с экспериментом проверял бы режим на каждом выделении пути ячейки. runtime.Version()
-  клиента `go1.27.5-X:runtimesecret`; шлюзы версии lab принимают обе формы. scripts собирают
-  jimichi с экспериментом: подкоманды vault иначе отказывают `-keymem all`.
+- Образы relay и client собираются с GOEXPERIMENT=runtimesecret (`--build-arg
+  GOEXPERIMENT=runtimesecret`, make images, scripts/redeploy.sh, CI): операции с ключами идут под
+  secmem.Secret, и сборка без эксперимента отказывает `-keymem all` кодом 1. runtime.Version() обоих
+  `go1.27.5-X:runtimesecret`; шлюзы версии lab принимают обе формы. scripts собирают с экспериментом
+  и jimichi, по той же причине.
+- Узел раз в -sweep-every, 10 с по умолчанию, и сразу после освобождения онион-ключа собирает мусор:
+  это стирает то, что операции с ключами оставили на куче (CRYPTO, "Работа с памятью"). Период идёт
+  по часам узла и от трафика не зависит, 0 его выключает. Строка старта пишет `sweep_every`.
 - Клиенты разворачиваются со стратегией Recreate и селектором `{app: client, client: a|b}`:
   в deploy/base каждый pod это новая личность. Полное развёртывание, обновление протокола, смена
   набора и откат проходят общий барьер остановки, отдельно взятый Recreate его не заменяет. make

@@ -154,7 +154,7 @@ func runEnroll(args []string, stdout, stderr io.Writer) error {
 	fs.Var(&nodes, "node", "one relay as name=host:port,admin=host:port,info=host:port,identity=hash: name and address go into its certificate, admin reaches its loopback listener, info its descriptor, identity is the identity_hash it logged at start; repeat per relay")
 	timeout := fs.Duration("timeout", 30*time.Second, fmt.Sprintf("deadline for the whole enrollment, at most %v: a relay accepts its certificate only that long after its request", pki.InstallWindow))
 	namespace := fs.String("namespace", "jimichi", "namespace named in restart hints; deployments are taken to be named after the relays")
-	keymem := fs.String("keymem", "all", "key memory measures for the CA key: all, none, or a list of offheap, lock, dontdump, zero, lockall; all,lockall adds lockall to all: every page of the process stays out of swap, which needs an unlimited RLIMIT_MEMLOCK")
+	keymem := fs.String("keymem", "all", "key memory measures for the CA key: all, none, or a list of offheap, lock, dontdump, zero, secret, lockall; all,lockall adds lockall to all: every page of the process stays out of swap, which needs an unlimited RLIMIT_MEMLOCK")
 	harden := fs.Bool("harden", true, "disable core dumps and ptrace access for the process")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -202,12 +202,11 @@ func runEnroll(args []string, stdout, stderr io.Writer) error {
 // the CA key is the one secret of this process; asking for locked memory and
 // not getting it stops the run before the key exists
 func protectKeyMemory(keymem string, harden bool, stderr io.Writer) error {
-	missing, err := keyMemory(keymem, harden, false, "refusing to create the CA key")
+	missing, err := keyMemory(keymem, harden, "refusing to create the CA key")
 	if err != nil {
 		return err
 	}
-	// the CA key is never stretched from a password: no work runs under Secret
-	fmt.Fprintf(stderr, "keymem=%s secret=n/a\n", secmem.CurrentPolicy())
+	fmt.Fprintf(stderr, "keymem=%s secret=%s\n", secmem.CurrentPolicy(), onOff(secmem.CurrentPolicy().Secret))
 	if len(missing) > 0 {
 		fmt.Fprintf(stderr, "WARNING: the CA key is held without %s while it issues the certificates\n", strings.Join(missing, " and "))
 	}
@@ -217,9 +216,16 @@ func protectKeyMemory(keymem string, harden bool, stderr io.Writer) error {
 	return nil
 }
 
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
 // applies -keymem and -harden before the first secret exists and names the
-// measures left off; secret says the command runs work under Secret
-func keyMemory(keymem string, harden, secret bool, refusal string) ([]string, error) {
+// measures left off
+func keyMemory(keymem string, harden bool, refusal string) ([]string, error) {
 	policy, err := secmem.ParsePolicy(keymem)
 	if err != nil {
 		return nil, err
@@ -247,10 +253,8 @@ func keyMemory(keymem string, harden, secret bool, refusal string) ([]string, er
 			return nil, errors.New("key memory is not locked, " + refusal + fallback)
 		}
 	}
-	if secret {
-		if err := secmem.RequireSecret(policy); err != nil {
-			return nil, err
-		}
+	if err := secmem.RequireSecret(policy); err != nil {
+		return nil, err
 	}
 	var missing []string
 	if !policy.Lock && !policy.LockAll {

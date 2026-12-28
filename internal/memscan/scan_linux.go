@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -19,41 +20,37 @@ const Available = true
 
 const window = 1 << 20
 
-// Count returns how many pieces of the secret the writable memory of the
-// process holds, live, freed and dead stack alike. The window it reads through
-// is a mapping of its own and is left out
-func (s *Secret) Count() (int, error) {
-	found, _, err := s.Scan()
-	return found, err
-}
-
-// Scan is Count that also returns how many pages it stepped over as guard
-// regions, which hold no data
-func (s *Secret) Scan() (found, guards int, err error) {
+// the pieces of each secret in the writable memory of the process, or in the
+// part of it a core dump would hold, and the pages stepped over as guard
+// regions. The window it reads through is a mapping of its own and is left out
+func scan(secrets []*Secret, dumped bool) (found []int, guards int, err error) {
 	buf, err := unix.Mmap(-1, 0, window+piece, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_POPULATE)
 	if err != nil {
-		return 0, 0, fmt.Errorf("memscan: map the window: %w", err)
+		return nil, 0, fmt.Errorf("memscan: map the window: %w", err)
 	}
 	defer unix.Munmap(buf)
 	var first [1 << 16][]needle
-	for _, n := range s.needles() {
-		k := uint16(n.masked ^ n.mask)
-		first[k] = append(first[k], n)
+	for i, s := range secrets {
+		for _, n := range s.needles(i) {
+			k := uint16(n.masked ^ n.mask)
+			first[k] = append(first[k], n)
+		}
 	}
 	mem, err := os.Open("/proc/self/mem")
 	if err != nil {
-		return 0, 0, err
+		return nil, 0, err
 	}
 	defer mem.Close()
 	pagemap, err := os.Open("/proc/self/pagemap")
 	if err != nil {
-		return 0, 0, err
+		return nil, 0, err
 	}
 	defer pagemap.Close()
-	regions, err := writable(buf)
+	regions, err := writable(buf, dumped)
 	if err != nil {
-		return 0, 0, err
+		return nil, 0, err
 	}
+	found = make([]int, len(secrets))
 	read := 0
 	for _, r := range regions {
 		for at := r.from; at < r.to; {
@@ -67,7 +64,7 @@ func (s *Secret) Scan() (found, guards int, err error) {
 				}
 				for _, p := range c {
 					if binary.LittleEndian.Uint64(buf[i:])^p.mask == p.masked {
-						found++
+						found[p.of]++
 					}
 				}
 			}
@@ -76,8 +73,8 @@ func (s *Secret) Scan() (found, guards int, err error) {
 				continue
 			}
 			var guard bool
-			if at, guard, err = pastHole(at+uint64(n), buf, pagemap, err); err != nil {
-				return 0, 0, err
+			if at, guard, err = pastHole(at+uint64(n), buf, dumped, pagemap, err); err != nil {
+				return nil, 0, err
 			}
 			if guard {
 				guards++
@@ -85,7 +82,7 @@ func (s *Secret) Scan() (found, guards int, err error) {
 		}
 	}
 	if read == 0 {
-		return 0, 0, errors.New("memscan: read no memory")
+		return nil, 0, errors.New("memscan: read no memory")
 	}
 	return found, guards, nil
 }
@@ -100,8 +97,8 @@ const guardRegion = 1 << 58
 // a guard region: MADV_GUARD_INSTALL discards what the page held, and newer
 // glibc puts one under the stack of every thread it starts. The scan steps
 // over that one page; any other address still listed was not searched
-func pastHole(at uint64, own []byte, pagemap *os.File, cause error) (next uint64, guard bool, err error) {
-	regions, err := writable(own)
+func pastHole(at uint64, own []byte, dumped bool, pagemap *os.File, cause error) (next uint64, guard bool, err error) {
+	regions, err := writable(own, dumped)
 	if err != nil {
 		return 0, false, err
 	}
@@ -127,22 +124,32 @@ func pastHole(at uint64, own []byte, pagemap *os.File, cause error) (next uint64
 
 type region struct{ from, to uint64 }
 
-func writable(own []byte) ([]region, error) {
-	f, err := os.Open("/proc/self/maps")
+// the writable mappings but for own and, with dumped, those marked dd: left out
+// of core dumps by MADV_DONTDUMP
+func writable(own []byte, dumped bool) ([]region, error) {
+	f, err := os.Open("/proc/self/smaps")
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	skip := addrOf(own)
 	var out []region
+	var r region
+	var perm string
 	lines := bufio.NewScanner(f)
 	for lines.Scan() {
-		var r region
-		var perm string
-		if _, err := fmt.Sscanf(lines.Text(), "%x-%x %s", &r.from, &r.to, &perm); err != nil {
-			return nil, fmt.Errorf("memscan: %q: %w", lines.Text(), err)
+		// the line of a mapping, then the lines of its fields, VmFlags the last
+		name, value, field := strings.Cut(lines.Text(), ":")
+		if !field || strings.Contains(name, " ") {
+			if _, err := fmt.Sscanf(lines.Text(), "%x-%x %s", &r.from, &r.to, &perm); err != nil {
+				return nil, fmt.Errorf("memscan: %q: %w", lines.Text(), err)
+			}
+			continue
 		}
-		if !strings.HasPrefix(perm, "rw") {
+		if name != "VmFlags" || !strings.HasPrefix(perm, "rw") {
+			continue
+		}
+		if dumped && slices.Contains(strings.Fields(value), "dd") {
 			continue
 		}
 		// the kernel merges neighbouring mappings, so the window can be a part of

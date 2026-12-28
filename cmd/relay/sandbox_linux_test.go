@@ -40,11 +40,15 @@ const (
 
 // every port on loopback and free; without lockall where a limit forbids it
 func nodeArgs(t *testing.T, more ...string) []string {
-	args := []string{"-listen", "127.0.0.1:0", "-info", "127.0.0.1:0", "-stats", "127.0.0.1:0"}
-	if !sandboxtest.MayLockAll(t) {
-		args = append(args, "-keymem", "all")
-	}
-	return append(args, more...)
+	return append([]string{"-listen", "127.0.0.1:0", "-info", "127.0.0.1:0", "-stats", "127.0.0.1:0",
+		"-keymem", heldKeymem(sandboxtest.MayLockAll(t))}, more...)
+}
+
+// the measures of the default that this build has, with lockall or without
+func heldKeymem(lockAll bool) string {
+	p := secmem.Protected
+	p.LockAll = lockAll
+	return secmem.Effective(p).String()
 }
 
 func startNode(t *testing.T, cmd *exec.Cmd) *logBuffer {
@@ -116,6 +120,7 @@ func (b boundAuthNode) trapped(now func() time.Time) config {
 	cfg.period, cfg.delay, cfg.queue = 20*time.Millisecond, 2*time.Millisecond, 64
 	cfg.consistency, cfg.consistencyEvery = true, 200*time.Millisecond
 	cfg.logEvery = time.Second
+	cfg.sweepEvery = 50 * time.Millisecond
 	return cfg
 }
 

@@ -7,7 +7,8 @@ COPY crypto/gost/gogost/go.mod crypto/gost/gogost/
 RUN go mod download
 COPY . .
 ARG TARGET=relay
-# runtimesecret for the client alone: the relay has no work under Secret
+# runtimesecret for the relay and the client, whose work with keys runs under
+# Secret: built without it they refuse -keymem all
 ARG GOEXPERIMENT=
 RUN go mod verify && \
     CGO_ENABLED=0 GOOS=linux GOEXPERIMENT=${GOEXPERIMENT} go build -trimpath -ldflags="-s -w" -o /out/app ./cmd/${TARGET}

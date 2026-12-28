@@ -9,6 +9,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -239,4 +240,79 @@ func Before(body ast.Node, first, then string) bool {
 		}
 	}
 	return true
+}
+
+// the names of the calls in body that lie outside every function literal
+// passed to a call named outer, the calls of outer among them
+func Outside(body ast.Node, outer string) []string {
+	var names []string
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		names = append(names, CallName(call))
+		if CallName(call) != outer {
+			return true
+		}
+		for _, arg := range call.Args {
+			if _, ok := arg.(*ast.FuncLit); !ok {
+				names = append(names, Outside(arg, outer)...)
+			}
+		}
+		return false
+	})
+	return names
+}
+
+// what a provider method may call before and after secmem.Secret: checks of
+// lengths and contexts, labels, memory for the results. The bytes of a buffer
+// and every library call are not among them
+var beforeSecret = map[string]bool{
+	"secmem.Secret": true, "secmem.New": true, "p.noiseBuffer": true, "made": true,
+	"p.owns": true, "p.Suite": true, "jcrypto.Label": true, "jcrypto.DeriveLabel": true, "ctx.Sum": true, "info": true,
+	"curve": true, "c.PointSize": true,
+	"make": true, "new": true, "append": true, "len": true, "fmt.Errorf": true,
+}
+
+// why fn, a method or a function that makes or reads key buffers, does not keep
+// its work with them inside secmem.Secret, or "" when it does; also names the
+// other calls it may make
+func OutsideSecret(fn *ast.FuncDecl, also ...string) string {
+	calls := Outside(fn.Body, "secmem.Secret")
+	within := false
+	for _, name := range calls {
+		within = within || name == "secmem.Secret"
+		if beforeSecret[name] || strings.HasSuffix(name, ".Len") || strings.HasSuffix(name, ".Release") || slices.Contains(also, name) {
+			continue
+		}
+		return fn.Name.Name + " calls " + name + " outside secmem.Secret"
+	}
+	// a method that only refuses calls nothing
+	if len(calls) > 0 && !within && !slices.ContainsFunc(also, func(a string) bool { return slices.Contains(calls, a) }) {
+		return fn.Name.Name + " never calls secmem.Secret"
+	}
+	return ""
+}
+
+// the exported methods of the files with a *secmem.Buffer among their
+// parameters or results
+func KeyMethods(files []*ast.File) []*ast.FuncDecl {
+	var out []*ast.FuncDecl
+	for _, f := range files {
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || !fn.Name.IsExported() {
+				continue
+			}
+			fields := fn.Type.Params.List
+			if fn.Type.Results != nil {
+				fields = append(slices.Clone(fields), fn.Type.Results.List...)
+			}
+			if slices.ContainsFunc(fields, func(f *ast.Field) bool { return types.ExprString(f.Type) == "*secmem.Buffer" }) {
+				out = append(out, fn)
+			}
+		}
+	}
+	return out
 }

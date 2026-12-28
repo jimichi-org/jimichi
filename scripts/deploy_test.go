@@ -148,6 +148,31 @@ func TestDeploymentHandsTheLinkKEMOver(t *testing.T) {
 	}
 }
 
+// a relay or a client built without the experiment refuses -keymem all, so an
+// image line that lost it would show only once the pods fail to start: two
+// lines in each of the Makefile and redeploy.sh, four in the CI
+func TestImagesAreBuiltWithTheSecretExperiment(t *testing.T) {
+	for path, want := range map[string]int{
+		filepath.Join("..", "Makefile"):                       2,
+		script(t, "redeploy.sh"):                              2,
+		filepath.Join("..", ".github", "workflows", "ci.yml"): 4,
+	} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := regexp.MustCompile(`(?m)^.*docker build .*TARGET=(relay|client)\b.*$`).FindAllString(string(b), -1)
+		if len(lines) != want {
+			t.Errorf("%s: %d builds of a relay or a client, want %d", path, len(lines), want)
+		}
+		for _, line := range lines {
+			if !strings.Contains(line, " --build-arg GOEXPERIMENT=runtimesecret ") {
+				t.Errorf("%s: %s", path, strings.TrimSpace(line))
+			}
+		}
+	}
+}
+
 func explicitFlags(t *testing.T, m manifest) {
 	t.Helper()
 	if got := flagValue(argsOf(t, m), "-keymem"); got != "all,lockall" {

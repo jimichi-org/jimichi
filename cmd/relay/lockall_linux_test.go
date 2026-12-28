@@ -57,16 +57,23 @@ func TestRelayRefusesLockallUnderALimit(t *testing.T) {
 }
 
 // without a limit the relay of the default flags starts with every page it
-// holds in memory locked, and under -keymem all it starts at 8 MiB
+// holds in memory locked, and under -keymem all it starts at 8 MiB;
+// a build that cannot erase gets the same lists without secret
 func TestRelayStartsWithLockall(t *testing.T) {
+	lockall, all, secret := "all,lockall", "all", "on"
+	var byDefault []string
+	if !secmem.SecretAvailable() {
+		lockall, all, secret = "offheap,lock,dontdump,zero,lockall", "offheap,lock,dontdump,zero", "off"
+		byDefault = []string{"-keymem", lockall}
+	}
 	for _, c := range []struct {
 		name  string
 		limit uint64
 		args  []string
 		line  string
 	}{
-		{"default", unix.RLIM_INFINITY, nil, "keymem=all,lockall, lockall=on, "},
-		{"all", 8 << 20, []string{"-keymem", "all"}, "keymem=all, lockall=off, "},
+		{"default", unix.RLIM_INFINITY, byDefault, "keymem=" + lockall + ", lockall=on, secret=" + secret + ", "},
+		{"all", 8 << 20, []string{"-keymem", all}, "keymem=" + all + ", lockall=off, secret=" + secret + ", "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

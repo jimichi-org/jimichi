@@ -53,23 +53,34 @@ func (p *Provider) noiseBuffer(size int) (*secmem.Buffer, error) {
 }
 
 func (p *Provider) NoiseDH(priv *secmem.Buffer, peerPub []byte) (*secmem.Buffer, error) {
-	if priv == nil || len(priv.Bytes()) != privSize {
+	if priv == nil || priv.Len() != privSize {
 		return nil, jcrypto.ErrBadKeySize
 	}
 	if len(peerPub) != pubSize {
 		return nil, jcrypto.ErrBadPublicKey
 	}
-	shared, err := curve25519.X25519(priv.Bytes(), peerPub)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", jcrypto.ErrBadPublicKey, err)
-	}
-	defer secmem.Zero(shared)
 	out, err := p.noiseBuffer(keySize)
 	if err != nil {
 		return nil, err
 	}
-	copy(out.Bytes(), shared)
-	return out, nil
+	secmem.Secret(func() {
+		var shared []byte
+		if shared, err = agree(priv, peerPub); err == nil {
+			copy(out.Bytes(), shared)
+			secmem.Zero(shared)
+		}
+	})
+	return made(out, err)
+}
+
+// with both lengths right the only refusal left is a point of small order,
+// whose shared value is all zeroes
+func agree(priv *secmem.Buffer, peerPub []byte) ([]byte, error) {
+	shared, err := curve25519.X25519(priv.Bytes(), peerPub)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", jcrypto.ErrBadPublicKey, err)
+	}
+	return shared, nil
 }
 
 func (p *Provider) NoiseKDF2(ck, input *secmem.Buffer) (*secmem.Buffer, *secmem.Buffer, error) {
@@ -81,16 +92,33 @@ func (p *Provider) GenerateEphemeral() (*secmem.Buffer, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err := io.ReadFull(rand.Reader, priv.Bytes()); err != nil {
-		priv.Release()
-		return nil, nil, fmt.Errorf("c25519: read random: %w", err)
-	}
-	pub, err := curve25519.X25519(priv.Bytes(), curve25519.Basepoint)
+	pub := make([]byte, pubSize)
+	secmem.Secret(func() {
+		if err = readRandom(priv.Bytes()); err == nil {
+			err = publicOf(priv, pub)
+		}
+	})
 	if err != nil {
 		priv.Release()
-		return nil, nil, fmt.Errorf("c25519: derive public key: %w", err)
+		return nil, nil, err
 	}
 	return priv, pub, nil
+}
+
+func readRandom(dst []byte) error {
+	if _, err := io.ReadFull(rand.Reader, dst); err != nil {
+		return fmt.Errorf("c25519: read random: %w", err)
+	}
+	return nil
+}
+
+func publicOf(priv *secmem.Buffer, pub []byte) error {
+	b, err := curve25519.X25519(priv.Bytes(), curve25519.Basepoint)
+	if err != nil {
+		return fmt.Errorf("c25519: derive public key: %w", err)
+	}
+	copy(pub, b)
+	return nil
 }
 
 // HKDF-SHA-256 (RFC 5869) with the transcript hash as the extract salt and
@@ -109,17 +137,28 @@ func (p *Provider) Agree(priv *secmem.Buffer, peerPub []byte, ctx jcrypto.Contex
 	if len(peerPub) != pubSize {
 		return nil, jcrypto.ErrBadPublicKey
 	}
-
-	// with both lengths right the only refusal left is a point of small order,
-	// whose shared value is all zeroes
-	shared, err := curve25519.X25519(priv.Bytes(), peerPub)
+	out, err := secmem.New(keySize)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", jcrypto.ErrBadPublicKey, err)
+		return nil, err
 	}
-	defer secmem.Zero(shared)
-
 	th := ctx.Sum()
-	return extractExpand(th, shared, info(label, th))
+	secmem.Secret(func() {
+		var shared []byte
+		if shared, err = agree(priv, peerPub); err == nil {
+			err = extractExpand(out, th, shared, info(label, th))
+			secmem.Zero(shared)
+		}
+	})
+	return made(out, err)
+}
+
+// out once it is filled; after an error it is released
+func made(out *secmem.Buffer, err error) (*secmem.Buffer, error) {
+	if err != nil {
+		out.Release()
+		return nil, err
+	}
+	return out, nil
 }
 
 func (p *Provider) MixKey(chain, secret *secmem.Buffer, ctx jcrypto.Context) (*secmem.Buffer, error) {
@@ -133,7 +172,13 @@ func (p *Provider) MixKey(chain, secret *secmem.Buffer, ctx jcrypto.Context) (*s
 	if err != nil {
 		return nil, err
 	}
-	return extractExpand(chain.Bytes(), secret.Bytes(), info(label, ctx.Sum()))
+	out, err := secmem.New(keySize)
+	if err != nil {
+		return nil, err
+	}
+	th := ctx.Sum()
+	secmem.Secret(func() { err = extractExpand(out, chain.Bytes(), secret.Bytes(), info(label, th)) })
+	return made(out, err)
 }
 
 func (p *Provider) DeriveKey(secret *secmem.Buffer, purpose string, ctx jcrypto.Context, size int) (*secmem.Buffer, error) {
@@ -150,18 +195,20 @@ func (p *Provider) DeriveKey(secret *secmem.Buffer, purpose string, ctx jcrypto.
 	if err != nil {
 		return nil, err
 	}
-	return expand(secret.Bytes(), info(label, ctx.Sum()), size)
+	out, err := secmem.New(size)
+	if err != nil {
+		return nil, err
+	}
+	th := ctx.Sum()
+	secmem.Secret(func() { err = expand(out, secret.Bytes(), info(label, th)) })
+	return made(out, err)
 }
 
 // the DeriveKey formula under the label pair/1, clamped in place: X25519 clamps
 // anyway, so the public key and every agreement are those of the raw output,
 // and the stored private key has one encoding
 func (p *Provider) DerivePair(secret *secmem.Buffer, ctx jcrypto.Context) (*secmem.Buffer, []byte, error) {
-	var s []byte
-	if secret != nil {
-		s = secret.Bytes()
-	}
-	if len(s) != keySize {
+	if secret == nil || secret.Len() != keySize {
 		return nil, nil, jcrypto.ErrBadKeySize
 	}
 	if !p.owns(ctx) {
@@ -171,15 +218,20 @@ func (p *Provider) DerivePair(secret *secmem.Buffer, ctx jcrypto.Context) (*secm
 	if err != nil {
 		return nil, nil, err
 	}
-	priv, err := expand(s, info(label, ctx.Sum()), privSize)
+	priv, err := secmem.New(privSize)
 	if err != nil {
 		return nil, nil, err
 	}
-	clamp(priv.Bytes())
-	pub, err := curve25519.X25519(priv.Bytes(), curve25519.Basepoint)
+	pub, th := make([]byte, pubSize), ctx.Sum()
+	secmem.Secret(func() {
+		if err = expand(priv, secret.Bytes(), info(label, th)); err == nil {
+			clamp(priv.Bytes())
+			err = publicOf(priv, pub)
+		}
+	})
 	if err != nil {
 		priv.Release()
-		return nil, nil, fmt.Errorf("c25519: derive public key: %w", err)
+		return nil, nil, err
 	}
 	return priv, pub, nil
 }
@@ -204,37 +256,43 @@ func info(label, th []byte) []byte {
 	return append(out, th...)
 }
 
-func extractExpand(salt, ikm, info []byte) (*secmem.Buffer, error) {
+func extractExpand(out *secmem.Buffer, salt, ikm, info []byte) error {
 	prk := hkdf.Extract(sha256.New, ikm, salt)
 	defer secmem.Zero(prk)
-	return expand(prk, info, keySize)
+	return expand(out, prk, info)
 }
 
-func expand(prk, info []byte, size int) (*secmem.Buffer, error) {
-	out, err := secmem.New(size)
-	if err != nil {
-		return nil, err
-	}
+func expand(out *secmem.Buffer, prk, info []byte) error {
 	if _, err := io.ReadFull(hkdf.Expand(sha256.New, prk, info), out.Bytes()); err != nil {
-		out.Release()
-		return nil, fmt.Errorf("c25519: hkdf expand: %w", err)
+		return fmt.Errorf("c25519: hkdf expand: %w", err)
 	}
-	return out, nil
+	return nil
 }
 
 func (p *Provider) NewAEAD(key *secmem.Buffer) (jcrypto.AEAD, error) {
 	if key == nil || key.Len() != keySize {
 		return nil, jcrypto.ErrBadKeySize
 	}
-	inner, err := chacha20poly1305.NewX(key.Bytes())
+	a := new(aead)
+	var err error
+	secmem.Secret(func() { err = a.init(key.Bytes()) })
 	if err != nil {
-		return nil, fmt.Errorf("c25519: new aead: %w", err)
+		return nil, err
 	}
-	copyOf, ok := keyCopy(inner, key.Bytes())
+	return a, nil
+}
+
+func (a *aead) init(key []byte) error {
+	inner, err := chacha20poly1305.NewX(key)
+	if err != nil {
+		return fmt.Errorf("c25519: new aead: %w", err)
+	}
+	copyOf, ok := keyCopy(inner, key)
 	if !ok {
-		return nil, errLayout
+		return errLayout
 	}
-	return &aead{inner: inner, key: copyOf}, nil
+	a.inner, a.key = inner, copyOf
+	return nil
 }
 
 var errLayout = errors.New("c25519: x/crypto aead layout changed")
@@ -278,13 +336,18 @@ func (p *Provider) GenerateSigning() (*secmem.Buffer, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	key := priv.Bytes()
-	if _, err := io.ReadFull(rand.Reader, key[:ed25519.SeedSize]); err != nil {
+	pub := make([]byte, ed25519.PublicKeySize)
+	secmem.Secret(func() {
+		key := priv.Bytes()
+		if err = readRandom(key[:ed25519.SeedSize]); err == nil {
+			copy(pub, publicKey(key[:ed25519.SeedSize]))
+			copy(key[ed25519.SeedSize:], pub)
+		}
+	})
+	if err != nil {
 		priv.Release()
-		return nil, nil, fmt.Errorf("c25519: read random: %w", err)
+		return nil, nil, err
 	}
-	pub := publicKey(key[:ed25519.SeedSize])
-	copy(key[ed25519.SeedSize:], pub)
 	return priv, pub, nil
 }
 
@@ -292,7 +355,9 @@ func (p *Provider) Sign(priv *secmem.Buffer, msg []byte) ([]byte, error) {
 	if priv == nil || priv.Len() != ed25519.PrivateKeySize {
 		return nil, jcrypto.ErrBadKeySize
 	}
-	return sign(priv.Bytes(), msg), nil
+	sig := make([]byte, ed25519.SignatureSize)
+	secmem.Secret(func() { copy(sig, sign(priv.Bytes(), msg)) })
+	return sig, nil
 }
 
 func (p *Provider) Verify(pub, msg, sig []byte) bool {

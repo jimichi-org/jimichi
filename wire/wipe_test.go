@@ -258,3 +258,71 @@ func TestOpenLastFramingBound(t *testing.T) {
 		}
 	}
 }
+
+// fails NewAEAD from the given call on
+type failingAEAD struct {
+	*kept
+	from, calls int
+}
+
+var errNoCipher = errors.New("no cipher")
+
+func (f *failingAEAD) NewAEAD(key *secmem.Buffer) (jcrypto.AEAD, error) {
+	if f.calls++; f.calls >= f.from {
+		return nil, errNoCipher
+	}
+	return f.kept.NewAEAD(key)
+}
+
+// a setup of three hops seals the layers from the exit inwards, so the
+// plaintexts handed to Seal are those of hops 2, 1 and 0. Each one but the
+// exit's starts with 01 and the address of the next relay. Once BuildSetup
+// returned, or stopped at the third cipher, they are zeroes, and with zeroing
+// off they stay
+func TestBuildSetupClearsTheRoute(t *testing.T) {
+	for _, newP := range suites {
+		for _, pol := range []secmem.Policy{secmem.Protected, secmem.Baseline} {
+			withPolicy(t, pol)
+			p := newP()
+			if _, err := PublicKeySize(p); err != nil {
+				t.Fatal(err)
+			}
+			chain := make([]SetupHop, 3)
+			for i := range chain {
+				priv, pub, err := p.GenerateEphemeral()
+				if err != nil {
+					t.Fatal(err)
+				}
+				priv.Release()
+				chain[i] = SetupHop{StaticPub: pub, Link: uint64(i + 1), NextCircuit: uint64(i + 2)}
+			}
+			chain[0].NextAddr, chain[1].NextAddr = "relay-1:9000", "relay-2:9000"
+
+			for _, from := range []int{4, 3} {
+				k := &failingAEAD{kept: &kept{CryptoProvider: p}, from: from}
+				res, err := BuildSetup(k, chain)
+				if from == 4 {
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, key := range res.CellKeys {
+						key.Release()
+					}
+				} else if !errors.Is(err, errNoCipher) {
+					t.Fatalf("BuildSetup = %v", err)
+				}
+				if len(k.sealed) != from-1 {
+					t.Fatalf("%d layers sealed, want %d", len(k.sealed), from-1)
+				}
+				for i, plain := range k.sealed {
+					if zeroes(plain) != pol.Zero {
+						t.Fatalf("under %v layer %d of %d holds %x", pol, i, from-1, plain[:setupHdr])
+					}
+				}
+				if !pol.Zero && !bytes.HasPrefix(k.sealed[1], []byte("\x01relay-2:9000\x00")) {
+					t.Fatalf("the middle layer starts with %x", k.sealed[1][:setupHdr])
+				}
+			}
+		}
+	}
+}

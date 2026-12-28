@@ -2,11 +2,9 @@ package c25519
 
 import (
 	"crypto/mlkem"
-	"crypto/rand"
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"io"
 	"reflect"
 	"sync"
 	"unsafe"
@@ -30,37 +28,56 @@ func (p *Provider) GenerateKEM() (*secmem.Buffer, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err := io.ReadFull(rand.Reader, priv.Bytes()); err != nil {
-		priv.Release()
-		return nil, nil, fmt.Errorf("c25519: read random: %w", err)
-	}
-	key, raw, err := expandKEM(priv.Bytes())
+	pub := make([]byte, mlkem.EncapsulationKeySize1024)
+	secmem.Secret(func() {
+		if err = readRandom(priv.Bytes()); err != nil {
+			return
+		}
+		key, raw, e := expandKEM(priv.Bytes())
+		if e != nil {
+			err = e
+			return
+		}
+		copy(pub, key.EncapsulationKey().Bytes())
+		secmem.Zero(raw)
+	})
 	if err != nil {
 		priv.Release()
 		return nil, nil, err
 	}
-	defer secmem.Zero(raw)
-	return priv, key.EncapsulationKey().Bytes(), nil
+	return priv, pub, nil
 }
 
 func (p *Provider) Encapsulate(peerPub []byte) (*secmem.Buffer, []byte, error) {
-	ek, err := mlkem.NewEncapsulationKey1024(peerPub)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", jcrypto.ErrBadPublicKey, err)
+	if len(peerPub) != mlkem.EncapsulationKeySize1024 {
+		return nil, nil, jcrypto.ErrBadPublicKey
 	}
 	out, err := p.noiseBuffer(mlkem.SharedKeySize)
 	if err != nil {
 		return nil, nil, err
 	}
-	shared, ciphertext := kemEncapsulate(ek)
-	// past its length the slice holds the randomness of the encryption
-	defer secmem.Zero(shared[:cap(shared)])
-	copy(out.Bytes(), shared)
+	ciphertext := make([]byte, mlkem.CiphertextSize1024)
+	secmem.Secret(func() {
+		ek, e := mlkem.NewEncapsulationKey1024(peerPub)
+		if e != nil {
+			err = fmt.Errorf("%w: %v", jcrypto.ErrBadPublicKey, e)
+			return
+		}
+		shared, ct := kemEncapsulate(ek)
+		copy(out.Bytes(), shared)
+		copy(ciphertext, ct)
+		// past its length the slice holds the randomness of the encryption
+		secmem.Zero(shared[:cap(shared)])
+	})
+	if err != nil {
+		out.Release()
+		return nil, nil, err
+	}
 	return out, ciphertext, nil
 }
 
 func (p *Provider) Decapsulate(priv *secmem.Buffer, ciphertext []byte) (*secmem.Buffer, error) {
-	if priv == nil || len(priv.Bytes()) != mlkem.SeedSize {
+	if priv == nil || priv.Len() != mlkem.SeedSize {
 		return nil, jcrypto.ErrBadKeySize
 	}
 	if len(ciphertext) != mlkem.CiphertextSize1024 {
@@ -70,20 +87,22 @@ func (p *Provider) Decapsulate(priv *secmem.Buffer, ciphertext []byte) (*secmem.
 	if err != nil {
 		return nil, err
 	}
-	key, raw, err := expandKEM(priv.Bytes())
-	if err != nil {
-		out.Release()
-		return nil, err
-	}
-	defer secmem.Zero(raw)
-	shared, err := kemDecapsulate(key, ciphertext)
-	if err != nil {
-		out.Release()
-		return nil, fmt.Errorf("c25519: decapsulate: %w", err)
-	}
-	defer secmem.Zero(shared[:cap(shared)])
-	copy(out.Bytes(), shared)
-	return out, nil
+	secmem.Secret(func() {
+		key, raw, e := expandKEM(priv.Bytes())
+		if e != nil {
+			err = e
+			return
+		}
+		defer secmem.Zero(raw)
+		shared, e := kemDecapsulate(key, ciphertext)
+		if e != nil {
+			err = fmt.Errorf("c25519: decapsulate: %w", e)
+			return
+		}
+		copy(out.Bytes(), shared)
+		secmem.Zero(shared[:cap(shared)])
+	})
+	return made(out, err)
 }
 
 // variables so an internal test can see what the library leaves on the heap and

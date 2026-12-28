@@ -129,6 +129,12 @@ Decisions taken:
   passes the purpose only and cannot supply a label string of its own.
 - MixKey chains a second agreement onto the first: the result depends on both secrets and stays
   KeySize long.
+- Every operation that reads or makes a *secmem.Buffer, Seal and Open aside, runs inside
+  secmem.Secret (section "Memory"), and the provider does so itself rather than its caller. Before
+  Secret it may only check nil, lengths and the context, build the label and allocate memory for the
+  result; the bytes of a secret and library calls with it stay inside. A public key, a KEM ciphertext
+  and a signature go into memory allocated before Secret: they are public and live on after the call,
+  so the runtime need not track and erase them.
 - KeySize reports the AEAD key length so that wire never hardcodes 32 bytes.
 - DeriveKey in both suites takes a secret of exactly KeySize bytes and a size from 1 to KeySize;
   a key shorter than KeySize is the prefix of the full one. wire takes 16 bytes for the control
@@ -666,7 +672,7 @@ Why not a ready hybrid:
 
 Limits:
 - Conformance to FIPS 203 is not claimed. The standard (3.3) requires intermediate data to be
-  destroyed, while copies inside the library remain (section "Known gaps"), and it requires a random
+  destroyed, while copies inside the library live until a collection (section "Known gaps"), and it requires a random
   bit generator of at least 256 bits of strength for ML-KEM-1024, while the provider does not check
   the strength of the generator of the OS.
 - The GOST suite has no KEM: it consists of GOST algorithms only.
@@ -730,8 +736,9 @@ and has no primitives of its own.
   (ARCHITECTURE, onion key epochs) and when the process ends.
 - A setup costs the node one agreement per onion key it holds: one outside the grace period, two
   within it, which is two VKO on the GOST suite.
-- Releasing an onion key wipes its secmem buffer only. The copies of the scalar that the
-  libraries made during agreements stay on the heap until that memory is reused ("Known gaps").
+- Releasing an onion key wipes its secmem buffer, and a collection right after the release erases the
+  copies of the scalar that the libraries made during agreements. Without the measure secret, or with
+  `-sweep-every 0`, they stay longer ("Known gaps").
 
 ## End-to-end layer
 
@@ -1069,8 +1076,8 @@ ephemeral key (ARCHITECTURE, "Link encryption"). NN has no key to seal to and go
 - It takes the provider operations of the handshake and adds none. The end-to-end profile refuses the
   pattern, as it refuses the hfs ones, and Split of N returns ErrState: no frame key comes from it.
 - E0 is a pair of its own. The ephemeral key of the handshake inside is another one, so no value of the
-  envelope is used twice. e0 lives in secmem until the message is made. The responder zeroes the buffer it
-  opened the header and M1 into. Copies of the address in the prologue of the handshake and in the lookup of
+  envelope is used twice. e0 lives in secmem until the message is made. Both sides work on the envelope
+  under Secret (section "Memory"). The responder zeroes the buffer it opened the header and M1 into. Copies of the address in the prologue of the handshake and in the lookup of
   the roster, and the header and M1 at the initiator, are not zeroed and stay on the heap until the memory
   is reused. There is no secret key in them.
 - S_R serves two protocols, N and NK or KK. Noise, 14 (Static key reuse) allows that only when the uses
@@ -1729,7 +1736,7 @@ multiplication. The cost is the same as for a check by the tag of a region: one 
 | Flag | What it turns on |
 |---|---|
 | -keymem all,lockall | every measure and all memory of the process under mlockall; the default of a node and of every manifest; needs an unlimited RLIMIT_MEMLOCK |
-| -keymem all | every measure on the key buffers and on the outbox of a -peer client, without lockall; the default of the client and jimichi; secret only in a build that has it, otherwise the client and jimichi vault refuse to start |
+| -keymem all | every measure on the key buffers and on the outbox of a -peer client, without lockall; the default of the client and jimichi; secret only in a build that has it, otherwise the node, the client and jimichi refuse to start |
 | -keymem none | baseline build: keys on the Go heap, no locking, no dump exclusion, no zeroing |
 | -keymem offheap,lock,dontdump | everything but zeroing: zeroing's effect on a process dump shows only with keys on the heap (none against zero), since off-heap pages are gone from the process after munmap |
 | -keymem offheap,lock,dontdump,zero | any subset; lock and dontdump need offheap, lockall goes with any but none; this is all of a build without secret |
@@ -1764,18 +1771,45 @@ The measure secret (secmem.Secret over runtime/secret):
 - The package exists only in a build with GOEXPERIMENT=runtimesecret and erases only on
   linux/amd64 and linux/arm64; elsewhere Secret just calls the function. secmem.Effective(p) drops
   secret where the build does not erase; lab labels record the policy in force.
-- Under Secret run: the stretch of PasswordKey in both suites (the output buffer is made before
+- Under Secret run the operations of both providers that read or make a key: GenerateEphemeral,
+  GenerateSigning, GenerateKEM, Encapsulate, Decapsulate, NoiseDH, NoiseKDF2, Agree, MixKey, DeriveKey,
+  DerivePair, NewAEAD and Sign, in a node, the client and jimichi alike. In a node the whole opening
+  of a setup cell runs there too (OnionRing.Open): the opened layer holds the address of the next
+  node. What the node does with that address afterwards, the roster lookup and the dial, is outside
+  Secret ([LIMITATIONS](LIMITATIONS.md)). Both sides of the envelope of the first link message run there
+  whole: its key serves one message, and the header it hides names the node that dials. Seal and Open of
+  a hop and of a link, those of the two handshake messages among them, do not run under Secret.
+- Whole stretches of work run there as well: the stretch of PasswordKey in both suites (the output buffer is made before
   Secret), vault.Open and vault.Prepare whole, the cryptographic part of Draft.Write (the fill, the
   seal of the image, the read-back check), Seal, SealDummy and Receive of the end-to-end layer, the
   initiator's kk1 write (NewSession, Tick), and the client's QueueID (mailbox.QueueIDSecret).
   vault.Open, Prepare and Write end with ReturnFreed: with zeroing on, the forced collection erases
   what Secret allocated and nothing holds. The end-to-end layer and QueueID have no forced
-  collection; their heap is erased at the next natural one. A step of crypto.Rekeyer runs under
-  SecretUnder, the same with a policy taken earlier.
-- The cell path of a node has no Secret, and the relay image is built without the experiment: a
-  relay takes the flag and its start line says `secret=n/a`; so does jimichi enroll, which has no
-  stretch. The client and the jimichi vault subcommands refuse to start with secret in a build
-  without the experiment and name the fallback list `-keymem offheap,lock,dontdump,zero`.
+  collection; their heap is erased at the next natural one. A Secret inside another just calls
+  the function: the outer one erases. A step of crypto.Rekeyer runs under SecretUnder, the same with a
+  policy taken earlier; no node uses it yet.
+- A node collects garbage itself, once every -sweep-every (secmem.RunSweep, 10 s by default) and right
+  after a replaced onion key is released and the ring closes. The collection follows the clock, not
+  the traffic: otherwise the send times would show it. It erases what Secret allocated and nothing
+  holds, gives no pages back to the kernel and does nothing without secret or zero. `-sweep-every 0`
+  turns it off, and the runtime of an idle node then collects by itself every two minutes. What the
+  collection adds to the send times has not been measured. The client and jimichi have no such timer.
+- A node, the client and jimichi refuse to start with secret in a build without the experiment and
+  name the list to pass instead, the same measures without secret: `offheap,lock,dontdump,zero` for
+  `all`, and with `lockall` at the end for the default of a node. The start line of a node says
+  `secret=on` or `off` and the period of the collection, `0s` when nothing is collected: without secret
+  or zero, or at `-sweep-every 0`. jimichi enroll says `secret=on` or `off`.
+- Tests: a check of the source of both providers lets no read of a secret and no library call lie
+  outside Secret. The search for copies runs every operation but Seal, Open and PasswordKey, a key
+  change and the opening of an envelope 40 times on stacks of different depth and after one collection
+  looks in the memory of the process outside the secmem pages for the private key, the shared secret,
+  the scalar VKO multiplies by and its random part, ck, the PRK, the HMAC keys XOR ipad and opad, the
+  nonce prefix and the one-time number of a signature, σ, r and K of ML-KEM, the round keys, both keys
+  of a change, the key of the envelope and, after the opening of a setup layer alone, the address of the
+  next node: not one 8-byte piece. A control without secret finds each of them by the same search but for
+  those the test names: what an operation zeroes itself the control finds without zero, and an HMAC key
+  as it is and the seed in GenerateSigning leave no copy to search for. The search sees exact bytes
+  only.
 - all includes secret. The label `all` in reports from before this measure means the four earlier
   measures and stays with the revision of its series.
 
@@ -1841,8 +1875,8 @@ The measure secret (secmem.Secret over runtime/secret):
 - GenerateSigning in c25519 reads the seed from crypto/rand straight into the secmem buffer and
   derives the public key from it by RFC 8032 (section 5.1.5) on filippo.io/edwards25519, wiping
   its own scalars and digests. crypto/ed25519.GenerateKey would leave the seed and the expanded key
-  on the heap, while the node signing key lives as long as the process. The copies inside SHA-512
-  and edwards25519 remain and are listed under "Known gaps". A test checks the public key and the
+  on the heap, while the node signing key lives as long as the process. Secret erases the copies
+  inside SHA-512 and edwards25519 ("Known gaps"). A test checks the public key and the
   signatures against ed25519.NewKeyFromSeed.
 - ML-KEM-1024 in c25519: crypto/mlkem. The expanded key is a struct of 12416 bytes on the Go heap
   with d, z and the vector s, behind the single pointer of mlkem.DecapsulationKey1024, and the
@@ -1947,34 +1981,44 @@ find gost28147 gost3410 gost34112012256 gost34112012512 gost341194 gost3412128 \
 ## Known gaps
 
 secmem protects only the secmem buffers themselves. Libraries make their own copies, and some of
-them live long:
+them live long. "Until a collection" in the table means: the operation runs under secmem.Secret, the
+stack and the registers are erased when it returns, and the heap when the collector frees it. In a node
+that is up to 10 s (-sweep-every), in the client and jimichi the next natural collection, up to two
+minutes when idle. Without the measure secret, and in a build that cannot erase, the same copies live
+until the memory is reused.
 
 | Where | What | How long |
 |---|---|---|
-| x/crypto chacha20poly1305 | the AEAD working key, copied into the cipher struct; in noise the handshake message key, in the end-to-end layer the key mk_n of every record; the HChaCha20 subkey XChaCha20 derives on every Seal and Open into a cipher struct on the stack of the goroutine. It depends on the first 16 bytes of the nonce: on a link there is one per direction key and it opens every frame under that key, at a hop one per 256 consecutive counters of a direction | the working key for a circuit or link its whole life; the per-call subkey until that part of the stack is overwritten, Destroy does not reach it; the subkey of a key change (section "Key change by count") the same, but under secret it is erased on return; Destroy clears the working key copy unless zeroing is off at the time of Destroy (section "Libraries"); in noise, for an end-to-end record and for a container region the struct serves one Seal or Open and is cleared in Destroy; building the AEAD state per call from the secmem key is planned ([#39](https://github.com/jimichi-org/jimichi/issues/39)) |
-| crypto/ecdh | the X25519 scalar, the node's link and onion keys, the client identity key and the DerivePair private key while its public key is computed included, and the shared secret, the static-static one (ss) included, which is the same for every handshake of a pair of static keys before the KDF | until the freed heap memory is reused, which can be after the key itself was released |
-| x/crypto hkdf, crypto/hmac | the HMAC pads (key XOR a constant) holding the PRK, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the nodes of the key tree (a copy of a node of level l opens up to 2^l records); the SHA-256 state holding the X25519 shared secret and the second secret of MixKey; the last derived block, mk_n included, and in DerivePair the unclamped private key, equivalent to it | until the heap memory is reused; the provider zeroes its own copy of the PRK unless zeroing is off (-keymem none or a list without zero); in the end-to-end layer (records and the handshake, both sides) and the container the calls run under secmem.Secret, and the heap is erased when freed: in the container by a forced collection before Open, Prepare and Write return, in the end-to-end layer at the next natural collection |
-| Ed25519 generation and signing | the SHA-512 state with the seed or the nonce prefix, a copy of the scalar in edwards25519 | until the heap memory is reused; generation and signing always wipe their own scalars and digests, -keymem none included |
-| crypto/mlkem, expansion of the seed (GenerateKEM and again Decapsulate; `kemKeyGen1024`) | σ, the second half of the SHA3-512 output over d: it gives back s and e, so it is equivalent to the decapsulation key; the PRF output for s and e; e in NTT form; products with s; the SHA-3 and SHAKE states with d and σ | until the heap or stack memory is reused; the provider wipes the expanded key itself (d, z, s) unless zeroing is off, never these copies |
-| crypto/mlkem, decapsulation (`kemDecaps1024`, `pkeDecrypt1024`, the re-encryption in `pkeEncrypt1024`) | the product with s, w, m', K' and r, the polynomials made from r, the SHA-3 and SHAKE states with m' and z; for a valid ct K' is K itself | the same; the provider wipes the slice returned with K |
-| crypto/mlkem, encapsulation (`kemEncaps1024`, `pkeEncrypt1024`) | m, the polynomials y, e1 and e2, the SHA-3 states with m; m and the public ek give back K | the same; the provider wipes the slice with K and r |
-| Kuznyechik (crypto/gost/internal/kuznyechik) | the round keys in the cipher struct on the Go heap, the first two being the key itself | the whole life of the circuit or link; Destroy wipes them unless zeroing is off (-keymem none or a list without zero) |
-| gogost, KDF | the HMAC-Streebog pads holding the VKO secret, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the nodes of the key tree (a copy of a node of level l opens up to 2^l records), and the DerivePair secret, one state per call; the Streebog message buffer holding the second secret of MixKey; the last block Streebog computed, kept in the working buffer of the hash and in a temporary block after Sum, half of which is the output: a copy of the KEK, of every Agree, MixKey and DeriveKey output and of every DerivePair candidate, the last of which is the private key taken | until the heap memory is reused; the provider assembles the MixKey seed in a secmem buffer and, unless zeroing is off (-keymem none or a list without zero), zeroes the slices the library returns, not the buffers inside it; in the end-to-end layer and the container under secmem.Secret, as in the hkdf row |
-| gogost, MGM (hop, link, record) | the MGM working buffers (bufP, bufC, padded, sum) with the plaintext and the ciphertext of a layer or frame | for a hop and a link until the heap memory is reused; for an end-to-end record and a container region under secmem.Secret |
-| gogost, GOST R 34.10 and VKO | the scalar as math/big and intermediate points, the node's link and onion keys, the client identity key and the DerivePair private key while its public key is computed included; in VKO also r and `k + r·q`, which gives back k modulo q, so a copy of it is equivalent to the key | until the heap memory is reused, which can be after the key itself was released; the provider wipes k, r and the sum unless zeroing is off (-keymem none or a list without zero), never the copies made inside the computation |
+| x/crypto chacha20poly1305 | the AEAD working key, copied into the cipher struct; in noise the handshake message key, in the end-to-end layer the key mk_n of every record; the HChaCha20 subkey XChaCha20 derives on every Seal and Open into a cipher struct on the stack of the goroutine. It depends on the first 16 bytes of the nonce: on a link there is one per direction key and it opens every frame under that key, at a hop one per 256 consecutive counters of a direction, in a handshake message one per key of the message | the working key for a circuit or link its whole life; the per-call subkey until that part of the stack is overwritten, Destroy does not reach it; the subkey of a key change (section "Key change by count") and that of a link envelope the same, but under secret they are erased on return; Destroy clears the working key copy unless zeroing is off at the time of Destroy (section "Libraries"); in noise, for an end-to-end record and for a container region the struct serves one Seal or Open and is cleared in Destroy; building the AEAD state per call from the secmem key is planned ([#39](https://github.com/jimichi-org/jimichi/issues/39)) |
+| crypto/ecdh | the X25519 scalar, the node's link and onion keys, the client identity key and the DerivePair private key while its public key is computed included, and the shared secret, the static-static one (ss) included, which is the same for every handshake of a pair of static keys before the KDF | until a collection; for an onion key of a node one runs right after its release |
+| x/crypto hkdf, crypto/hmac | the HMAC pads (key XOR a constant) holding the PRK, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the nodes of the key tree (a copy of a node of level l opens up to 2^l records); the SHA-256 state holding the X25519 shared secret and the second secret of MixKey; the last derived block, mk_n included, and in DerivePair the unclamped private key, equivalent to it | until a collection; the provider zeroes its own copy of the PRK at once unless zeroing is off (-keymem none or a list without zero); in the container the collection is forced, before Open, Prepare and Write return |
+| Ed25519 generation and signing | the SHA-512 state with the seed or the nonce prefix, a copy of the scalar in edwards25519 | until a collection; generation and signing always wipe their own scalars and digests, -keymem none included |
+| crypto/mlkem, expansion of the seed (GenerateKEM and again Decapsulate; `kemKeyGen1024`) | σ, the second half of the SHA3-512 output over d: it gives back s and e, so it is equivalent to the decapsulation key; the PRF output for s and e; e in NTT form; products with s; the SHA-3 and SHAKE states with d and σ | until a collection; the provider wipes the expanded key itself (d, z, s) at once unless zeroing is off |
+| crypto/mlkem, decapsulation (`kemDecaps1024`, `pkeDecrypt1024`, the re-encryption in `pkeEncrypt1024`) | the product with s, w, m', K' and r, the polynomials made from r, the SHA-3 and SHAKE states with m' and z; for a valid ct K' is K itself | until a collection; the provider wipes the slice returned with K at once |
+| crypto/mlkem, encapsulation (`kemEncaps1024`, `pkeEncrypt1024`) | m, the polynomials y, e1 and e2, the SHA-3 states with m; m and the public ek give back K | until a collection; the provider wipes the slice with K and r at once |
+| Kuznyechik (crypto/gost/internal/kuznyechik) | the round keys in the cipher struct on the Go heap, the first two being the key itself | the whole life of the circuit or link; Destroy wipes them unless zeroing is off (-keymem none or a list without zero); the intermediate values of the schedule on the stack are erased when NewAEAD returns |
+| gogost, KDF | the HMAC-Streebog pads holding the VKO secret, the circuit secret, the link handshake ck and the MixKey chain key, in the end-to-end layer the handshake ck and the nodes of the key tree (a copy of a node of level l opens up to 2^l records), and the DerivePair secret, one state per call; the Streebog message buffer holding the second secret of MixKey; the last block Streebog computed, kept in the working buffer of the hash and in a temporary block after Sum, half of which is the output: a copy of the KEK, of every Agree, MixKey and DeriveKey output and of every DerivePair candidate, the last of which is the private key taken | until a collection; the provider assembles the MixKey seed in a secmem buffer and, unless zeroing is off (-keymem none or a list without zero), zeroes the slices the library returns; in the container the collection is forced, as in the hkdf row |
+| gogost, MGM (hop, link, record) | the MGM working buffers (bufP, bufC, padded, sum) with the plaintext and the ciphertext of a layer or frame | for a hop and a link their whole life and after the close until a collection; for an end-to-end record and a container region until a collection |
+| gogost, GOST R 34.10 and VKO | the scalar as math/big and intermediate points, the node's link and onion keys, the client identity key and the DerivePair private key while its public key is computed included; in VKO also r and `k + r·q`, which gives back k modulo q, so a copy of it is equivalent to the key | the numbers until a collection; the provider wipes k, r and the sum at once unless zeroing is off (-keymem none or a list without zero); the working memory of math/big **without a term**, the paragraph below the table |
 | x/crypto argon2 (PasswordKey c25519) | the BLAKE2b state with the password and the 64 MiB matrix, derived from the password; a block of the matrix checks a password guess for less than the full cost | the stretch runs under secmem.Secret: stack, registers and the lane stacks are erased on return, the heap when freed; under all the forced collection of ReturnFreed erases it before PasswordKey returns, under secret without zero it stays until the next natural collection. Without secret (off, or a build without GOEXPERIMENT=runtimesecret, Windows) the FreeOSMemory heuristic remains under zeroing, and without zeroing the heap stays until reused. During the stretch pages can reach swap without lockall, and the hibernation file under any policy |
 | crypto/pbkdf2 (PasswordKey GOST) | a copy of the password made for the HMAC key, the HMAC-Streebog-512 states with the password XOR ipad and opad, marshalled ones included, the last block U, equivalent to the output | under secmem.Secret, as in the argon2 row; the provider clears the whole block T_1 it gets back |
-| gogost, GOST R 34.10 signing | the CA or node signing scalar and the one-time number k as math/big, intermediate points; k and the signature give back the key | until the heap memory is reused; the copies reappear at every signature: the request, the certificate, every descriptor refresh |
+| gogost, GOST R 34.10 signing | the CA or node signing scalar and the one-time number k as math/big, intermediate points; k and the signature give back the key | the numbers until a collection, the working memory of math/big **without a term**; the copies reappear at every signature: the request, the certificate, every descriptor refresh |
 | end-to-end layer | plaintexts: the body passed to Seal, the body Receive returns, bodies in the Messages channel unread when the conversation ends (e2e zeroes its own record buffer and allocates it under secmem.Secret) | with the caller; the copy Receive returns is allocated under Secret and erased once the receiver drops it, and by contract the receiver zeroes it; a body the full inbox does not take is zeroed |
 | -peer client and mailbox | the records held before pinning (ciphertext), which the conversation driver zeroes once the session took them or when the conversation ends; at the mailbox stack copies of mailbox.Request with F (the client builds none with F in it), and on GOST the MGM working buffers of the exit layer (the gogost MGM row); the cell and the link buffer hold only the ciphertext of the exit layer | until the heap memory is reused; the copies of a request in client.Client (the queue of the fixed schedule: after the seal, when a full queue drops one, and at Close), a reply its full channel drops and the frame of wire.Circuit.Seal are zeroed under zeroing, so is the opened frame of the exit's OpenLast; a payload the exit does not deliver (a replayed cell, an exit without Deliver), the payload of a request with F that the conversation driver builds and the QueueID transcript always |
 | wire and relay, a closed circuit | the counter offsets of the hop (at the client those of every hop and their sums), copied out of secmem into plain numbers; at a relay beside them the circuit identifiers of both links, the counters and the connection with the address of the neighbour. They tie the two sides of the circuit at this node together; the offsets are not needed for that, so clearing them alone would close nothing | until the heap memory is reused; Close destroys the layer keys and leaves these |
 | the echo exit of the lab harness, a node has none | the delivered payload, which the exit sends back as its reply; the frame sealReply wraps it in; the plaintext reply OpenExit gives the client and the last opened layer it was cut from, which OpenExit does not zero under any policy | until the heap memory is reused; only the lab harness reads an echo reply, and it does not zero it; the mailbox exit zeroes the payload it is given |
 
-Once the seed is released, copies of the decapsulation key remain in memory: wiping the expanded key
-does not reach them. The KEM operations of the link do not run under secmem.Secret. The client's end-to-end
-handshake leaves the same copies, but its KEM operations run under secmem.Secret, as the whole handshake
-does: in a build with runtimesecret the heap is erased at the next natural collection, without it the copies
-remain until the memory is reused.
+Once the seed is released, copies of the decapsulation key live until a collection: wiping the
+expanded key does not reach them, Secret erases them, those of the link and those of the end-to-end
+handshake alike.
+
+The working memory of math/big lies in a pool of the process (sync.Pool), which takes it back without
+zeroing. Secret does not track it, and a collection first moves the pool aside, so neither erases it
+and under load it has no term. A few words of the last divisions stay there: the product of the modulus
+and a digit of the quotient, which gives back that digit, 64 bits. What a series of such leftovers
+gives has not been assessed. The search for copies does not see them: they are no exact copy of a key.
+Leaving math/big closes this
+([#79](https://github.com/jimichi-org/jimichi/issues/79)).
 
 gogost arithmetic on math/big is not constant time, and the random multiple of q in VKO (section
 "Libraries") does not make it so. Every agreement still takes a time of its own, which depends on the

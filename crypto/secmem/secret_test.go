@@ -1,6 +1,7 @@
 package secmem_test
 
 import (
+	"errors"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -88,6 +89,35 @@ func TestSecretUnderTakesThePolicyGiven(t *testing.T) {
 		})
 		if calls != 2 || secmem.SecretActive() {
 			t.Fatalf("given %v: %d calls, active after it: %v", tc.given, calls, secmem.SecretActive())
+		}
+	}
+}
+
+// where the build cannot erase, the refusal names the policy without secret and
+// with every other measure: lockall does not depend on the experiment
+func TestRequireSecretKeepsTheOtherMeasures(t *testing.T) {
+	for asked, instead := range map[string]string{
+		"all,lockall": "offheap,lock,dontdump,zero,lockall",
+		"all":         "offheap,lock,dontdump,zero",
+		"zero,secret": "zero",
+		"secret":      "none",
+	} {
+		p, err := secmem.ParsePolicy(asked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = secmem.RequireSecret(p)
+		if secmem.SecretAvailable() {
+			if err != nil {
+				t.Errorf("%s refused on a build that can erase: %v", asked, err)
+			}
+			continue
+		}
+		if !errors.Is(err, secmem.ErrNoSecret) || !strings.HasSuffix(err.Error(), " pass -keymem "+instead) {
+			t.Errorf("%s: %v, want the list %s", asked, err, instead)
+		}
+		if p, err = secmem.ParsePolicy(instead); err != nil || secmem.RequireSecret(p) != nil {
+			t.Errorf("the list %s is refused as well: %v", instead, err)
 		}
 	}
 }

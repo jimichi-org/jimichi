@@ -37,14 +37,37 @@ func sealFlight(p jcrypto.CryptoProvider, f format, mode byte, to, header, messa
 	if mode == modeAnonymous {
 		return bytes.Join([][]byte{make([]byte, f.pub), header, message, make([]byte, f.tag)}, nil), nil
 	}
-	hs, err := noise.NewNoise(noise.NoiseConfig{Provider: p, Pattern: noise.N, Initiator: true, Prologue: envelopePrologue(p), RemoteStatic: to})
+	out := make([]byte, 0, f.pub+len(header)+len(message)+f.tag)
+	var err error
+	// the key serves one message, and whoever has it reads in the header which
+	// node dials
+	secmem.Secret(func() {
+		var hs *noise.HandshakeState
+		if hs, err = noise.NewNoise(noise.NoiseConfig{Provider: p, Pattern: noise.N, Initiator: true, Prologue: envelopePrologue(p), RemoteStatic: to}); err != nil {
+			return
+		}
+		defer hs.Close()
+		plain := bytes.Join([][]byte{header, message}, nil)
+		defer secmem.Zero(plain)
+		var sealed []byte
+		if sealed, err = hs.WriteMessage(plain); err == nil {
+			out = append(out, sealed...)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func openEnvelope(p jcrypto.CryptoProvider, local Local, flight []byte) ([]byte, error) {
+	hs, err := noise.NewNoise(noise.NoiseConfig{Provider: p, Pattern: noise.N, Prologue: envelopePrologue(p),
+		Local: borrowedStatic{p, local.StaticPriv, local.StaticPub}})
 	if err != nil {
 		return nil, err
 	}
 	defer hs.Close()
-	plain := bytes.Join([][]byte{header, message}, nil)
-	defer secmem.Zero(plain)
-	return hs.WriteMessage(plain)
+	return hs.ReadMessage(flight)
 }
 
 // one agreement and one tag stand before the header whatever it says, so what
@@ -64,13 +87,8 @@ func openFlight(p jcrypto.CryptoProvider, f format, cfg AcceptConfig, flight []b
 		if !validLocal(cfg.Local, f.pub) {
 			return 0, nil, nil, ErrHandshake
 		}
-		hs, err := noise.NewNoise(noise.NoiseConfig{Provider: p, Pattern: noise.N, Prologue: envelopePrologue(p),
-			Local: borrowedStatic{p, cfg.Local.StaticPriv, cfg.Local.StaticPub}})
+		secmem.Secret(func() { plain, err = openEnvelope(p, cfg.Local, flight) })
 		if err != nil {
-			return 0, nil, nil, ownError(err)
-		}
-		defer hs.Close()
-		if plain, err = hs.ReadMessage(flight); err != nil {
 			return 0, nil, nil, ownError(err)
 		}
 		// before the header is looked at, so that a copy costs the same whatever
