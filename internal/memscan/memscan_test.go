@@ -16,6 +16,23 @@ func count(t *testing.T, s *Secret) int {
 	return n
 }
 
+// a secret with no zero byte and no byte twice: with one of either a piece can
+// match a cleared place or a shifted copy too, and a count is not exact
+func distinctSecret(size int) *Secret {
+	for {
+		s := NewSecret(size)
+		seen, ok := [256]bool{0: true}, true
+		for i := range s.masked {
+			b := s.masked[i] ^ s.mask[i]
+			ok = ok && !seen[b]
+			seen[b] = true
+		}
+		if ok {
+			return s
+		}
+	}
+}
+
 // a 16-byte secret has 9 pieces of 8 bytes at 9 offsets, so one whole copy
 // counts 9; half of it, 1. With the words reversed the pieces that start at a
 // word are found: offsets 0, 4 and 8. A secret nobody wrote counts 0
@@ -23,7 +40,7 @@ func TestCountOfKnownCopies(t *testing.T) {
 	if !Available {
 		t.Skip("the scan needs linux without the race detector")
 	}
-	s := NewSecret(16)
+	s := distinctSecret(16)
 	kept = make([]byte, 64)
 	if n := count(t, s); n != 0 {
 		t.Fatalf("%d pieces before the secret was written", n)

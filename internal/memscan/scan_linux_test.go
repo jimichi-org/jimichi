@@ -38,7 +38,7 @@ func TestCountSkipsGuardPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unix.Munmap(m)
-	s := NewSecret(16)
+	s := distinctSecret(16)
 	for i := range 3 {
 		s.Put(m[i*page+100 : i*page+116])
 	}
