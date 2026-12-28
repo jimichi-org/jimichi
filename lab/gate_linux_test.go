@@ -59,7 +59,9 @@ type gateNode struct {
 // It needs a quiet host and a cgroup, so it runs only under JIMICHI_GATE=setup
 // with JIMICHI_GATE_CGROUP naming a cgroup whose cpu.max is 50000 100000;
 // JIMICHI_GATE_CIRCUITS, 32 without it, is also the -max-handshakes of the node,
-// and JIMICHI_GATE_KEYMEM, all without it, its -keymem, for a node to compare with
+// and JIMICHI_GATE_KEYMEM, all without it, its -keymem, for a node to compare with.
+// A relay runs under all,lockall by default and in its sandbox; the measured
+// node takes lockall only when named, and is neither hardened nor sandboxed
 func TestGateSetupBurst(t *testing.T) {
 	if raw := os.Getenv(asGateNode); raw != "" {
 		runGateNode(t, raw)
@@ -87,6 +89,11 @@ func TestGateSetupBurst(t *testing.T) {
 	if s := os.Getenv("JIMICHI_GATE_KEYMEM"); s != "" {
 		keymem = s
 	}
+	policy, err := secmem.ParsePolicy(keymem)
+	if err != nil {
+		t.Fatalf("JIMICHI_GATE_KEYMEM: %v", err)
+	}
+	t.Logf("the measured node: -keymem %v, -max-handshakes %d, not hardened, no sandbox", policy, circuits)
 	short := 0
 	for i := range gateRuns {
 		built, last, c := setupBurst(t, cgroup, keymem, circuits)
@@ -238,12 +245,14 @@ func startGateNode(t *testing.T, cgroup string, cfg gateNode) (gatePeer, func() 
 	}
 	lines := bufio.NewScanner(out)
 	read := func(v any) error {
+		var said []string
 		for lines.Scan() {
 			if text, ok := strings.CutPrefix(lines.Text(), gateLine); ok {
 				return json.Unmarshal([]byte(text), v)
 			}
+			said = append(said, lines.Text())
 		}
-		return errors.Join(errors.New("the node ended without an answer"), lines.Err())
+		return errors.Join(fmt.Errorf("the node ended without an answer: %s", strings.Join(said, "\n")), lines.Err())
 	}
 	var me gatePeer
 	if err := read(&me); err != nil {
@@ -262,6 +271,22 @@ func startGateNode(t *testing.T, cgroup string, cfg gateNode) (gatePeer, func() 
 	}
 }
 
+// a node asked for lockall locks its pages or does not start: a run under that
+// name must not measure a node without it
+func TestGateNodeTakesLockAll(t *testing.T) {
+	raw, err := json.Marshal(gateNode{Suite: jcrypto.SuiteGOST.String(), KeyMem: "all,lockall", Handshakes: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a hard limit below unlimited, which LockProcess refuses
+	cmd := exec.Command("sh", "-c", `ulimit -l 64 && exec "$0" "$@"`, os.Args[0], "-test.run=^TestGateSetupBurst$")
+	cmd.Env = append(os.Environ(), asGateNode+"="+string(raw))
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), secmem.ErrLockAll.Error()+": RLIMIT_MEMLOCK") || strings.Contains(string(out), gateLine) {
+		t.Fatalf("the node under a limit of 64 KiB: %v\n%s", err, out)
+	}
+}
+
 func runGateNode(t *testing.T, raw string) {
 	var cfg gateNode
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
@@ -272,6 +297,9 @@ func runGateNode(t *testing.T, raw string) {
 		t.Fatal(err)
 	}
 	if err := secmem.SetPolicy(policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := secmem.LockProcess(policy); err != nil {
 		t.Fatal(err)
 	}
 	s, err := suite.Parse(cfg.Suite)
