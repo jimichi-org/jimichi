@@ -1383,13 +1383,16 @@ English | [Русский](../ru/LIMITATIONS.md)
   those while the circuit lives.
 - The GOST suite computes on math/big, whose working memory sits in a pool of the process. Neither Secret nor one garbage
   collection erases it: a few words of the last divisions stay there. The time within which other copies go does not cover it.
-- Under Secret the GOST suite pays for every allocation of math/big, and one multiplication of a point
-  makes many, so its setup and handshake cost several times what they do without the measure. When many
-  circuits come at once to a node with a small share of a processor, some handshakes may not fit into
-  -handshake-timeout, and those circuits are not built; a burst of setups from several addresses does
-  that to honest circuits too. The default -max-handshakes, 32, is the same for both suites and was
-  chosen before the measure. How many handshakes at once such a node bears has not been measured; a
-  lower -max-handshakes or more processor helps.
+- A setup and a link handshake on GOST are dear. VKO multiplies a point by a longer number than q alone,
+  because of the random multiple of q, and the envelope of the first link message takes one agreement more:
+  a node pays for both without Secret as well. Under Secret it also pays for every allocation of math/big,
+  and one multiplication of a point makes many, so a setup and a handshake cost several times what they do
+  without the measure. When many circuits come at once to a node with a small share of a processor, some
+  handshakes may not fit into -handshake-timeout, and those circuits are not built, with Secret or without
+  it; a burst of setups from several addresses does that to honest circuits too. The default
+  -max-handshakes, 32, is the same for both suites and was chosen before the longer number, the envelope and
+  Secret. How many handshakes at once such a node bears has not been measured; a lower -max-handshakes or
+  more processor helps.
 - The collection of -sweep-every, on by default in a node, stops every link of the node for a moment at
   the same time. Its period does not depend on the traffic, but how far it moves the send times of the
   cells has not been measured, so an observer of the wire may be able to see it. `-sweep-every 0` turns it
