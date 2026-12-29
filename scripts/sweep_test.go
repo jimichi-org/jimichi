@@ -132,7 +132,7 @@ func sweepRev(t *testing.T, change func(t *testing.T, env []string, root string)
 	if err != nil {
 		t.Fatalf("sweep.sh: %v\n%s", err, stderr)
 	}
-	if len(calls) != 2 || calls[0] != "build -q --build-arg TARGET=lab -t jimichi/lab:dev ." {
+	if len(calls) != 2 || calls[0] != "build -q --build-arg TARGET=lab --build-arg GOEXPERIMENT= -t jimichi/lab:dev ." {
 		t.Fatalf("docker calls:\n%s", strings.Join(calls, "\n"))
 	}
 	f := strings.Fields(calls[1])

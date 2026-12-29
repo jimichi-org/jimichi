@@ -150,7 +150,8 @@ func TestDeploymentHandsTheLinkKEMOver(t *testing.T) {
 
 // a relay or a client built without the experiment refuses -keymem all, so an
 // image line that lost it would show only once the pods fail to start: two
-// lines in each of the Makefile and redeploy.sh, four in the CI
+// lines in each of the Makefile and redeploy.sh, four in the CI. A plain docker
+// build has it by default, so the lab, which is built without, has to say so
 func TestImagesAreBuiltWithTheSecretExperiment(t *testing.T) {
 	for path, want := range map[string]int{
 		filepath.Join("..", "Makefile"):                       2,
@@ -169,6 +170,19 @@ func TestImagesAreBuiltWithTheSecretExperiment(t *testing.T) {
 			if !strings.Contains(line, " --build-arg GOEXPERIMENT=runtimesecret ") {
 				t.Errorf("%s: %s", path, strings.TrimSpace(line))
 			}
+		}
+	}
+	for path, want := range map[string]string{
+		filepath.Join("..", "Dockerfile"):                     `(?m)^ARG GOEXPERIMENT=runtimesecret$`,
+		script(t, "sweep.sh"):                                 `(?m)^docker build .*TARGET=lab --build-arg GOEXPERIMENT= -t `,
+		filepath.Join("..", ".github", "workflows", "ci.yml"): `(?m)^ *docker build .*TARGET=lab --build-arg GOEXPERIMENT= -t `,
+	} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(regexp.MustCompile(want).FindAllString(string(b), -1)); n != 1 {
+			t.Errorf("%s: %d lines match %s, want 1", path, n, want)
 		}
 	}
 }
