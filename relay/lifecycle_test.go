@@ -77,10 +77,10 @@ func patient(r *Relay) { r.onward = time.Hour }
 func (s *served) node() client.Node { return client.Node{Addr: s.addr, StaticPub: s.pub} }
 
 // circuits, links and handshakes the relay has on its books
-func (r *Relay) books() [5]int {
+func (r *Relay) books() [6]int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return [5]int{len(r.circuits), len(r.owners), len(r.conns), r.inbound, r.handshaking}
+	return [6]int{len(r.circuits), len(r.owners), len(r.conns), r.inbound, r.arriving, r.handshaking}
 }
 
 func within(t *testing.T, what string, f func()) {
@@ -372,7 +372,7 @@ func TestCloseInEveryPhase(t *testing.T) {
 					closers.Go(func() {
 						s.r.Close()
 						keys.Expect(t, "as Close returned", leaktest.Count{Buffers: 1})
-						if b := s.r.books(); b != [5]int{} {
+						if b := s.r.books(); b != [6]int{} {
 							t.Errorf("circuits, owners, connections, links and handshakes left: %v", b)
 						}
 					})
@@ -401,7 +401,7 @@ func TestPeerLeavesInEveryPhase(t *testing.T) {
 				})
 				within(t, "the other side leaving", leave)
 				waitUntil(t, "an empty relay", teardownLimit, func() bool {
-					return s.r.books() == [5]int{} && keys.Held() == leaktest.Count{Buffers: 1}
+					return s.r.books() == [6]int{} && keys.Held() == leaktest.Count{Buffers: 1}
 				})
 				if !s.r.Serving() {
 					t.Error("the relay stopped serving")
@@ -814,7 +814,7 @@ func TestManyCircuitsTornDownAtRandom(t *testing.T) {
 			wg.Go(func() {
 				nodes[i].r.Close()
 				keys[i].Expect(t, fmt.Sprintf("node %d as Close returned", i+1), leaktest.Count{Buffers: 1})
-				if b := nodes[i].r.books(); b != [5]int{} {
+				if b := nodes[i].r.books(); b != [6]int{} {
 					t.Errorf("node %d: circuits, owners, connections, links and handshakes left: %v", i+1, b)
 				}
 			})

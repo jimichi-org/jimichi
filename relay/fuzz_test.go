@@ -219,7 +219,7 @@ func nothingLeft(t *testing.T, r *Relay, tracked *providertest.Tracker) {
 	t.Helper()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.circuits) != 0 || len(r.owners) != 0 || len(r.conns) != 0 || r.inbound != 0 || r.handshaking != 0 {
+	if len(r.circuits) != 0 || len(r.owners) != 0 || len(r.conns) != 0 || r.inbound != 0 || r.arriving != 0 || r.handshaking != 0 {
 		t.Fatalf("%d circuits and %d links left behind", len(r.circuits), r.inbound)
 	}
 	if b, c := tracked.Live(), tracked.Ciphers(); b != 0 || c != 0 {

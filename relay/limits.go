@@ -46,12 +46,14 @@ const (
 // the effective values: zero here means the limit is off
 type limits struct {
 	handshake, setup, write, idle, lifetime time.Duration
-	handshakes, sourceHandshakes            int
-	links, perSource                        int
-	linkRate, setupRate                     float64
-	linkBurst, setupBurst                   float64
-	setupFrames                             int
-	frameRate, frameBurst                   float64
+	// connections before the end of their handshake, silent ones among them,
+	// and those of them whose first message is here and costs an agreement
+	arriving, handshakes, sourceHandshakes int
+	links, perSource                       int
+	linkRate, setupRate                    float64
+	linkBurst, setupBurst                  float64
+	setupFrames                            int
+	frameRate, frameBurst                  float64
 }
 
 func pick[T ~int | ~int64 | ~float64](v, def T) T {
@@ -111,6 +113,11 @@ func resolveLimits(cfg Config) (limits, error) {
 	l.frameRate, l.frameBurst = frameLimits(cfg)
 	shared, perSource := handshakeDefaults(cfg.Provider.Suite(), cfg.MaxHandshakes)
 	l.handshakes, l.sourceHandshakes = shared, pick(cfg.MaxHandshakesPerSource, perSource)
+	// waiting for a first message takes no processor time, so a small number of
+	// handshakes does not make silent connections cheaper to fill a node with
+	if shared > 0 {
+		l.arriving = max(shared, DefaultMaxHandshakes)
+	}
 	switch {
 	case cfg.WriteTimeout != 0:
 		l.write = pick(cfg.WriteTimeout, 0)
@@ -254,7 +261,7 @@ func (r *Relay) admit(conn net.Conn, src netip.Addr) error {
 		r.settle(src, s, now)
 		return errRefused
 	}
-	if r.lim.handshakes > 0 && r.handshaking >= r.lim.handshakes {
+	if r.lim.arriving > 0 && r.arriving >= r.lim.arriving {
 		r.stats.add(&r.stats.RefusedBusy)
 		r.settle(src, s, now)
 		return errRefused
@@ -264,7 +271,7 @@ func (r *Relay) admit(conn net.Conn, src netip.Addr) error {
 		s.handshaking++
 	}
 	r.inbound++
-	r.handshaking++
+	r.arriving++
 	r.conns[conn] = struct{}{}
 	r.handlers.Add(1)
 	return nil
@@ -285,10 +292,25 @@ func (r *Relay) source(src netip.Addr, now time.Time) *source {
 	return s
 }
 
-func (r *Relay) handshakeDone(src netip.Addr) {
+// a first message is here: the agreement on it takes one of the handshakes
+func (r *Relay) beginHandshake() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.handshaking--
+	if r.lim.handshakes > 0 && r.handshaking >= r.lim.handshakes {
+		r.stats.add(&r.stats.RefusedBusy)
+		return false
+	}
+	r.handshaking++
+	return true
+}
+
+func (r *Relay) handshakeDone(src netip.Addr, begun bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.arriving--
+	if begun {
+		r.handshaking--
+	}
 	if s := r.sources[src]; s != nil {
 		s.handshaking--
 	}

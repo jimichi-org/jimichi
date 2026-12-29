@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -56,9 +57,9 @@ func serveOn(t *testing.T, p jcrypto.CryptoProvider, cfg Config, ln net.Listener
 	return s
 }
 
-func serveRelay(t *testing.T, cfg Config) *served {
+func serveRelay(t *testing.T, cfg Config, tune ...func(*Relay)) *served {
 	t.Helper()
-	s, _ := serveCounted(t, cfg)
+	s, _ := serveCounted(t, cfg, tune...)
 	return s
 }
 
@@ -133,14 +134,14 @@ func TestCountingProviderSeesTheKEM(t *testing.T) {
 	}
 }
 
-func serveCounted(t *testing.T, cfg Config) (*served, *countingProvider) {
+func serveCounted(t *testing.T, cfg Config, tune ...func(*Relay)) (*served, *countingProvider) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := &countingProvider{CryptoProvider: c25519.New()}
-	s := serveOn(t, p, cfg, ln)
+	s := serveOn(t, p, cfg, ln, tune...)
 	p.keyPairs.Store(0)
 	p.agreements.Store(0)
 	p.kems.Store(0)
@@ -625,6 +626,9 @@ func TestOnwardBoundIsFiveSecondsUnlessATestSetsIt(t *testing.T) {
 	}
 }
 
+// two connections before their first message instead of 32
+func arrivingTwo(r *Relay) { r.lim.arriving = 2 }
+
 // raw connections that never start a handshake: each holds a slot until the
 // handshake deadline, which is what the admission limits count
 func rawConn(t *testing.T, s *served) net.Conn {
@@ -645,14 +649,18 @@ func TestAdmissionLimitsRefuseAndCount(t *testing.T) {
 		cfg     func(Config) Config
 		counter func(Counters) uint64
 	}{
-		{"handshakes", func(c Config) Config { c.MaxHandshakes = 2; return c }, func(s Counters) uint64 { return s.RefusedBusy }},
+		{"arriving", func(c Config) Config { return c }, func(s Counters) uint64 { return s.RefusedBusy }},
 		{"handshakes per source", func(c Config) Config { c.MaxHandshakesPerSource = 2; return c }, func(s Counters) uint64 { return s.RefusedSource }},
 		{"links", func(c Config) Config { c.MaxLinks = 2; return c }, func(s Counters) uint64 { return s.RefusedLinks }},
 		{"per source", func(c Config) Config { c.MaxLinksPerSource = 2; return c }, func(s Counters) uint64 { return s.RefusedSource }},
 		{"link rate", func(c Config) Config { c.SourceLinkRate, c.SourceLinkBurst = 1e-6, 2; return c }, func(s Counters) uint64 { return s.RefusedRate }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, cost := serveCounted(t, tc.cfg(off))
+			var tune []func(*Relay)
+			if tc.name == "arriving" {
+				tune = append(tune, arrivingTwo)
+			}
+			s, cost := serveCounted(t, tc.cfg(off), tune...)
 			first := rawConn(t, s)
 			rawConn(t, s)
 			waitUntil(t, "two links admitted", 2*time.Second, func() bool { return s.r.inboundLinks() == 2 })
@@ -678,6 +686,46 @@ func TestAdmissionLimitsRefuseAndCount(t *testing.T) {
 				t.Fatalf("after one link closed a new one was admitted: %v, want %v", refilled, want)
 			}
 		})
+	}
+}
+
+// a whole first message takes one of the handshakes; with none left it is
+// refused before it costs anything, and the handshake given back serves the next
+func TestAFirstMessageTakesAHandshake(t *testing.T) {
+	s, cost := serveCounted(t, Config{Deliver: echo, HandshakeTimeout: -1, MaxHandshakes: 2})
+	for i, want := range []bool{true, true, false} {
+		if got := s.r.beginHandshake(); got != want {
+			t.Fatalf("handshake %d begun: %v, want %v", i+1, got, want)
+		}
+	}
+	_, hello := HelloFormat(c25519.New(), link.KEMDefault)
+	raw := rawConn(t, s)
+	if _, err := raw.Write(make([]byte, hello-1)); err != nil {
+		t.Fatal(err)
+	}
+	if closedByPeer(t, raw, 200*time.Millisecond) {
+		t.Fatal("a connection was refused before its first message was whole")
+	}
+	if _, err := raw.Write(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if !closedByPeer(t, raw, 2*time.Second) {
+		t.Fatal("a third handshake of two was begun")
+	}
+	if n := s.r.Stats().Snapshot().RefusedBusy; n != 2 {
+		t.Fatalf("%d refusals counted, want 2", n)
+	}
+	if k, a, m := cost.keyPairs.Load(), cost.agreements.Load(), cost.kems.Load(); k != 0 || a != 0 || m != 0 {
+		t.Fatalf("a refused first message cost %d key pairs, %d agreements and %d KEM operations", k, a, m)
+	}
+	waitUntil(t, "the refused connection off the books", 2*time.Second, func() bool { return s.r.books() == [6]int{5: 2} })
+
+	s.r.mu.Lock()
+	s.r.handshaking--
+	s.r.mu.Unlock()
+	roundTrip(t, dialExit(t, s, client.Config{}))
+	if b := s.r.books(); b[4] != 0 || b[5] != 1 {
+		t.Fatalf("%d arriving and %d handshakes after the link came up, want 0 and 1", b[4], b[5])
 	}
 }
 
@@ -770,7 +818,8 @@ func TestOneSourceCannotHoldEveryHandshake(t *testing.T) {
 
 // per address: c25519 max(1, n/8); GOST max(1, n/8, min(4, n/2)), so
 // 8: max(1, 1, 4) = 4, 32: max(1, 4, 4) = 4, 64: max(1, 8, 4) = 8,
-// 6: max(1, 0, 3) = 3, 1: max(1, 0, 0) = 1; a limit turned off counts as 32
+// 6: max(1, 0, 3) = 3, 1: max(1, 0, 0) = 1; a limit turned off counts as 32.
+// Connections still silent are held to max(n, 32), or not at all with n off
 func TestHandshakeDefaultsFollowTheSuite(t *testing.T) {
 	for _, tc := range []struct {
 		p                   jcrypto.CryptoProvider
@@ -800,31 +849,53 @@ func TestHandshakeDefaultsFollowTheSuite(t *testing.T) {
 			t.Errorf("%v, limits %d and %d: %d handshakes, %d of one address, want %d and %d",
 				tc.p.Suite(), tc.limit, tc.source, l.handshakes, l.sourceHandshakes, tc.shared, tc.fromAddress)
 		}
+		arriving := map[int]int{0: 0, 64: 64}
+		want, ok := arriving[tc.shared]
+		if !ok {
+			want = 32
+		}
+		if l.arriving != want {
+			t.Errorf("%v, limit %d: %d connections arriving, want %d", tc.p.Suite(), tc.limit, l.arriving, want)
+		}
 	}
 }
 
-// the defaults of a GOST node: one address stops at its four, and the rest of
-// the eight stay for another
+// the defaults of a GOST node: one address stops at its four, silent connections
+// of two take none of the eight handshakes from a third, and it takes eight
+// addresses, as on c25519, to leave no place for another
 func TestOneSourceLeavesHandshakesOnGOST(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := serveOn(t, gost.New(), Config{HandshakeTimeout: -1}, ln)
-	for i, src := range []string{"127.0.0.2", "127.0.0.3"} {
+	p := gost.New()
+	s := serveOn(t, p, Config{Deliver: echo, HandshakeTimeout: -1}, ln)
+	links := 0
+	for i := range 8 {
+		src := fmt.Sprintf("127.0.0.%d", i+2)
+		if i == 2 {
+			cl, err := client.Dial(client.Config{Provider: p, Chain: []client.Node{s.node()}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cl.Close() })
+			roundTrip(t, cl)
+			links++
+		}
+		links += 4
 		for range 4 {
 			dialFrom(t, s, src)
 		}
-		waitUntil(t, "four handshakes of "+src, 2*time.Second, func() bool { return s.r.inboundLinks() == 4*(i+1) })
+		waitUntil(t, "four handshakes of "+src, 2*time.Second, func() bool { return s.r.inboundLinks() == links })
 		if !closedByPeer(t, dialFrom(t, s, src), 2*time.Second) {
 			t.Fatalf("a fifth handshake of %s was admitted", src)
 		}
 	}
-	if !closedByPeer(t, dialFrom(t, s, "127.0.0.4"), 2*time.Second) {
-		t.Fatal("a ninth handshake was admitted")
+	if !closedByPeer(t, dialFrom(t, s, "127.0.0.10"), 2*time.Second) {
+		t.Fatal("a 33rd silent connection was admitted")
 	}
-	if st := s.r.Stats().Snapshot(); st.RefusedSource != 2 || st.RefusedBusy != 1 {
-		t.Fatalf("refused %d at the share of an address and %d at the shared cap, want 2 and 1", st.RefusedSource, st.RefusedBusy)
+	if st := s.r.Stats().Snapshot(); st.RefusedSource != 8 || st.RefusedBusy != 1 {
+		t.Fatalf("refused %d at the share of an address and %d at the shared cap, want 8 and 1", st.RefusedSource, st.RefusedBusy)
 	}
 }
 
@@ -884,13 +955,12 @@ func TestOnePrecedingNodeBuildsFourCircuitsAtOnceOnGOST(t *testing.T) {
 func TestRefusalAtASharedCapCostsAToken(t *testing.T) {
 	s := serveRelay(t, Config{
 		HandshakeTimeout:       -1,
-		MaxHandshakes:          2,
 		MaxHandshakesPerSource: -1,
 		MaxLinksPerSource:      -1,
 		SourceLinkRate:         1e-6,
 		SourceLinkBurst:        2,
 		SourceSetupRate:        -1,
-	})
+	}, arrivingTwo)
 	holder := dialFrom(t, s, "127.0.0.2")
 	dialFrom(t, s, "127.0.0.2")
 	waitUntil(t, "shared cap full", 2*time.Second, func() bool { return s.r.inboundLinks() == 2 })
