@@ -21,7 +21,7 @@ Commands: [Reproduce](#reproduce). What is measured today and what is planned: [
 
 ## Results
 
-Every series below that has a link was recorded over the classical one, with handshake messages of 528 bytes. On c25519 the link is now hybrid, and on both suites the messages take 2112 bytes with the first one sealed; the cost of either has not been measured ([EXPERIMENT](EXPERIMENT.md#the-link-of-the-testbed)).
+Every series below that has a link was recorded over the classical one; all but the client memory series (`db6b029`) with handshake messages of 528 bytes, that one with the sealed messages of 2112 bytes. On c25519 the link is now hybrid, and on both suites the messages take 2112 bytes with the first one sealed; the cost of either has not been measured ([EXPERIMENT](EXPERIMENT.md#the-link-of-the-testbed)).
 
 A passive observer sees only when frames cross the entry link and the last link between relays. It
 counts frames per time window for every flow and correlates every entry flow with every exit flow.
@@ -271,10 +271,21 @@ lab -set keymem -target e2e -suite c25519 -repeats 30 -seed 1 -rev <sha> -out ar
 lab -set keymem -target e2e -suite gost   -repeats 30 -seed 1 -rev <sha> -out artifacts
 ```
 
-Policies: Z = `offheap,lock,dontdump,zero`, S = `offheap,lock,dontdump,secret`. R1 is the export of the
-Go heap, R2 the resident private pages of the process. Under Z and `all` none of the three features was
-observed: 0 of 30 processes at every endpoint, in both views and on both suites. The tables give the
-rest: processes with a match out of 30, `fetch / body_in / body_out`.
+Policies: `none` is no measure, Z = `offheap,lock,dontdump,zero`, S = `offheap,lock,dontdump,secret`, `all`
+is the five measures together. Views: R1 is the export of the Go heap, R2 the resident private pages of the
+process. The method: [EXPERIMENT](EXPERIMENT.md#the-e2e-target-end-to-end-plaintext-and-the-fetch-capability),
+block 4.
+
+| Endpoint | State of the client at the snapshots |
+|---|---|
+| `exchanged` | both bodies delivered, the conversation goes on |
+| `closed-now` | the conversation and the identity closed, F released |
+| `closed-1s` | the same, at least one second later |
+| `closed-gc` | closed, then one forced garbage collection |
+
+Under Z and `all` none of the three features was observed: 0 of 30 processes at every endpoint, in both
+views and on both suites. The tables give the rest: processes with a match out of 30,
+`fetch / body_in / body_out`.
 
 Suite c25519, no natural garbage collection in any process:
 
@@ -296,27 +307,35 @@ Suite GOST, 8 or 9 natural collections per process:
 
 The Wilson interval at level 0.95 for one cell: 0 of 30 [0, 0.114], 16 [0.361, 0.698], 21 [0.521, 0.833],
 22 [0.556, 0.858], 25 [0.664, 0.927], 27 [0.744, 0.965], 28 [0.787, 0.982], 29 [0.833, 0.994],
-30 [0.886, 1]. Controls: `live_marker` 30 of 30 and `negative` 0 of 30 in every cell.
+30 [0.886, 1]. Controls in every cell: `live_marker`, a marker held in memory that must be found, 30 of 30;
+`negative`, a pattern never placed in the memory of the process, 0 of 30.
 
 | Hypothesis ([EXPERIMENT](EXPERIMENT.md#the-e2e-target-end-to-end-plaintext-and-the-fetch-capability)) | Outcome on both suites |
 |---|---|
-| H1, none | holds: all three features 30 of 30 at the first three endpoints, in both views; for `fetch` and `body_out` at `exchanged` this is given in advance, their secmem buffers lie on the heap under none |
+| H1, none | holds: all three features 30 of 30 at the first three endpoints, in both views. Of library copies only `body_in` says anything: under none the secmem buffers of F and of the outbox lie on the heap and are not zeroed on close, so a match of `fetch` and `body_out` at `exchanged` is given in advance and at `closed-now` and `closed-1s` can be the same buffer |
 | H2, Z | not refuted: the bodies 0 of 30 at every endpoint, `fetch` 0 of 30 at the `closed-*` ones; upper bound 0.114 per cell |
 | H3, S | holds: `fetch` above zero at the first three endpoints; the bodies 0 of 30 at `closed-gc`, while `body_in` under none in R2 at the same endpoint is 30 on c25519 and 16 on GOST |
 | H4, all | not refuted: the same zeroes as under Z, the same upper bound |
 
-What H1 and H3 call possible cannot be refuted, so it does not count as a confirmation. H2 and H4 were
-narrowed before the series, after a trial run of 16 processes per suite: `fetch` at `exchanged` stopped
-being decisive. It is 0 of 30 there too, so the earlier wording would have had the same outcome.
+What H1 and H3 call possible cannot be refuted, so it does not count as a confirmation. The wording changed
+before the series, after the first trial run (2026-12-23, 16 processes per suite):
+- H2 and H4 were narrowed on 2026-12-23: `fetch` at `exchanged` stopped being decisive. It is 0 of 30 there too;
+- H1 and H3 were made more precise on 2026-12-24, when the outbox moved to secmem, which under none lies on the
+  heap: the caveat of H1 covers `body_out` too, and H3 compares with none by `body_in` alone. Under none in R2 at
+  `closed-gc` both bodies are found.
+
+So the earlier wording has the same outcome. Five more trial runs of the same size on 2026-12-28 changed no
+hypothesis.
 
 What follows:
 - the measure secret alone is not enough for F: copies stay after the close and after a forced collection
   (30 and 22 of 30 in R2). With zero on they were not observed;
-- secret erases the bodies only when a collection frees them. On c25519, with no collection, they show in
-  30 of 30 processes one second after the close as well;
+- under S both bodies fell to 0 of 30 only after the forced collection; this agrees with secret erasing
+  what a collection frees. On c25519, with no collection, they show in 30 of 30 processes one second after the
+  close as well;
 - the conclusion on erasing under S rests on `body_in` in R2 alone: under none `body_out` and `fetch`
-  include secmem buffers on the heap that are not zeroed, so 22 instead of 30 for `fetch` on GOST is not
-  an effect of secret;
+  include secmem buffers on the heap that are not zeroed, so 22 instead of 30 for `fetch` on GOST cannot
+  be attributed to secret;
 - on GOST the comparison is weaker: under none in R2 at `closed-gc` `body_in` does not show in 14 of 30
   processes without secret too. A diagnostic of the same cell under S speaks for erasing: an object freed
   outside Secret (`dead_marker`) still shows in 20 of 30 processes, `body_in` in 0 of 30;
@@ -333,7 +352,8 @@ Bounds:
   the bodies appeared, so the cause of the missing `body_out` under S is not determined;
 - only exact contiguous copies are searched, no keys, registers or swap. The process takes the snapshot
   itself, this is not external acquisition. The buffers under dontdump lie outside both views, so the
-  difference between none and the other policies partly means exclusion from the view;
+  difference between none and the other policies partly means exclusion from the view. At `exchanged` the live F
+  is in such a buffer, and a zero there does not mean that F is absent from the memory of the client;
 - one message each way, 6 or 7 requests, one host, one build, classical link and end-to-end handshakes, no
   renewal of the keys. On c25519 neither handshake is the client's default. The contributions of offheap,
   lock and dontdump are not separated.

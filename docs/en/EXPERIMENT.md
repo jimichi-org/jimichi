@@ -133,8 +133,9 @@ planned.
 
 The cooperative assay ([#24](https://github.com/jimichi-org/jimichi/issues/24)) compares exact
 representations of three client circuit cell keys in voluntarily exported Go Object payloads.
-Its registered series is complete ([results and provenance](RESULTS.md#cooperative-key-memory-results)). External acquisition, disk/swap searches,
-other secrets and recorded-traffic decryption remain unmeasured
+Its registered series is complete ([results and provenance](RESULTS.md#cooperative-key-memory-results)). The stretch and e2e
+targets of block 4 add what the password stretch leaves, the plaintext of a record and the fetch capability F.
+External acquisition, disk/swap searches, other secrets and recorded-traffic decryption remain unmeasured
 ([#192](https://github.com/jimichi-org/jimichi/issues/192), block 4).
 
 | Metric | Definition |
@@ -704,11 +705,12 @@ the suite.
 - A handshake message is 2112 bytes over any link, exactly four frames of 528. A tap that skipped 528 would
   keep its frames aligned and silently add (2112 - 528)/528 = 3 frames in each direction, so a test holds
   the number of frames over either KEM.
-- The recorded series sent classical handshake messages of 528 bytes, with the version, the mode and the
-  address of a node in the clear. Now the first message is sealed and both take 2112 bytes (ARCHITECTURE,
-  "Link encryption"). The taps leave the handshake out and the frames after it are the same, byte for byte
-  under the same keys, so the numbers about frames keep their meaning. Whatever times a handshake is another
-  measurement: the setup of a circuit, the handshake benchmarks, the start of a node observation.
+- The recorded series, all but the e2e target of keymem (db6b029), sent classical handshake messages of 528
+  bytes, with the version, the mode and the address of a node in the clear. Now the first message is sealed
+  and both take 2112 bytes (ARCHITECTURE, "Link encryption"). The taps leave the handshake out and the
+  frames after it are the same, byte for byte under the same keys, so the numbers about frames keep their
+  meaning. Whatever times a handshake is another measurement: the setup of a circuit, the handshake
+  benchmarks, the start of a node observation.
 - A lab test compares the handshake messages of clients and nodes, of both suites and of a hybrid and a
   classical link by length and by the discriminant of block 7 over the first three bytes, the entropy of the
   bytes and the share of ones. It is a check on made-up handshakes with a wide margin, with the former format
@@ -738,6 +740,7 @@ the suite.
 | block 3, node observations ee804c8 and 8a7b140 | the classical link and the classical end-to-end handshake only. A node then read the address of the node before it in the clear; now it opens the first message with its own link key, as the node itself does. The record keys, the order of work on a tick and the rules of repeated puts changed after these revisions, so new -peer rows are neither pooled nor compared with the published ones without a new series |
 | block 4, key memory eddddb2 | cell keys and the classical link only; neither zero nor nonzero matches say anything about ML-KEM keys |
 | block 4, the stretch target cae1ad0 | there is no link |
+| block 4, the e2e target db6b029 | the classical link, its first message already sealed, and the classical end-to-end handshake, no renewal of the keys, no drain slots; says nothing about ML-KEM secrets. Rows with another end-to-end handshake, a renewal or drain slots are not pooled with it |
 
 The cover (plans modes and clock), silent and conversation sets and the middle part of the perf set have
 no recorded series; their future rows carry link_kem as well.
@@ -2182,7 +2185,7 @@ revision cae1ad0, 720 of 720 trials evaluated, the results are in "Results of th
 below. The e2e target ([#254](https://github.com/jimichi-org/jimichi/issues/254)): the series is recorded at
 revision db6b029, 960 of 960 trials evaluated, the results are in [RESULTS](RESULTS.md#client-memory-results-plaintext-and-the-fetch-capability).
 The renewal set ([#136](https://github.com/jimichi-org/jimichi/issues/136)), about a copy of the session state, is
-implemented, its series is planned too.
+implemented, its series is planned.
 
 | Component | Method |
 |---|---|
@@ -2505,7 +2508,8 @@ Metric: the share of evaluated trials with a match, as in the stretch target, by
 endpoint, view and feature, with the Wilson interval at level 0.95 (`wilson_low` and `wilson_high` in
 summary.json, null without evaluated trials); descriptive, no p-values.
 
-Hypotheses, stated from the code before the series:
+Hypotheses, stated from the code before the series; the wording was refined after a trial run, also before the
+series ([RESULTS](RESULTS.md#client-memory-results-plaintext-and-the-fetch-capability)):
 - H1: none: at the first three endpoints all three features above zero in both views; `fetch` and
   `body_out` with the caveat above. At `closed-gc` they are possible in R2: a collection does not erase what it frees.
 - H2: Z: the bodies zero at every endpoint and `fetch` zero at the three `closed-*` ones, on both suites:
@@ -3945,7 +3949,9 @@ comparison will be made: the conditions differ, and that will be stated.
    remain unmeasured ([#192](https://github.com/jimichi-org/jimichi/issues/192)); known library
    copies remain listed in [CRYPTO](CRYPTO.md), "Known gaps". The stretch target, what the password
    stretch leaves under four policies, is recorded at cae1ad0
-   ([#158](https://github.com/jimichi-org/jimichi/issues/158)).
+   ([#158](https://github.com/jimichi-org/jimichi/issues/158)). The e2e target, the plaintext of a record and
+   F in a `-peer` client, is recorded at db6b029
+   ([results](RESULTS.md#client-memory-results-plaintext-and-the-fetch-capability), [#254](https://github.com/jimichi-org/jimichi/issues/254)).
 5. The container: `jimichi vault init` and `jimichi vault show`, one password opens the decoy
    volume and another the second volume; the distinguisher, controls and trace of block 5
    (`cmd/lab -set vault`) are implemented and the series is recorded

@@ -165,17 +165,18 @@ English | [Русский](../ru/LIMITATIONS.md)
   payloads; the protected primary buffers lie outside this view even while live. A complete parse
   is not complete heap or process coverage. The runtime ignores some export-write results, so even
   structural validity and passing controls cannot rule out silent omission.
-- `keymem` compares combined `none`/`all` policies. A reduction may reflect offheap view exclusion;
+- `keymem` with the target `cell` compares combined `none`/`all` policies. A reduction may reflect offheap view exclusion;
   it isolates neither locking, zeroing, MADV_DONTDUMP nor process hardening. Extra exact matches
   cannot be attributed uniquely to application/library copies rather than compiler/runtime copies
   induced by reference export. Transformed or reconstructed key states are not searched.
-- `keymem` takes one snapshot per fresh child. Natural GC and actual endpoint delays vary and are
+- `keymem` with the target `cell` takes one snapshot per fresh child. Natural GC and actual endpoint delays vary and are
   recorded; no forced GC is used. Non-observation means only absence of the selected exact
   representation in evaluated payloads, not erasure or an erasure deadline. The registered Go 1.27.3 series is complete ([RESULTS](RESULTS.md#cooperative-key-memory-results)).
   c25519 exact bytes remained observable under all after Close; GOST post-Close zeros do not prove
-  erasure. External acquisition, resistance to root, disk/swap/history and relay, link, setup,
-  end-to-end and ratchet secrets remain unmeasured, and of the vault secrets only the password, the
-  H0 block, the HMAC states and the output W are measured (the stretch target, below);
+  erasure. External acquisition, resistance to root, disk/swap/history, relay, link and setup
+  secrets and end-to-end and ratchet keys remain unmeasured. Of the vault secrets only the password, the
+  H0 block, the HMAC states and the output W are measured (the stretch target, below), of those of a -peer
+  client the plaintext of a record and F (the e2e target, the item on plaintext below);
   broader work is deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
 - mlock keeps only the secmem buffers out of swap: the keys and, at a -peer client, the bodies waiting in
   the outbox. The heap and stack copies of the Go runtime item and the received bodies lie on ordinary
@@ -205,10 +206,12 @@ English | [Русский](../ru/LIMITATIONS.md)
   zeroes it. The list and the reasons are in CRYPTO, "Known gaps". What of this shows in the memory of a
   client is measured by the target `lab -set keymem -target e2e` at db6b029
   ([RESULTS](RESULTS.md#client-memory-results-plaintext-and-the-fetch-capability), [#254](https://github.com/jimichi-org/jimichi/issues/254)): with zero on,
-  under `all` as well, neither the bodies nor F were observed in 30 of 30 processes in every cell, upper
-  bound of the share 0.114. That is no proof of erasure. With secret and without zero copies of F stay even
-  after a forced collection, and the bodies until a collection. Only exact contiguous copies were searched,
-  in two snapshots a process takes of itself, after one message each way with classical handshakes; unread
+  under `all` as well, the bodies and F were found in 0 of 30 processes at every endpoint, in both views and on
+  both suites; upper bound of the share 0.114 for each such count. That is no proof of erasure. The protected
+  buffers lie outside both views, so a zero speaks only of copies outside them: while the client runs, F itself
+  and the bodies waiting in the outbox are in its memory. With secret and without zero copies of F were found
+  after a forced collection too, the bodies only before it. Only exact contiguous copies were searched, in
+  two snapshots a process takes of itself, after one message each way with classical handshakes; unread
   bodies, the memory of the exit, keys, registers and swap were not checked.
 - The node sandbox (ARCHITECTURE) does not cover:
   - stdout and stderr: the runtime keeps everything written there on the disk of the host. The node
