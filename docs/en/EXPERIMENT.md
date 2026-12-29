@@ -2179,7 +2179,8 @@ an instrumented production workload; it does not validate the full A5 model.
 
 The stretch target ([#158](https://github.com/jimichi-org/jimichi/issues/158)): the series is recorded at
 revision cae1ad0, 720 of 720 trials evaluated, the results are in "Results of the stretch target"
-below. The e2e target ([#254](https://github.com/jimichi-org/jimichi/issues/254)) is implemented, its series is planned.
+below. The e2e target ([#254](https://github.com/jimichi-org/jimichi/issues/254)): the series is recorded at
+revision db6b029, 960 of 960 trials evaluated, the results are in [RESULTS](RESULTS.md#client-memory-results-plaintext-and-the-fetch-capability).
 The renewal set ([#136](https://github.com/jimichi-org/jimichi/issues/136)), about a copy of the session state, is
 implemented, its series is planned too.
 
@@ -2435,7 +2436,8 @@ What the series does not show:
 
 #### The e2e target: end-to-end plaintext and the fetch capability
 
-Status: implemented, the series is planned ([#254](https://github.com/jimichi-org/jimichi/issues/254)).
+Status: implemented ([#254](https://github.com/jimichi-org/jimichi/issues/254)), the series is recorded at
+revision db6b029: 960 of 960 trials, the tables, the outcome of H1-H4 and the bounds are in [RESULTS](RESULTS.md#client-memory-results-plaintext-and-the-fetch-capability).
 
 `lab -set keymem -target e2e` looks at what a `-peer` client leaves of the plaintext of a record and
 of the fetch capability F after one message each way, under the four policies of the stretch target

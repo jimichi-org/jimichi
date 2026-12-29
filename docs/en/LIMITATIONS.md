@@ -203,8 +203,13 @@ English | [Русский](../ru/LIMITATIONS.md)
   ciphertext of replies and layers, which carries no secret. The body Receive returns is allocated under
   secmem.Secret and erased by the first collection after the receiver drops it; by contract the receiver
   zeroes it. The list and the reasons are in CRYPTO, "Known gaps". What of this shows in the memory of a
-  client is unmeasured: the target `lab -set keymem -target e2e` searches for the plaintext of a record and
-  for F, its series is planned ([#254](https://github.com/jimichi-org/jimichi/issues/254), EXPERIMENT, block 4).
+  client is measured by the target `lab -set keymem -target e2e` at db6b029
+  ([RESULTS](RESULTS.md#client-memory-results-plaintext-and-the-fetch-capability), [#254](https://github.com/jimichi-org/jimichi/issues/254)): with zero on,
+  under `all` as well, neither the bodies nor F were observed in 30 of 30 processes in every cell, upper
+  bound of the share 0.114. That is no proof of erasure. With secret and without zero copies of F stay even
+  after a forced collection, and the bodies until a collection. Only exact contiguous copies were searched,
+  in two snapshots a process takes of itself, after one message each way with classical handshakes; unread
+  bodies, the memory of the exit, keys, registers and swap were not checked.
 - The node sandbox (ARCHITECTURE) does not cover:
   - stdout and stderr: the runtime keeps everything written there on the disk of the host. The node
     itself writes its start lines, counters and events; what foreign code in the process writes there the

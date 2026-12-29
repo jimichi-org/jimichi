@@ -12,6 +12,7 @@ The method is in [EXPERIMENT](EXPERIMENT.md), the limits in [LIMITATIONS](LIMITA
 | [Timing mark](#timing-mark-results) | `f0f1885` | echo |
 | [Key memory](#cooperative-key-memory-results) | `eddddb2` | echo of three relays |
 | [Password stretch](#password-stretch-results) | `cae1ad0` | none |
+| [Client memory, the e2e target](#client-memory-results-plaintext-and-the-fetch-capability) | `db6b029` | `-peer` conversation through the mailbox |
 | [Node observations](#controlled-node-observations) | c25519 `ee804c8`, GOST `8a7b140` | node views, echo and `-peer` |
 | [Client container](#client-container-results) | `28e5ca4` | none |
 | [Performance](#performance-results) | `7435107` | echo, benchmarks |
@@ -254,6 +255,95 @@ views (R2), at the points opened / closed-now / closed-1s, one number where the 
 The policies in between, the second view and the bounds:
 [EXPERIMENT](EXPERIMENT.md#results-of-the-stretch-target), block 4.
 
+## Client memory results: plaintext and the fetch capability
+
+Topology: a conversation of two clients through three relays and the mailbox, one host, `db6b029`.
+
+What is left in the memory of a `-peer` client after one message each way: exact contiguous bytes of the
+fetch capability F (`fetch`), of the received body (`body_in`) and of the sent body (`body_out`).
+Plan: 2 suites x 4 policies x 4 endpoints x 30 repeats = 960 fresh processes, the conditions shuffled
+within every repeat; 960 of 960 evaluated, no exclusions. Measured 2026-12-29 from clean commit
+[`db6b0298b33de4ff7fe128eac1fd964633eda8d8`](https://github.com/jimichi-org/jimichi/commit/db6b0298b33de4ff7fe128eac1fd964633eda8d8),
+Go 1.27.5 with GOEXPERIMENT=runtimesecret, linux/amd64 in a Docker container, seed 1, one run per suite:
+
+```
+lab -set keymem -target e2e -suite c25519 -repeats 30 -seed 1 -rev <sha> -out artifacts
+lab -set keymem -target e2e -suite gost   -repeats 30 -seed 1 -rev <sha> -out artifacts
+```
+
+Policies: Z = `offheap,lock,dontdump,zero`, S = `offheap,lock,dontdump,secret`. R1 is the export of the
+Go heap, R2 the resident private pages of the process. Under Z and `all` none of the three features was
+observed: 0 of 30 processes at every endpoint, in both views and on both suites. The tables give the
+rest: processes with a match out of 30, `fetch / body_in / body_out`.
+
+Suite c25519, no natural garbage collection in any process:
+
+| Policy | View | exchanged | closed-now | closed-1s | closed-gc |
+|---|---|---|---|---|---|
+| none | R1 | 30 / 30 / 30 | 30 / 30 / 30 | 30 / 30 / 30 | 0 / 0 / 0 |
+| none | R2 | 30 / 30 / 30 | 30 / 30 / 30 | 30 / 30 / 30 | 30 / 30 / 30 |
+| S | R1 | 30 / 30 / 30 | 30 / 30 / 30 | 30 / 30 / 30 | 0 / 0 / 0 |
+| S | R2 | 30 / 30 / 30 | 30 / 30 / 30 | 30 / 30 / 30 | 30 / 0 / 0 |
+
+Suite GOST, 8 or 9 natural collections per process:
+
+| Policy | View | exchanged | closed-now | closed-1s | closed-gc |
+|---|---|---|---|---|---|
+| none | R1 | 30 / 30 / 30 | 30 / 30 / 30 | 30 / 30 / 30 | 0 / 0 / 0 |
+| none | R2 | 30 / 30 / 30 | 30 / 30 / 30 | 30 / 30 / 30 | 30 / 16 / 21 |
+| S | R1 | 30 / 30 / 25 | 30 / 30 / 29 | 28 / 30 / 27 | 0 / 0 / 0 |
+| S | R2 | 30 / 30 / 25 | 30 / 30 / 29 | 30 / 30 / 27 | 22 / 0 / 0 |
+
+The Wilson interval at level 0.95 for one cell: 0 of 30 [0, 0.114], 16 [0.361, 0.698], 21 [0.521, 0.833],
+22 [0.556, 0.858], 25 [0.664, 0.927], 27 [0.744, 0.965], 28 [0.787, 0.982], 29 [0.833, 0.994],
+30 [0.886, 1]. Controls: `live_marker` 30 of 30 and `negative` 0 of 30 in every cell.
+
+| Hypothesis ([EXPERIMENT](EXPERIMENT.md#the-e2e-target-end-to-end-plaintext-and-the-fetch-capability)) | Outcome on both suites |
+|---|---|
+| H1, none | holds: all three features 30 of 30 at the first three endpoints, in both views; for `fetch` and `body_out` at `exchanged` this is given in advance, their secmem buffers lie on the heap under none |
+| H2, Z | not refuted: the bodies 0 of 30 at every endpoint, `fetch` 0 of 30 at the `closed-*` ones; upper bound 0.114 per cell |
+| H3, S | holds: `fetch` above zero at the first three endpoints; the bodies 0 of 30 at `closed-gc`, while `body_in` under none in R2 at the same endpoint is 30 on c25519 and 16 on GOST |
+| H4, all | not refuted: the same zeroes as under Z, the same upper bound |
+
+What H1 and H3 call possible cannot be refuted, so it does not count as a confirmation. H2 and H4 were
+narrowed before the series, after a trial run of 16 processes per suite: `fetch` at `exchanged` stopped
+being decisive. It is 0 of 30 there too, so the earlier wording would have had the same outcome.
+
+What follows:
+- the measure secret alone is not enough for F: copies stay after the close and after a forced collection
+  (30 and 22 of 30 in R2). With zero on they were not observed;
+- secret erases the bodies only when a collection frees them. On c25519, with no collection, they show in
+  30 of 30 processes one second after the close as well;
+- the conclusion on erasing under S rests on `body_in` in R2 alone: under none `body_out` and `fetch`
+  include secmem buffers on the heap that are not zeroed, so 22 instead of 30 for `fetch` on GOST is not
+  an effect of secret;
+- on GOST the comparison is weaker: under none in R2 at `closed-gc` `body_in` does not show in 14 of 30
+  processes without secret too. A diagnostic of the same cell under S speaks for erasing: an object freed
+  outside Secret (`dead_marker`) still shows in 20 of 30 processes, `body_in` in 0 of 30;
+- what secret adds with zero on (all - Z) the series does not show: both terms are zero everywhere.
+
+Bounds:
+- a zero means "not observed", it does not prove erasure. Endpoints, views and features are not pooled into
+  one sample. A zero in R1 at `closed-gc` says nothing of erasing: it is there under none too, where R2 of
+  the same processes finds copies;
+- the suites are not compared as ciphers: their processes had different numbers of collections, and the
+  series ran one after the other;
+- `closed-1s` does not test ageing: a collection ran within that second in 3 of 240 processes, all on GOST;
+- on GOST at the first three endpoints it is unknown whether a whole collection ran after both copies of
+  the bodies appeared, so the cause of the missing `body_out` under S is not determined;
+- only exact contiguous copies are searched, no keys, registers or swap. The process takes the snapshot
+  itself, this is not external acquisition. The buffers under dontdump lie outside both views, so the
+  difference between none and the other policies partly means exclusion from the view;
+- one message each way, 6 or 7 requests, one host, one build, classical link and end-to-end handshakes, no
+  renewal of the keys. On c25519 neither handshake is the client's default. The contributions of offheap,
+  lock and dontdump are not separated.
+
+The binary digests in the manifests differ because each suite hashes with its own function, which the manifest
+does not name; the binary is the same. SHA-256 (c25519)
+`9849f45de3e9ac0e2d90f21289ec6a0e0c161e23748a44ce873e16c41c58402d`, Streebog (GOST)
+`7b538b2fad2a8dc30963ab47d5ac4c02966ad3703d59d96842f3f839fc59715a`. Host CPU load during the series: median
+2% on both suites, maximum 11% (c25519) and 13% (GOST).
+
 ## Controlled node observations
 
 Block 3 uses registered cooperative views on the project's loopback testbed. The c25519 series
@@ -362,7 +452,7 @@ Full tables, the layer operations by position and the method:
 |---|---|---|
 | Metadata | a traffic correlation attack links flows on the entry link to flows on the last link between relays from cell timings and counts alone; AUC and top-1 accuracy ([Results](#results)), and TPR at FPR 0.01 in the reports, against cover traffic rate, a constant client rate and relays sending on their own clocks, in the echo topology; one level of exponential delay at relays in `-set paced`, series recorded; its numbers are only in [EXPERIMENT](EXPERIMENT.md#results-of-the-node-delay-level), because the host load was not measured; the conversation topology, two entry links of one conversation through a mailbox, is implemented in `cmd/lab -set conversation` ([EXPERIMENT](EXPERIMENT.md), block 1), its series is planned ([#23](https://github.com/jimichi-org/jimichi/issues/23)) | message size classes ([#68](https://github.com/jimichi-org/jimichi/issues/68)), the series of the conversation topology ([#23](https://github.com/jimichi-org/jimichi/issues/23)) |
 | Partial compromise | how often a randomly drawn chain meets rogue nodes, computed and sampled by the choice rule of the testbed's echo client (`cmd/lab -set paths`); the client pins its exit to the mailbox, and its shares are in the pinned-exit table of block 3 ([EXPERIMENT](EXPERIMENT.md)); what one node knows of the route by its position, derived from the protocol; a lab test with real nodes that a node certified by another CA joins no chain; [cooperative views](#controlled-node-observations) from both suites ([#117](https://github.com/jimichi-org/jimichi/issues/117)) | keeping pairs of honest nodes busy and effects on surviving chains ([#125](https://github.com/jimichi-org/jimichi/issues/125)) |
-| Key material | `lab -set keymem`: cooperative exact-byte matching of three client circuit cell keys in exported Go Object payloads, `none` versus `all`, active and after Close; registered series measured ([results](#cooperative-key-memory-results), [EXPERIMENT](EXPERIMENT.md), block 4); `-target stretch`: what the password stretch leaves after a container is opened, under four policies, series recorded; its `all` includes runtime/secret, which the `all` of the registered series did not have ([#158](https://github.com/jimichi-org/jimichi/issues/158), EXPERIMENT, block 4); `-target e2e`: the plaintext of a record and the fetch capability in a `-peer` client, series planned ([#254](https://github.com/jimichi-org/jimichi/issues/254)) | external memory acquisition, disk/swap searches and other secrets, deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
+| Key material | `lab -set keymem`: cooperative exact-byte matching of three client circuit cell keys in exported Go Object payloads, `none` versus `all`, active and after Close; registered series measured ([results](#cooperative-key-memory-results), [EXPERIMENT](EXPERIMENT.md), block 4); `-target stretch`: what the password stretch leaves after a container is opened, under four policies, series recorded; its `all` includes runtime/secret, which the `all` of the registered series did not have ([#158](https://github.com/jimichi-org/jimichi/issues/158), EXPERIMENT, block 4); `-target e2e`: the plaintext of a record and the fetch capability in a `-peer` client, series measured ([results](#client-memory-results-plaintext-and-the-fetch-capability), [#254](https://github.com/jimichi-org/jimichi/issues/254)) | external memory acquisition, disk/swap searches and other secrets, deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
 | Client container | `lab -set vault`: whether the area the cover password does not open, or the whole file, tells a two-volume container from a one-volume one or from random bytes, with controls, a trace of file states and integrity cases; series measured on both suites ([results](#client-container-results), [EXPERIMENT](EXPERIMENT.md), block 5) | the cost of a guess on GPUs ([#161](https://github.com/jimichi-org/jimichi/issues/161)), filesystem traces ([#162](https://github.com/jimichi-org/jimichi/issues/162)) |
 | Forward secrecy | unit tests: a setup cell stops opening once the node releases the onion key it was built for | setup cells recorded by a neighbour attacked with keys taken from node memory, by the age of the recording, unmeasured and deferred beyond v0.4.0 ([#192](https://github.com/jimichi-org/jimichi/issues/192)) |
 | Cost | round-trip latency through the chain, the bandwidth multiplier of cover and padding; `lab -set perf` and `-set bench`: latency by hop count from one node, chain and node throughput at saturation, goodput per client, a setup at a node with one and two onion keys, layer operations by position, the cost of memory locking, GOST versus X25519; series measured ([results](#performance-results), [EXPERIMENT](EXPERIMENT.md), block 6) | the latency part of block 6 under a network profile ([EXPERIMENT](EXPERIMENT.md), "Network profiles") |
