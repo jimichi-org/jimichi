@@ -1792,8 +1792,8 @@ The measure secret (secmem.Secret over runtime/secret):
   after a replaced onion key is released and the ring closes. The collection follows the clock, not
   the traffic: otherwise the send times would show it. It erases what Secret allocated and nothing
   holds, gives no pages back to the kernel and does nothing without secret or zero. `-sweep-every 0`
-  turns it off, and the runtime of an idle node then collects by itself every two minutes. What the
-  collection adds to the send times has not been measured. The client and jimichi have no such timer.
+  turns it off, and the runtime of an idle node then collects by itself every two minutes. What is
+  known of its effect on the send times is in LIMITATIONS. The client and jimichi have no such timer.
 - A node, the client and jimichi refuse to start with secret in a build without the experiment and
   name the list to pass instead, the same measures without secret: `offheap,lock,dontdump,zero` for
   `all`, and with `lockall` at the end for the default of a node. The start line of a node says

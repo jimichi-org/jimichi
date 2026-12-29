@@ -2855,6 +2855,9 @@ Changed after this series ([#139](https://github.com/jimichi-org/jimichi/issues/
   that saw no collection where there should be one gives no row. The collection runs only in a lab
   built with the experiment: without it there is nothing to erase and it is not called. In the part
   latency one collection serves the nodes, the client and the load.
+- The nodes of the harness take up to 32 handshakes at once on both suites, so that runs stay comparable with
+  the recorded ones. The default of a deployed GOST node is lower (ARCHITECTURE, node limits), and flows that
+  arrive together could be refused under it.
 
 go test -bench covers key generation, key agreement,
 signing, verification, one AEAD layer of a cell, the transcript hash, the derivation of the hop

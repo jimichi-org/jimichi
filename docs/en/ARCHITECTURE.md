@@ -1824,8 +1824,8 @@ set to -1 itself.
 | write deadline, -write-timeout | 4 periods and at least 1 s; 5 s without own-clock sending | a peer that stops reading does not stall the sender |
 | idle circuit, -idle-timeout | 5 min | an abandoned circuit stops sending padding; the testbed client sends every 200 ms |
 | circuit lifetime, -circuit-lifetime | 24 h | bounds how long one set of circuit keys lives |
-| concurrent handshakes, -max-handshakes | 32 | more would only queue for the CPU |
-| concurrent handshakes from one address, -max-handshakes-per-source | an eighth of -max-handshakes and at least 1, so 4; also 4 when -max-handshakes is off | one address cannot hold every handshake slot |
+| concurrent handshakes, -max-handshakes | 32 on c25519, 8 on GOST | more would only queue for the CPU, and on GOST a handshake is dearer. 8 is the largest of the four numbers tried at which a GOST middle node on half a processor built every circuit that came at once from 8 addresses, not an exact limit ([LIMITATIONS](LIMITATIONS.md)) |
+| concurrent handshakes from one address, -max-handshakes-per-source | 4 on both suites, also 4 when -max-handshakes is off. On c25519 it is an eighth of -max-handshakes and at least 1; on GOST the same, but no less than 4 or half of -max-handshakes, whichever is smaller | one address cannot hold every handshake slot, and a preceding relay, which is one address for every circuit it forwards, does not get the single slot on GOST that an eighth would give |
 | open inbound links, -max-links | 512 | the memory of their circuits stays inside a 128 MiB pod |
 | links from one address, -max-links-per-source | 32 | one peer cannot take every slot; a preceding relay is one address for every circuit it forwards. The client holds one circuit, one per contact is planned ([#96](https://github.com/jimichi-org/jimichi/issues/96)) |
 | new links from one address, -source-link-rate, -source-link-burst | 10 per second, bursts of up to 50 | every link costs a key pair and an agreement |
@@ -3132,7 +3132,9 @@ is indistinguishable from it.
 - Once every -sweep-every, 10 s by default, and right after an onion key is released a node collects
   garbage, which erases what operations with keys left on the heap (CRYPTO, "Memory"). The period
   follows the clock of the node and does not depend on the traffic, and 0 turns it off. The start line
-  gives it as `sweep_every`.
+  gives it as `sweep_every`. As measured, the upper bound of what a collection every 10 s moves the p99 of
+  the lag of a frame by is 0.011 ms on c25519 and 0.007 ms on GOST. It bounds the p99 alone, and it does
+  not follow that a collection cannot be seen ([LIMITATIONS](LIMITATIONS.md)).
 - The clients use the Recreate strategy and the selector `{app: client, client: a|b}`; in
   deploy/base every pod is a new identity. A full deployment, protocol rollout, suite switch or
   rollback requires a complete stop barrier; per-Deployment Recreate does not replace it. make

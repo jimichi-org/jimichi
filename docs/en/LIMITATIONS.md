@@ -1103,9 +1103,12 @@ English | [Русский](../ru/LIMITATIONS.md)
   gaps). When issuance runs on a Windows host, the CA key stays in unlocked memory of a process
   without dump prevention while it issues.
 - The node limits (ARCHITECTURE) give one address at most 32 of the 512 links, 4 of the 32
-  concurrent handshakes, 10 new links per second after a burst of 50 and 0.2 setups per second
-  after a burst of 10; an IPv6 /64 counts as one address. The shared caps equal 16 per-address
-  shares of links and 8 of handshakes; once a shared cap is used up the node refuses new
+  concurrent handshakes on c25519 and 4 of the 8 on GOST, 10 new links per second after a burst of 50 and
+  0.2 setups per second after a burst of 10; an IPv6 /64 counts as one address. The shared caps equal 16
+  per-address shares of links, and of handshakes 8 on c25519 and 2 on GOST: there two addresses are enough
+  to hold every handshake slot. The share there is not below four because a preceding node is one address
+  for every circuit it forwards; a -max-handshakes-per-source below 4 leaves more slots to the others and
+  fewer to it. Once a shared cap is used up the node refuses new
   connections. This is a denial of service; each slot is held at most until its deadline (2 s
   for a handshake), the idle timeout or the circuit lifetime runs out. The info port gives one
   address 16 of 256 connections, again 16 shares: with all of them in use clients get no mirror,
@@ -1390,13 +1393,25 @@ English | [Русский](../ru/LIMITATIONS.md)
   without the measure. When many circuits come at once to a node with a small share of a processor, some
   handshakes may not fit into -handshake-timeout, and those circuits are not built, with Secret or without
   it; a burst of setups from several addresses does that to honest circuits too. The default
-  -max-handshakes, 32, is the same for both suites and was chosen before the longer number, the envelope and
-  Secret. How many handshakes at once such a node bears has not been measured; a lower -max-handshakes or
-  more processor helps.
+  -max-handshakes is therefore 8 on GOST and stays 32 on c25519; a number set by the flag wins on both. The
+  measurement behind the 8:
+  - a GOST middle node with Secret on half a processor, circuits coming at once from 8 addresses, 10 runs
+    for each number. At 8 every run built every circuit, at 16, 24 and 32 every run lost some; at 32 a node
+    without Secret lost some in every run too;
+  - 8 is the largest passing number of these four and not an exact limit: nothing between 8 and 16 was
+    tried;
+  - the node ran without lockall and without the sandbox. The measurement says nothing about a smaller share
+    of a processor, another processor, or many circuits from one address;
+  - over the limit a node refuses the connection at once, and its circuit is not built either. With more
+    processor -max-handshakes can be raised.
 - The collection of -sweep-every, on by default in a node, stops every link of the node for a moment at
-  the same time. Its period does not depend on the traffic, but how far it moves the send times of the
-  cells has not been measured, so an observer of the wire may be able to see it. `-sweep-every 0` turns it
-  off, and the copies then live up to two minutes on an idle node.
+  the same time. Its period does not depend on the traffic. Its effect is bounded only for the p99 of the lag
+  of a frame, that is of how far the gap between frames departs from the period: 10 pairs of runs of a minute,
+  with a collection every 10 s and without. The upper bound of the interval of the median difference is
+  0.011 ms on c25519 and 0.007 ms on GOST, against a threshold of 1 ms set before the measurement. It bounds
+  the p99 and nothing else: a collection touches a small share of the frames, and the p99 does not show a
+  short stop. An observer of the wire may be able to see it by the rare gaps. `-sweep-every 0` turns it off,
+  and the copies then live up to two minutes on an idle node.
 - The route is not a key, and secret covers only a part of it. In a node the address of the next node
   passes from the opened setup layer to the roster lookup and the dial, which run outside Secret, and
   the network packages keep copies of it on the heap. In a client the whole route lies as strings in
