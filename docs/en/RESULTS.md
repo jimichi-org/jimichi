@@ -317,15 +317,18 @@ The Wilson interval at level 0.95 for one cell: 0 of 30 [0, 0.114], 16 [0.361, 0
 | H3, S | holds: `fetch` above zero at the first three endpoints; the bodies 0 of 30 at `closed-gc`, while `body_in` under none in R2 at the same endpoint is 30 on c25519 and 16 on GOST |
 | H4, all | not refuted: the same zeroes as under Z, the same upper bound |
 
-What H1 and H3 call possible cannot be refuted, so it does not count as a confirmation. The wording changed
-before the series, after the first trial run (2026-12-23, 16 processes per suite):
+What H1 and H3 call possible cannot be refuted, so it does not count as a confirmation. Trial runs of
+16 to 60 processes per suite came before the series, on 2026-12-23 and 2026-12-28. The earliest had no
+`closed-gc` endpoint, and in those kept none of the three features shows under Z or `all`. The wording
+changed before the series, but after the earliest trial runs:
+- on 2026-12-23 `closed-gc` was added with its part of H1-H4, and `fetch` under Z and `all` went from possible
+  (under `all` only on GOST) to zero, since the QueueID hash no longer keeps a copy of its input;
 - H2 and H4 were narrowed on 2026-12-23: `fetch` at `exchanged` stopped being decisive. It is 0 of 30 there too;
 - H1 and H3 were made more precise on 2026-12-24, when the outbox moved to secmem, which under none lies on the
   heap: the caveat of H1 covers `body_out` too, and H3 compares with none by `body_in` alone. Under none in R2 at
   `closed-gc` both bodies are found.
 
-So the earlier wording has the same outcome. Five more trial runs of the same size on 2026-12-28 changed no
-hypothesis.
+So the earlier wordings have the same outcome. The trial runs of 2026-12-28 changed no hypothesis.
 
 What follows:
 - the measure secret alone is not enough for F: copies stay after the close and after a forced collection

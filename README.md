@@ -162,7 +162,7 @@ Relay clocks are a setting, so that their price can be measured. The full list i
 
 | Read | To learn |
 |---|---|
-| [RESULTS](docs/en/RESULTS.md) | every series with its bounds: [the attack](docs/en/RESULTS.md#results), [network profiles](docs/en/RESULTS.md#network-profile-results), [timing mark](docs/en/RESULTS.md#timing-mark-results), [key memory](docs/en/RESULTS.md#cooperative-key-memory-results), [node observations](docs/en/RESULTS.md#controlled-node-observations), [client container](docs/en/RESULTS.md#client-container-results), [performance](docs/en/RESULTS.md#performance-results); [how to reproduce](docs/en/RESULTS.md#reproduce) |
+| [RESULTS](docs/en/RESULTS.md) | every series with its bounds: [the attack](docs/en/RESULTS.md#results), [network profiles](docs/en/RESULTS.md#network-profile-results), [timing mark](docs/en/RESULTS.md#timing-mark-results), [key memory](docs/en/RESULTS.md#cooperative-key-memory-results), [password stretch](docs/en/RESULTS.md#password-stretch-results), [client memory](docs/en/RESULTS.md#client-memory-results-plaintext-and-the-fetch-capability), [node observations](docs/en/RESULTS.md#controlled-node-observations), [client container](docs/en/RESULTS.md#client-container-results), [performance](docs/en/RESULTS.md#performance-results); [how to reproduce](docs/en/RESULTS.md#reproduce) |
 | [ARCHITECTURE](docs/en/ARCHITECTURE.md) | components, cell format, how a chain is built, [package layout](docs/en/ARCHITECTURE.md#package-layout) |
 | [PROTOCOL](docs/en/PROTOCOL.md) | the wire formats byte by byte, states, refusals, test vectors |
 | [THREAT_MODEL](docs/en/THREAT_MODEL.md) | assets, adversaries, deniability |

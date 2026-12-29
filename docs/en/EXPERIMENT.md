@@ -2508,7 +2508,7 @@ Metric: the share of evaluated trials with a match, as in the stretch target, by
 endpoint, view and feature, with the Wilson interval at level 0.95 (`wilson_low` and `wilson_high` in
 summary.json, null without evaluated trials); descriptive, no p-values.
 
-Hypotheses, stated from the code before the series; the wording was refined after a trial run, also before the
+Hypotheses, stated from the code before the series; the wording changed after trial runs, also before the
 series ([RESULTS](RESULTS.md#client-memory-results-plaintext-and-the-fetch-capability)):
 - H1: none: at the first three endpoints all three features above zero in both views; `fetch` and
   `body_out` with the caveat above. At `closed-gc` they are possible in R2: a collection does not erase what it frees.
