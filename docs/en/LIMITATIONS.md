@@ -1107,7 +1107,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   burst of 10; an IPv6 /64 counts as one address. The shared caps equal 16 per-address shares of links and
   8 of the 32 connections before the end of their handshake, on both suites. Of these a GOST node works on
   8 at once, counted from the whole first message, and that is two shares: first messages from two
-  addresses may take them all, though each only for as long as the node works on it, and a silent
+  addresses may take them all. Each does so only for as long as the node works on it, but the next ones may
+  follow at once within the link rate of an address, so the places can stay taken; a silent
   connection takes none. The share is not below four because a preceding node is one address for every
   circuit it forwards; a -max-handshakes-per-source below 4 leaves more places to the others and fewer to
   it. Once a shared cap is used up the node refuses new connections. This is a denial of service; each
@@ -1396,7 +1397,7 @@ English | [Русский](../ru/LIMITATIONS.md)
   (-handshake-timeout, -setup-timeout), and those circuits are not built, with Secret or without it; a
   burst of setups from several addresses does that to honest circuits too. The default -max-handshakes is
   therefore 8 on GOST and stays 32 on c25519; a number set by the flag wins on both. The 8 was chosen by
-  trial:
+  trial, 10 runs for each number, on revision 4e25e74:
   - a GOST middle node with Secret on half a processor and a burst of circuits from 8 addresses, as many
     circuits as its -max-handshakes. At 8, one circuit from each address, all were built; at every larger
     number tried some were lost, and at the largest a node without Secret lost some too;
@@ -1404,6 +1405,9 @@ English | [Русский](../ru/LIMITATIONS.md)
     tried;
   - the node ran without lockall and without the sandbox. The trial says nothing about a smaller share
     of a processor, another processor, or many circuits from one address;
+  - in that revision the default was still 32 on both suites, one address had an eighth of the limit on GOST
+    too, and the limit counted a connection from its acceptance; now it counts from the whole first message.
+    The rest of the node code was the same when the default changed, and the trial never went over the limit;
   - over the limit a node closes a connection as soon as its first message is whole, and its circuit is
     not built either. With more processor -max-handshakes can be raised.
 - The collection of -sweep-every, on by default in a node, stops every link of the node for a moment at
@@ -1411,9 +1415,10 @@ English | [Русский](../ru/LIMITATIONS.md)
   setups and handshakes since the last collection. The stop may therefore tell an observer of one link how
   busy the node is with setups on the others, which is its load and not a link between flows.
   - The effect is bounded only for the p99 of the lag of a frame, that is of how far the gap between frames
-    departs from the period. Over pairs of runs with the collection and without it, the upper bound of the
-    interval of the median difference, at level 0.95 by order statistics, stayed below the threshold of
-    1 ms set before the measurement, on both suites.
+    departs from the period. Over 10 pairs of runs of a minute on each suite, with the collection and
+    without it, the upper bound of the interval of the median difference, at level 0.95 by order statistics,
+    stayed below the threshold of 1 ms set before the measurement, on both suites. The revision is the one
+    of the trial above, 4e25e74.
   - The conditions: 64 circuits, a period of 190 ms, a collection every 10 s, one host, no CPU limit,
     without lockall and the sandbox, and no setup inside the measured window. The measurement says nothing
     about a node with a small share of a processor, with more circuits or with setups under way.
