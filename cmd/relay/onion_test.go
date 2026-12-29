@@ -36,6 +36,11 @@ func (f *fixture) rotating(t *testing.T, every time.Duration) *relay.OnionRing {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return f.rotatingFrom(t, every, priv, pub)
+}
+
+func (f *fixture) rotatingFrom(t *testing.T, every time.Duration, priv *secmem.Buffer, pub []byte) *relay.OnionRing {
+	t.Helper()
 	ring, err := relay.NewOnionRing(f.p, priv, pub, 0)
 	if err != nil {
 		t.Fatal(err)

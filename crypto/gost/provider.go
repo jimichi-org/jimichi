@@ -60,19 +60,32 @@ func (p *Provider) noiseBuffer(size int) (*secmem.Buffer, error) {
 }
 
 func (p *Provider) NoiseDH(priv *secmem.Buffer, peerPub []byte) (*secmem.Buffer, error) {
-	if priv == nil || len(priv.Bytes()) != curve().PointSize() {
+	c := curve()
+	if priv == nil || priv.Len() != c.PointSize() {
 		return nil, jcrypto.ErrBadKeySize
 	}
-	kek, err := vko(curve(), priv.Bytes(), peerPub, []byte{1, 0, 0, 0, 0, 0, 0, 0})
-	if err != nil {
-		return nil, err
-	}
-	defer secmem.Zero(kek[:cap(kek)])
 	out, err := p.noiseBuffer(keySize)
 	if err != nil {
 		return nil, err
 	}
-	copy(out.Bytes(), kek)
+	secmem.Secret(func() {
+		kek, e := vko(c, priv.Bytes(), peerPub, []byte{1, 0, 0, 0, 0, 0, 0, 0})
+		if e != nil {
+			err = e
+			return
+		}
+		copy(out.Bytes(), kek)
+		secmem.Zero(kek[:cap(kek)])
+	})
+	return made(out, err)
+}
+
+// out once it is filled; after an error it is released
+func made(out *secmem.Buffer, err error) (*secmem.Buffer, error) {
+	if err != nil {
+		out.Release()
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -103,32 +116,46 @@ func (p *Provider) GenerateSigning() (*secmem.Buffer, []byte, error) {
 // rejection sampling keeps the scalar exactly uniform below q; with q just
 // above 2^254 about one draw in four is kept
 func generate(c *gost3410.Curve) (*secmem.Buffer, []byte, error) {
-	size := c.PointSize()
-	priv, err := secmem.New(size)
+	priv, err := secmem.New(c.PointSize())
 	if err != nil {
 		return nil, nil, err
 	}
-	for {
-		if _, err := io.ReadFull(rand.Reader, priv.Bytes()); err != nil {
-			priv.Release()
-			return nil, nil, fmt.Errorf("gost: read random: %w", err)
+	pub := make([]byte, 2*c.PointSize())
+	secmem.Secret(func() {
+		if err = drawScalar(c.Q, priv.Bytes()); err == nil {
+			err = publicOf(c, priv.Bytes(), pub)
 		}
-		if scalarInRange(c.Q, priv.Bytes()) {
-			break
-		}
-	}
-	prv, err := gost3410.NewPrivateKey(c, priv.Bytes())
+	})
 	if err != nil {
 		priv.Release()
-		return nil, nil, fmt.Errorf("gost: private key: %w", err)
+		return nil, nil, err
+	}
+	return priv, pub, nil
+}
+
+func drawScalar(q *big.Int, dst []byte) error {
+	for {
+		if _, err := io.ReadFull(rand.Reader, dst); err != nil {
+			return fmt.Errorf("gost: read random: %w", err)
+		}
+		if scalarInRange(q, dst) {
+			return nil
+		}
+	}
+}
+
+func publicOf(c *gost3410.Curve, priv, pub []byte) error {
+	prv, err := gost3410.NewPrivateKey(c, priv)
+	if err != nil {
+		return fmt.Errorf("gost: private key: %w", err)
 	}
 	defer wipe(prv.Key)
-	pub, err := prv.PublicKey()
+	k, err := prv.PublicKey()
 	if err != nil {
-		priv.Release()
-		return nil, nil, fmt.Errorf("gost: public key: %w", err)
+		return fmt.Errorf("gost: public key: %w", err)
 	}
-	return priv, pub.Raw(), nil
+	copy(pub, k.Raw())
+	return nil
 }
 
 // with about every second candidate taken, all of them refused has
@@ -138,11 +165,7 @@ const pairDraws = 128
 // candidate i is KDF(secret, label, th || u8(i)): one KDF state for the whole
 // call, the number in the seed as TLSTREE and ESPTREE number their keys
 func (p *Provider) DerivePair(secret *secmem.Buffer, ctx jcrypto.Context) (*secmem.Buffer, []byte, error) {
-	var s []byte
-	if secret != nil {
-		s = secret.Bytes()
-	}
-	if len(s) != keySize {
+	if secret == nil || secret.Len() != keySize {
 		return nil, nil, jcrypto.ErrBadKeySize
 	}
 	if !p.owns(ctx) {
@@ -157,23 +180,17 @@ func (p *Provider) DerivePair(secret *secmem.Buffer, ctx jcrypto.Context) (*secm
 	if err != nil {
 		return nil, nil, err
 	}
-	err = pickScalar(c.Q, priv.Bytes(), drawFrom(pairKDF(s), label, append(ctx.Sum(), 0)))
+	pub, seed := make([]byte, 2*c.PointSize()), append(ctx.Sum(), 0)
+	secmem.Secret(func() {
+		if err = pickScalar(c.Q, priv.Bytes(), drawFrom(pairKDF(secret.Bytes()), label, seed)); err == nil {
+			err = publicOf(c, priv.Bytes(), pub)
+		}
+	})
 	if err != nil {
 		priv.Release()
 		return nil, nil, err
 	}
-	prv, err := gost3410.NewPrivateKey(c, priv.Bytes())
-	if err != nil {
-		priv.Release()
-		return nil, nil, fmt.Errorf("gost: private key: %w", err)
-	}
-	defer wipe(prv.Key)
-	pub, err := prv.PublicKey()
-	if err != nil {
-		priv.Release()
-		return nil, nil, fmt.Errorf("gost: public key: %w", err)
-	}
-	return priv, pub.Raw(), nil
+	return priv, pub, nil
 }
 
 type deriver interface {
@@ -230,21 +247,23 @@ func (p *Provider) Agree(priv *secmem.Buffer, peerPub []byte, ctx jcrypto.Contex
 	if err != nil {
 		return nil, err
 	}
-	th := ctx.Sum()
-	kek, err := vko(c, priv.Bytes(), peerPub, th[:ukmSize])
-	if err != nil {
-		return nil, err
-	}
-	// the library hashes the shared point into the front of the same array, so
-	// the tail still holds half of it
-	defer secmem.Zero(kek[:cap(kek)])
-
 	out, err := secmem.New(keySize)
 	if err != nil {
 		return nil, err
 	}
-	derive(out.Bytes(), kek, label, th)
-	return out, nil
+	th := ctx.Sum()
+	secmem.Secret(func() {
+		kek, e := vko(c, priv.Bytes(), peerPub, th[:ukmSize])
+		if e != nil {
+			err = e
+			return
+		}
+		derive(out.Bytes(), kek, label, th)
+		// the library hashes the shared point into the front of the same array,
+		// so the tail still holds half of it
+		secmem.Zero(kek[:cap(kek)])
+	})
+	return made(out, err)
 }
 
 // the same KDF with the second secret in the seed position, after the
@@ -265,14 +284,16 @@ func (p *Provider) MixKey(chain, secret *secmem.Buffer, ctx jcrypto.Context) (*s
 		return nil, err
 	}
 	defer seed.Release()
-	copy(seed.Bytes(), ctx.Sum())
-	copy(seed.Bytes()[jcrypto.ContextSize:], secret.Bytes())
-
 	out, err := secmem.New(keySize)
 	if err != nil {
 		return nil, err
 	}
-	derive(out.Bytes(), chain.Bytes(), label, seed.Bytes())
+	th := ctx.Sum()
+	secmem.Secret(func() {
+		copy(seed.Bytes(), th)
+		copy(seed.Bytes()[jcrypto.ContextSize:], secret.Bytes())
+		derive(out.Bytes(), chain.Bytes(), label, seed.Bytes())
+	})
 	return out, nil
 }
 
@@ -395,7 +416,8 @@ func (p *Provider) DeriveKey(secret *secmem.Buffer, purpose string, ctx jcrypto.
 	if err != nil {
 		return nil, err
 	}
-	derive(out.Bytes(), secret.Bytes(), label, ctx.Sum())
+	th := ctx.Sum()
+	secmem.Secret(func() { derive(out.Bytes(), secret.Bytes(), label, th) })
 	return out, nil
 }
 
@@ -411,18 +433,29 @@ func (p *Provider) NewAEAD(key *secmem.Buffer) (jcrypto.AEAD, error) {
 	if key == nil || key.Len() != keySize {
 		return nil, jcrypto.ErrBadKeySize
 	}
-	block, err := kuznyechik.NewCipher(key.Bytes())
+	a := new(aead)
+	var err error
+	secmem.Secret(func() { err = a.init(key.Bytes()) })
 	if err != nil {
-		return nil, jcrypto.ErrBadKeySize
+		return nil, err
+	}
+	return a, nil
+}
+
+func (a *aead) init(key []byte) error {
+	block, err := kuznyechik.NewCipher(key)
+	if err != nil {
+		return jcrypto.ErrBadKeySize
 	}
 	inner, err := mgm.NewMGM(block, tagSize)
 	if err != nil {
 		if secmem.CurrentPolicy().Zero {
 			block.Reset()
 		}
-		return nil, fmt.Errorf("gost: new aead: %w", err)
+		return fmt.Errorf("gost: new aead: %w", err)
 	}
-	return &aead{inner: inner, block: block}, nil
+	a.inner, a.block = inner, block
+	return nil
 }
 
 func (p *Provider) Sign(priv *secmem.Buffer, msg []byte) ([]byte, error) {
@@ -430,18 +463,29 @@ func (p *Provider) Sign(priv *secmem.Buffer, msg []byte) ([]byte, error) {
 	if priv == nil || priv.Len() != c.PointSize() {
 		return nil, jcrypto.ErrBadKeySize
 	}
-	prv, err := gost3410.NewPrivateKey(c, priv.Bytes())
+	sig := make([]byte, 2*c.PointSize())
+	var err error
+	secmem.Secret(func() { err = sign(c, priv.Bytes(), msg, sig) })
 	if err != nil {
-		return nil, fmt.Errorf("gost: private key: %w", err)
+		return nil, err
+	}
+	return sig, nil
+}
+
+func sign(c *gost3410.Curve, priv, msg, sig []byte) error {
+	prv, err := gost3410.NewPrivateKey(c, priv)
+	if err != nil {
+		return fmt.Errorf("gost: private key: %w", err)
 	}
 	defer wipe(prv.Key)
 	// the digest goes in in gogost's byte order; nothing outside this system
 	// verifies these signatures, so interoperability is not claimed
-	sig, err := prv.SignDigest(streebog(msg), rand.Reader)
+	out, err := prv.SignDigest(streebog(msg), rand.Reader)
 	if err != nil {
-		return nil, fmt.Errorf("gost: sign: %w", err)
+		return fmt.Errorf("gost: sign: %w", err)
 	}
-	return sig, nil
+	copy(sig, out)
+	return nil
 }
 
 func (p *Provider) Verify(pub, msg, sig []byte) bool {

@@ -101,8 +101,8 @@ func TestSpreadKeepsDeadFrames(t *testing.T) {
 	release := Spread(func() { leave(s) })
 	n := count(t, s)
 	release()
-	if n < 9*spreadDepths {
-		t.Fatalf("%d pieces on %d stacks, want 9 on each", n, spreadDepths)
+	if n < 9*Depths {
+		t.Fatalf("%d pieces on %d stacks, want 9 on each", n, Depths)
 	}
 }
 

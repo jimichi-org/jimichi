@@ -2,9 +2,12 @@ package c25519
 
 import (
 	"bytes"
+	"crypto/mlkem"
+	"crypto/rand"
 	"errors"
 	"go/ast"
 	"go/types"
+	"io"
 	"strings"
 	"testing"
 
@@ -121,9 +124,105 @@ func TestKeyMaterialFlow(t *testing.T) {
 			})
 		}
 	}
-	// GenerateEphemeral, Agree and DerivePair
-	if calls < 3 {
-		t.Fatalf("%d calls of curve25519.X25519 found, want 3 or more", calls)
+	// agree and publicOf
+	if calls < 2 {
+		t.Fatalf("%d calls of curve25519.X25519 found, want 2 or more", calls)
+	}
+}
+
+// every method that reads or makes a key buffer reads it and calls its
+// libraries inside secmem.Secret alone. PasswordKey has a Secret of its own
+// with the freed memory returned after it, checked above; NoiseKDF2 is
+// noisekdf.Pair, checked there
+func TestKeyWorkRunsUnderSecret(t *testing.T) {
+	methods := srccheck.KeyMethods(srccheck.Files(t, "."))
+	names := make(map[string]bool)
+	for _, fn := range methods {
+		names[fn.Name.Name] = true
+		if fn.Name.Name == "PasswordKey" {
+			continue
+		}
+		if why := srccheck.OutsideSecret(fn, "noisekdf.Pair"); why != "" {
+			t.Error(why)
+		}
+	}
+	for _, name := range []string{"GenerateEphemeral", "NoiseDH", "NoiseKDF2", "Agree", "MixKey", "DeriveKey", "DerivePair", "GenerateKEM",
+		"Encapsulate", "Decapsulate", "GenerateSigning", "Sign", "NewAEAD", "PasswordKey"} {
+		if !names[name] {
+			t.Errorf("%s was not checked", name)
+		}
+	}
+}
+
+type secretReader struct {
+	r    io.Reader
+	seen []bool
+}
+
+func (s *secretReader) Read(b []byte) (int, error) {
+	s.seen = append(s.seen, secmem.SecretActive())
+	return s.r.Read(b)
+}
+
+// where a test can stand in for a library call: the randomness of every
+// private key, the KEM and the layout check of the cipher all see Secret on
+// when the policy has it and the build can erase, and off when it has not
+func TestLibraryCallsSeeSecret(t *testing.T) {
+	origRand, origLayout, origNew, origEnc, origDec := rand.Reader, aeadLayout, newKEMKey, kemEncapsulate, kemDecapsulate
+	t.Cleanup(func() {
+		rand.Reader, aeadLayout, newKEMKey, kemEncapsulate, kemDecapsulate = origRand, origLayout, origNew, origEnc, origDec
+	})
+	for _, on := range []bool{true, false} {
+		pol := secmem.Protected
+		pol.Secret = on
+		setPolicy(t, pol)
+		r := &secretReader{r: origRand}
+		see := func() { r.seen = append(r.seen, secmem.SecretActive()) }
+		rand.Reader = r
+		aeadLayout = func() bool { see(); return origLayout() }
+		newKEMKey = func(seed []byte) (*mlkem.DecapsulationKey1024, error) { see(); return origNew(seed) }
+		kemEncapsulate = func(ek *mlkem.EncapsulationKey1024) ([]byte, []byte) { see(); return origEnc(ek) }
+		kemDecapsulate = func(k *mlkem.DecapsulationKey1024, ct []byte) ([]byte, error) { see(); return origDec(k, ct) }
+
+		p := New()
+		priv, _, err := p.GenerateEphemeral()
+		if err != nil {
+			t.Fatal(err)
+		}
+		signing, _, err := p.GenerateSigning()
+		if err != nil {
+			t.Fatal(err)
+		}
+		kem, pub, err := p.GenerateKEM()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent, ct, err := p.Encapsulate(pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := p.Decapsulate(kem, ct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := p.NewAEAD(priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Destroy()
+		for _, b := range []*secmem.Buffer{priv, signing, kem, sent, got} {
+			b.Release()
+		}
+		// three draws, two expansions of a KEM key, one encapsulation, one
+		// decapsulation and one layout check
+		if len(r.seen) != 8 {
+			t.Fatalf("%d calls seen, want 8", len(r.seen))
+		}
+		for i, active := range r.seen {
+			if active != (on && secmem.SecretAvailable()) {
+				t.Fatalf("with secret %v call %d ran under Secret: %v", on, i, active)
+			}
+		}
 	}
 }
 

@@ -22,6 +22,11 @@ type ChildConfig struct {
 	// "none" or "mlkem1024"; empty is the classical link
 	LinkKEM string `json:"link_kem"`
 	CPUs    []int  `json:"cpus"`
+	// the tick of its relay; zero forwards at once
+	Period time.Duration `json:"period_ns"`
+	// how often it sweeps, as -sweep-every of a relay; zero never. Under a level
+	// without secret, or on a build that cannot erase, a sweep does nothing
+	SweepEvery time.Duration `json:"sweep_ns"`
 	// working directory of the child; empty keeps the parent's
 	Dir string `json:"-"`
 }
@@ -49,6 +54,10 @@ type Snapshot struct {
 	MonoNs     int64
 	AffinityOK bool
 	GOMAXPROCS int
+	// collections its code asked for, the sweeps, since it started, and the
+	// longest pause of any collection
+	Forced       uint64
+	GCPauseMaxNs int64
 }
 
 // the columns of /proc/stat; Idle and Iowait come from the nohz clocks of a

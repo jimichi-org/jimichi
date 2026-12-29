@@ -13,7 +13,7 @@ TOTAL="${TOTAL:-602m}"
 BALLAST="${BALLAST:-256m}"
 
 mkdir -p bin
-CGO_ENABLED=0 GOOS=linux GOEXPERIMENT= go build -trimpath -o bin/swapcheck-relay ./cmd/relay
+CGO_ENABLED=0 GOOS=linux GOEXPERIMENT=runtimesecret go build -trimpath -o bin/swapcheck-relay ./cmd/relay
 
 # sets swap to the KiB of the relay in swap after the ballast, and ballast to
 # its exit code; tail holds its input, one line without an end, in memory

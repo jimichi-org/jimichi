@@ -295,8 +295,8 @@ assert_suite_pods() {
       printf '%s\n' "$logs" | grep -E "relay listening on .* suite=$SUITE, link_kem=$link_kem," >/dev/null || {
         echo "Pod/$pod startup log does not identify suite=$SUITE with link_kem=$link_kem" >&2; return 1;
       }
-      printf '%s\n' "$logs" | grep -E "relay listening on .* lockall=on," >/dev/null || {
-        echo "Pod/$pod startup log does not say lockall=on" >&2; return 1;
+      printf '%s\n' "$logs" | grep -E "relay listening on .* lockall=on, secret=on," >/dev/null || {
+        echo "Pod/$pod startup log does not say lockall=on, secret=on" >&2; return 1;
       }
     fi
   done

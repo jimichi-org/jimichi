@@ -66,8 +66,12 @@ type Config struct {
 	// does not count
 	IdleTimeout     time.Duration
 	CircuitLifetime time.Duration
-	MaxHandshakes   int
-	// zero picks an eighth of MaxHandshakes, at least one
+	// handshakes past their first message; connections that have not sent it are
+	// held to the same number or to 32, whichever is larger. Zero picks the
+	// default of the suite
+	MaxHandshakes int
+	// zero picks an eighth of MaxHandshakes, at least one, and on GOST at least
+	// four where that is no more than half of it
 	MaxHandshakesPerSource int
 	MaxLinks               int
 	MaxLinksPerSource      int
@@ -121,6 +125,7 @@ type Relay struct {
 	owners      map[*link.Conn]uint64
 	conns       map[net.Conn]struct{}
 	inbound     int
+	arriving    int
 	handshaking int
 	sources     map[netip.Addr]*source
 	sourceCap   int
@@ -432,17 +437,19 @@ func (r *Relay) handle(conn net.Conn, src netip.Addr) {
 	// nothing and frees the slot of a silent one early
 	if r.lim.handshake > 0 {
 		if err := conn.SetDeadline(time.Now().Add(r.lim.handshake)); err != nil {
-			r.handshakeDone(src)
+			r.handshakeDone(src, false)
 			r.stats.timeout(err)
 			return
 		}
 	}
+	begun := false
 	lc, err := link.AcceptWithConfig(conn, r.cfg.Provider, link.AcceptConfig{
 		Local: link.Local{StaticPriv: r.cfg.StaticPriv, StaticPub: r.cfg.StaticPub, Identity: r.cfg.Identity, Addr: r.cfg.Addr},
 		Peers: r.cfg.Peers, AllowAnonymous: r.cfg.AllowAnonymous, KEM: r.cfg.LinkKEM,
 		Replays: r.replays,
+		Admit:   func() bool { begun = r.beginHandshake(); return begun },
 	})
-	r.handshakeDone(src)
+	r.handshakeDone(src, begun)
 	if err != nil {
 		if errors.Is(err, link.ErrLocal) {
 			r.stats.add(&r.stats.FailedLocal)

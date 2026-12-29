@@ -52,6 +52,9 @@ type AcceptConfig struct {
 	KEM            KEM
 	// nil answers a copy of a first message like the message itself
 	Replays *Replays
+	// asked once the first message is whole and before any work on it; false
+	// ends the handshake, nil lets every one through
+	Admit func() bool
 }
 
 type DialConfig struct {
@@ -192,6 +195,9 @@ func AcceptWithConfig(raw net.Conn, p jcrypto.CryptoProvider, cfg AcceptConfig) 
 	flight, err := readFlight(raw)
 	if err != nil {
 		return nil, handshakeError(err)
+	}
+	if cfg.Admit != nil && !cfg.Admit() {
+		return nil, ErrHandshake
 	}
 	mode, header, message, err := openFlight(p, f, cfg, flight)
 	if err != nil {

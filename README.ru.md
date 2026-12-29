@@ -139,7 +139,7 @@ bash scripts/sweep.sh -set paced -flows 10 -duration 30s -repeats 3 -bins 10ms,1
 
 `bash scripts/swapcheck.sh` показывает разницу на одном узле; для него swap, наоборот, нужен.
 
-Вне контейнера узел и клиент собираются с `CGO_ENABLED=0`, иначе песочница (`-sandbox strict`) не даст им стартовать.
+Вне контейнера узел и клиент собираются с `CGO_ENABLED=0 GOEXPERIMENT=runtimesecret`: без первого им не даст стартовать песочница (`-sandbox strict`), без второго `-keymem all`.
 
 <a id="состояние"></a>
 

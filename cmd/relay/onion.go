@@ -106,8 +106,8 @@ func newOnionKeys(ring *relay.OnionRing, every, ttl time.Duration, lock bool, no
 	return &onionKeys{ring: ring, every: every, grace: ttl + pki.Skew, lock: lock, rotateAt: after(now, every)}
 }
 
-// the new key, the one-time key of its pair check and the two secrets the check
-// compares
+// the new key and its pair check: the one-time key, the first secret and, on
+// gost, the random multiple; then the two secrets and the multiple
 const rotationPages = 4
 
 // best effort: without the pages the next key is made all the same
@@ -130,6 +130,9 @@ func (n *node) closeOnion() {
 	n.onion.letGo()
 	n.mu.Unlock()
 	n.onion.ring.Close()
+	if n.sweep != nil {
+		n.sweep()
+	}
 }
 
 func (n *node) onionEpoch() uint32 {
@@ -160,18 +163,28 @@ func (n *node) keepOnion(stop <-chan struct{}) {
 	}
 }
 
+// the sweep waits for mu to be free: a collection under it would hold up
+// whoever asks for the state of the node
 func (n *node) rotateIfDue() {
+	if n.turnOnion() && n.sweep != nil {
+		n.sweep()
+	}
+}
+
+// whether a replaced key was released
+func (n *node) turnOnion() (retired bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	o := n.onion
 	if o.closed {
-		return
+		return false
 	}
 	now := n.now()
 	// the release comes first, so a host that slept through both moments does
 	// not carry the replaced key into another period
 	if o.retireAt.pending() && o.retireAt.passed(now) {
 		o.ring.Retire()
+		retired = true
 		o.retireAt = deadline{}
 		if o.reserve == nil {
 			o.hold()
@@ -180,7 +193,7 @@ func (n *node) rotateIfDue() {
 	// the ring holds two keys: a rotation that came before the release would
 	// free the replaced key while descriptors naming it are still accepted
 	if !o.rotateAt.passed(now) || o.retireAt.pending() {
-		return
+		return retired
 	}
 	epoch, err := n.rotate()
 	if err != nil {
@@ -189,7 +202,7 @@ func (n *node) rotateIfDue() {
 			o.failed = cause
 			n.logger.Printf("onion key rotation: %s", cause)
 		}
-		return
+		return retired
 	}
 	o.failed = ""
 	o.rotateAt = after(now, o.every)
@@ -211,6 +224,7 @@ func (n *node) rotateIfDue() {
 	if err := n.publishOnion(now); err != nil {
 		n.logger.Printf("descriptor after the rotation: %v", err)
 	}
+	return retired
 }
 
 func (n *node) rotate() (uint32, error) {

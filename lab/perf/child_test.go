@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"runtime"
+	"runtime/metrics"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/cputime"
 )
@@ -51,6 +54,49 @@ func TestChildServesAChainOfOneNode(t *testing.T) {
 	}
 	if after.MonoNs <= before.MonoNs || final.MonoNs < after.MonoNs || after.CPUNs < before.CPUNs {
 		t.Fatalf("clocks %d, %d, %d and cpu %d, %d: want growth", before.MonoNs, after.MonoNs, final.MonoNs, before.CPUNs, after.CPUNs)
+	}
+}
+
+// the child sweeps by its own clock with no circuit at all, and does not with
+// the period at zero or where the build cannot erase; it takes no negative one
+func TestChildSweeps(t *testing.T) {
+	for _, every := range []time.Duration{10 * time.Millisecond, 0} {
+		child, err := Spawn(context.Background(), ChildConfig{Suite: jcrypto.SuiteC25519, KeyMem: "nolock", SweepEvery: every, Dir: t.TempDir()})
+		if err != nil {
+			t.Fatalf("Spawn: %v", err)
+		}
+		defer child.Kill()
+		time.Sleep(500 * time.Millisecond)
+		s, err := child.Close()
+		if err != nil {
+			t.Fatalf("Close: %v; %s", err, child.Stderr())
+		}
+		if want := every > 0 && secmem.SecretAvailable(); (s.Forced > 1) != want || want && s.GCPauseMaxNs <= 0 {
+			t.Fatalf("sweep every %v: %d forced collections, longest pause %d ns, want sweeps: %v", every, s.Forced, s.GCPauseMaxNs, want)
+		}
+	}
+	if c, err := Spawn(context.Background(), ChildConfig{Suite: jcrypto.SuiteC25519, KeyMem: "nolock", SweepEvery: -1}); err == nil {
+		c.Kill()
+		t.Fatal("a negative period accepted")
+	}
+}
+
+// edges 0, 1, 2 and 4 s with 5, 3 and 0 values: the highest bucket in use is
+// [1, 2), so 2 s; with one value in a last bucket [2, +Inf) its lower edge, 2 s;
+// nothing gives 0
+func TestTopOfHistogram(t *testing.T) {
+	for _, c := range []struct {
+		counts  []uint64
+		buckets []float64
+		want    time.Duration
+	}{
+		{[]uint64{5, 3, 0}, []float64{0, 1, 2, 4}, 2 * time.Second},
+		{[]uint64{0, 0, 1}, []float64{0, 1, 2, math.Inf(1)}, 2 * time.Second},
+		{[]uint64{0, 0, 0}, []float64{0, 1, 2, 4}, 0},
+	} {
+		if got := topOf(&metrics.Float64Histogram{Counts: c.counts, Buckets: c.buckets}); got != c.want {
+			t.Errorf("topOf(%v, %v) = %v, want %v", c.counts, c.buckets, got, c.want)
+		}
 	}
 }
 

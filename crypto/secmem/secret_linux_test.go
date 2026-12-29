@@ -206,3 +206,75 @@ func TestSecretErasesStack(t *testing.T) {
 		}
 	}
 }
+
+// a Secret inside another calls f as it is: its 32 markers are still on the
+// stack when it returns, and none once the outer one has; with the measure off
+// they stay after both
+func TestOuterSecretErasesTheInner(t *testing.T) {
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	for _, tc := range []struct {
+		on          bool
+		inside, end int
+	}{{true, 32, 0}, {false, 32, 32}} {
+		withSecret(t, tc.on)
+		got := make(chan [2]int)
+		go func() {
+			growStack()
+			var addr uintptr
+			var n [2]int
+			secmem.Secret(func() {
+				secmem.Secret(func() { addr = writeStack() })
+				for i := range 32 {
+					if *(*uint64)(at(addr + uintptr(i)*8)) == marker {
+						n[0]++
+					}
+				}
+			})
+			for i := range 32 {
+				if *(*uint64)(at(addr + uintptr(i)*8)) == marker {
+					n[1]++
+				}
+			}
+			got <- n
+		}()
+		if n := <-got; n != [2]int{tc.inside, tc.end} {
+			t.Fatalf("secret %v: %d markers after the inner Secret and %d after the outer, want %d and %d", tc.on, n[0], n[1], tc.inside, tc.end)
+		}
+	}
+}
+
+// Sweep erases the 64 marker bytes of an object Secret made and nothing holds;
+// under a policy without secret it collects nothing and the bytes stay
+func TestSweepErasesFreedHeap(t *testing.T) {
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	t.Cleanup(func() { sink = nil })
+	for _, tc := range []struct {
+		on   bool
+		want int
+	}{{true, 0}, {false, 8}} {
+		withSecret(t, tc.on)
+		done := false
+		for range 8 {
+			before := newNoscan()
+			var addr uintptr
+			secmem.Secret(func() { addr = uintptr(unsafe.Pointer(newNoscan())) })
+			sink = append(sink, before, newNoscan())
+			secmem.Sweep()
+			if !resident(t, addr) {
+				continue
+			}
+			found, other := markers(addr, 8)
+			if other != 0 {
+				continue
+			}
+			if found != tc.want {
+				t.Fatalf("secret %v: %d markers left after Sweep, want %d", tc.on, found, tc.want)
+			}
+			done = true
+			break
+		}
+		if !done {
+			t.Fatalf("secret %v: every attempt found its slot reused or paged out", tc.on)
+		}
+	}
+}

@@ -150,13 +150,15 @@ English | [Русский](../ru/LIMITATIONS.md)
   optimised Streebog and above all on GPUs and dedicated hardware a guess costs less; by how much has not been measured
   ([#161](https://github.com/jimichi-org/jimichi/issues/161)). The client container takes this
   key (ARCHITECTURE, "Client container").
-- Go runtime: libraries keep their own copies of keys on the heap. The AEAD working key in
+- Go runtime: libraries keep their own copies of keys on the heap. What operations with keys left there
+  the measure secret erases (below), but not the working state of a live cipher. The AEAD working key in
   x/crypto stays there for the life of the circuit or link; Destroy clears it at close unless
   zeroing is off, but until then it lies on the heap. Every Seal and Open of XChaCha20 also derives
   an HChaCha20 subkey into a struct on the stack of the goroutine that no Destroy wipes; it lives until
   that part of the stack is overwritten. The subkey depends on the first 16 bytes of the nonce: on a
   link there is one per direction key and it opens every frame under that key, at a hop one per 256
-  consecutive counters. secmem protects only its own buffers; CRYPTO lists the copies.
+  consecutive counters, in a handshake message one per key of the message. secmem protects only its own
+  buffers; CRYPTO lists the copies.
   Building the AEAD state per call from the secmem key is planned
   ([#39](https://github.com/jimichi-org/jimichi/issues/39)).
 - The cooperative `keymem` assay (EXPERIMENT, block 4) matches only the three selected client
@@ -364,11 +366,12 @@ English | [Русский](../ru/LIMITATIONS.md)
     signatures and a static KEM ([#263](https://github.com/jimichi-org/jimichi/issues/263));
   - it does not hide static keys from whoever broke the curve: the envelope opens, ek is encrypted under the
     key from es, and the tag tests a candidate node key;
-  - once the seed is released, copies made by the library remain in memory: σ, which gives back the
-    decapsulation key, m' and K' (CRYPTO, "Known gaps"), until the memory is reused. A node has no
-    measure secret, so an image of its memory can open the KEM half of a recent handshake. The heap
-    copies of the handshake ck, its PRK and the last derived block open a recorded link on their own,
-    with neither half broken, hybrid or classical, until the memory is reused;
+  - once the seed is released, copies made by the library live until a garbage collection, up to 10 s in
+    a node: σ, which gives back the decapsulation key, m' and K' (CRYPTO, "Known gaps"). An image of the
+    memory of a node taken within that time can open the KEM half of a recent handshake. The copies of the
+    handshake ck, its PRK and the last derived block open a recorded link on their own for as long, with
+    neither half broken, hybrid or classical. Without the measure secret all of them live until the memory
+    is reused;
   - the strength of the generator of the OS is not checked and conformance to FIPS 203 is not claimed;
   - any 2112 bytes cost the responder one agreement and the check of one tag, on either suite; before the
     envelope a foreign version cost nothing and a valid header, open to anyone, the same agreement. A good
@@ -982,11 +985,15 @@ English | [Русский](../ru/LIMITATIONS.md)
   taken, which open the cells of those circuits, recorded ones included, for as long as the
   circuit lives (24 h at most by default); the link key, which lives as long as the process and
   lets whoever holds it answer links in place of the node, though it opens no layer and no
-  recorded link; the copies of a released onion key that the libraries left on the heap, the
-  X25519 scalar on c25519 and math/big numbers on GOST; heap copies of the secret a setup was
-  opened with and of hop keys, those of circuits already torn down included, which stay until
-  that memory is reused and open the recorded cells of their circuit without any onion key
-  (CRYPTO, known gaps).
+  recorded link; the working memory of math/big on GOST; heap copies of the secret a setup was
+  opened with and of hop keys, those of circuits already torn down included, which live until a
+  garbage collection, up to 10 s, and open the recorded cells of their circuit without any onion key
+  (CRYPTO, known gaps); on c25519 the HChaCha20 subkeys that Seal and Open of a cell, of a frame and
+  of a link handshake message left on the stacks, those of closed links and circuits included, which
+  the collection does not erase: they stay until that memory is overwritten, without a term, and on a
+  link such a subkey opens every recorded frame under the key of its direction
+  ([#39](https://github.com/jimichi-org/jimichi/issues/39)). The copies of a released onion key are erased by a collection right after the
+  release; without the measure secret or with `-sweep-every 0` they and the other copies stay longer.
 - With -onion-rotate 0, the measurement baseline and the way the lab harness runs its nodes, the
   link key is the onion key as well and lives until the node restarts: a neighbour that kept the
   setup cells can, once the key is stolen, open that node's layers for the time it ran.
@@ -1090,17 +1097,22 @@ English | [Русский](../ru/LIMITATIONS.md)
   the bounds of the onion-key item above.
 - The clocks of nodes and clients must agree within 2 minutes (the Skew allowance). kind nodes run
   on the host clock.
-- On the GOST suite every signature leaves heap copies of the signing scalar and the one-time
-  number k as math/big: the request, the certificate, every timer re-signing of the descriptor,
+- On the GOST suite every signature leaves on the heap, until a garbage collection, copies of the
+  signing scalar and the one-time number k as math/big: the request, the certificate, every timer re-signing of the descriptor,
   each half of -descriptor-ttl, and the signing at every rotation of the onion key (CRYPTO, known
   gaps). When issuance runs on a Windows host, the CA key stays in unlocked memory of a process
   without dump prevention while it issues.
-- The node limits (ARCHITECTURE) give one address at most 32 of the 512 links, 4 of the 32
-  concurrent handshakes, 10 new links per second after a burst of 50 and 0.2 setups per second
-  after a burst of 10; an IPv6 /64 counts as one address. The shared caps equal 16 per-address
-  shares of links and 8 of handshakes; once a shared cap is used up the node refuses new
-  connections. This is a denial of service; each slot is held at most until its deadline (2 s
-  for a handshake), the idle timeout or the circuit lifetime runs out. The info port gives one
+- The node limits (ARCHITECTURE) give one address at most 32 of the 512 links, 4 connections before the
+  end of their handshake, 10 new links per second after a burst of 50 and 0.2 setups per second after a
+  burst of 10; an IPv6 /64 counts as one address. The shared caps equal 16 per-address shares of links and
+  8 of the 32 connections before the end of their handshake, on both suites. Of these a GOST node works on
+  8 at once, counted from the whole first message, and that is two shares: first messages from two
+  addresses may take them all. Each does so only for as long as the node works on it, but the next ones may
+  follow at once within the link rate of an address, so the places can stay taken; a silent
+  connection takes none. The share is not below four because a preceding node is one address for every
+  circuit it forwards; a -max-handshakes-per-source below 4 leaves more places to the others and fewer to
+  it. Once a shared cap is used up the node refuses new connections. This is a denial of service; each
+  slot is held at most until its deadline (2 s for a handshake), the idle timeout or the circuit lifetime runs out. The info port gives one
   address 16 of 256 connections, again 16 shares: with all of them in use clients get no mirror,
   peers no descriptor and the readiness probe no answer until a connection ends, and callers
   behind one translated address share its 16. A pod whose probe keeps failing leaves its Service,
@@ -1367,13 +1379,60 @@ English | [Русский](../ru/LIMITATIONS.md)
     only. The Argon2id matrix, the PBKDF2 blocks, k_s and the identity key were not searched, swap
     was not observed, and external memory acquisition remains unmeasured
     ([#192](https://github.com/jimichi-org/jimichi/issues/192)).
-- The measure secret rests on the experimental runtime/secret: the client and jimichi vault are
+- The measure secret rests on the experimental runtime/secret: the node, the client and jimichi are
   built with GOEXPERIMENT=runtimesecret on Go 1.27.5, the package is outside the Go 1 compatibility
   promise and erases only on linux/amd64 and linux/arm64. A build without the experiment refuses
-  `-keymem all` in the client and jimichi vault. The relay is built without the experiment: its
-  path has no work under Secret, it takes the flag and its start line says `secret=n/a`. The heap
-  under Secret is erased only when the collector frees it; a panic value and globals are not
-  erased by the measure.
+  `-keymem all` in the node, the client and jimichi. The heap under Secret is erased only when the
+  collector frees it: the copies of an operation live up to 10 s in a node and up to two minutes in a
+  client; a panic value and globals are not erased by the measure. It takes away no live key: root reads
+  those while the circuit lives.
+- The GOST suite computes on math/big, whose working memory sits in a pool of the process. Neither Secret nor one garbage
+  collection erases it: a few words of the last divisions stay there. The time within which other copies go does not cover it.
+- A setup and a link handshake on GOST are dear. VKO multiplies a point by a longer number than q alone,
+  because of the random multiple of q, and the envelope of the first link message takes one agreement more:
+  a node pays for both without Secret as well. Under Secret it also pays for every allocation of math/big,
+  and one multiplication of a point makes many, so a setup and a handshake are noticeably dearer than
+  without the measure; that cost is not measured in a series yet. When many circuits come at once to a node
+  with a small share of a processor, some handshakes may not fit into the time limits of the node
+  (-handshake-timeout, -setup-timeout), and those circuits are not built, with Secret or without it; a
+  burst of setups from several addresses does that to honest circuits too. The default -max-handshakes is
+  therefore 8 on GOST and stays 32 on c25519; a number set by the flag wins on both. The 8 was chosen by
+  trial, 10 runs for each number, on revision 4e25e74, a state before the merge
+  that is not in the history of main:
+  - a GOST middle node with Secret on half a processor and a burst of circuits from 8 addresses, as many
+    circuits as its -max-handshakes. At 8, one circuit from each address, all were built; at every larger
+    number tried some were lost, and at the largest a node without Secret lost some too;
+  - 8 is the largest passing number of those tried and not an exact limit: nothing between 8 and 16 was
+    tried;
+  - the node ran without lockall and without the sandbox. The trial says nothing about a smaller share
+    of a processor, another processor, or many circuits from one address;
+  - in that revision the default was still 32 on both suites, one address had an eighth of the limit on GOST
+    too, and the limit counted a connection from its acceptance; now it counts from the whole first message.
+    The rest of the node code was the same when the default changed, and the trial never went over the limit;
+  - over the limit a node closes a connection as soon as its first message is whole, and its circuit is
+    not built either. With more processor -max-handshakes can be raised.
+- The collection of -sweep-every, on by default in a node, stops every link of the node for a moment at
+  the same time. Its period does not depend on the traffic. Its length on GOST does: it grows with the
+  setups and handshakes since the last collection. The stop may therefore tell an observer of one link how
+  busy the node is with setups on the others, which is its load and not a link between flows.
+  - The effect is bounded only for the p99 of the lag of a frame, that is of how far the gap between frames
+    departs from the period. Over 10 pairs of runs of a minute on each suite, with the collection and
+    without it, the upper bound of the interval of the median difference, at level 0.95 by order statistics,
+    stayed below the threshold of 1 ms set before the measurement, on both suites. The revision is the one
+    of the trial above, 4e25e74.
+  - The conditions: 64 circuits, a period of 190 ms, a collection every 10 s, one host, no CPU limit,
+    without lockall and the sandbox, and no setup inside the measured window. The measurement says nothing
+    about a node with a small share of a processor, with more circuits or with setups under way.
+  - It bounds the p99 and nothing else: a collection touches a small share of the frames, and the p99 does
+    not show a short stop. An observer of the wire may be able to see it by the rare gaps. On GOST gaps
+    above 2 ms were somewhat more frequent with the collection; the rule set beforehand does not judge them, and
+    no conclusion is drawn.
+  - `-sweep-every 0` turns it off, and the copies then live up to two minutes on an idle node.
+- The route is not a key, and secret covers only a part of it. In a node the address of the next node
+  passes from the opened setup layer to the roster lookup and the dial, which run outside Secret, and
+  the network packages keep copies of it on the heap. In a client the whole route lies as strings in
+  client.Config.Chain. Neither secret nor the collection erases these copies: whoever reads the memory
+  of a node after a circuit has closed may still find its next hop.
 - Opening time on the device itself: the number of GOST candidates is constant for a volume and
   tells volumes apart, and repeated openings narrow it down; it tells nothing about the key.
   gogost's multiplication and the table-driven Streebog and Kuznyechik vary in time and in memory

@@ -20,7 +20,7 @@ func TestKeymemSecretWithoutTheExperiment(t *testing.T) {
 	pr := bed.start(t, "secret", nil, "-harden=false", "-keymem", "zero,secret")
 	code := pr.exit(t, 30*time.Second)
 	out := pr.out.String()
-	if code != 1 || !strings.Contains(out, "GOEXPERIMENT=runtimesecret") || !strings.Contains(out, "-keymem offheap,lock,dontdump,zero") {
+	if code != 1 || !strings.Contains(out, "GOEXPERIMENT=runtimesecret") || !strings.Contains(out, "pass -keymem zero\n") {
 		t.Fatalf("exit code %d:\n%s", code, out)
 	}
 	if strings.Contains(out, "card_hash=") || bed.info.requests.Load() != 0 {

@@ -203,31 +203,10 @@ func BuildSetup(p jcrypto.CryptoProvider, chain []SetupHop) (*SetupResult, error
 	}
 
 	for i := len(chain) - 1; i >= 0; i-- {
-		plain := make([]byte, setupHdr+len(body))
-		next := chain[i].NextCircuit
-		if chain[i].NextAddr != "" {
-			plain[0] = 1
-		} else {
-			next = firstForward(offsets[:i])
-		}
-		if err := putAddr(plain[setupFlags:setupFlags+AddrSize], chain[i].NextAddr); err != nil {
-			return nil, err
-		}
-		binary.BigEndian.PutUint64(plain[setupFlags+AddrSize:setupHdr], next)
-		copy(plain[setupHdr:], body)
-
-		aead, err := p.NewAEAD(setupKeys[i])
+		ct, err := sealSetup(p, setupKeys[i], chain[i], i, firstForward(offsets[:i]), body)
 		if err != nil {
 			return nil, err
 		}
-		nonce, err := nonceFor(aead.NonceSize(), Forward, chain[i].Link, 0)
-		if err != nil {
-			aead.Destroy()
-			return nil, err
-		}
-		ct := aead.Seal(nil, nonce, plain, setupAAD(i))
-		aead.Destroy()
-
 		layer := make([]byte, 0, len(ephPubs[i])+len(ct))
 		layer = append(layer, ephPubs[i]...)
 		body = append(layer, ct...)
@@ -245,6 +224,34 @@ func BuildSetup(p jcrypto.CryptoProvider, chain []SetupHop) (*SetupResult, error
 	}
 	built = true
 	return &SetupResult{Cell: cell, CellKeys: cellKeys, Offsets: offsets}, nil
+}
+
+// one layer around inner. Its plaintext names the next relay and, at the exit,
+// holds the first counter, so it is cleared on every way out
+func sealSetup(p jcrypto.CryptoProvider, key *secmem.Buffer, hop SetupHop, index int, first uint64, inner []byte) ([]byte, error) {
+	plain := make([]byte, setupHdr+len(inner))
+	defer secmem.Zero(plain)
+	next := first
+	if hop.NextAddr != "" {
+		plain[0] = 1
+		next = hop.NextCircuit
+	}
+	if err := putAddr(plain[setupFlags:setupFlags+AddrSize], hop.NextAddr); err != nil {
+		return nil, err
+	}
+	binary.BigEndian.PutUint64(plain[setupFlags+AddrSize:setupHdr], next)
+	copy(plain[setupHdr:], inner)
+
+	aead, err := p.NewAEAD(key)
+	if err != nil {
+		return nil, err
+	}
+	defer aead.Destroy()
+	nonce, err := nonceFor(aead.NonceSize(), Forward, hop.Link, 0)
+	if err != nil {
+		return nil, err
+	}
+	return aead.Seal(nil, nonce, plain, setupAAD(index)), nil
 }
 
 // the counter the first forward cell carries into the hop after these: every

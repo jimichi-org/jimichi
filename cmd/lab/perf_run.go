@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/jimichi-org/jimichi/crypto/secmem"
@@ -567,6 +568,23 @@ func (r probeResult) late(warmup, until time.Duration) time.Duration {
 	return late
 }
 
+// sweeps this process as a relay does, one sweep for the nodes, the client and
+// the load of the latency part. end stops it and gives an error for a run
+// longer than the period that saw no sweep under a policy that asks for them:
+// its nodes would not be the ones that ship
+func sweepHere(every time.Duration, pol secmem.Policy) (end func() error) {
+	start, before, stop := time.Now(), perf.ForcedCollections(), make(chan struct{})
+	go secmem.RunSweep(stop, every)
+	return sync.OnceValue(func() error {
+		close(stop)
+		ran := time.Since(start)
+		if every > 0 && ran > every+every/20 && secmem.Sweeps(pol) && perf.ForcedCollections() == before {
+			return fmt.Errorf("no sweep in %v at a period of %v", ran, every)
+		}
+		return nil
+	})
+}
+
 func millis(d time.Duration) *float64 { return opt(float64(d) / float64(time.Millisecond)) }
 
 func seconds(d time.Duration) *float64 { return opt(d.Seconds()) }
@@ -593,6 +611,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	scope := env.AllowedCPUs
 	var nodeCPUs []int
 	var child *perf.Child
+	swept := func() error { return nil }
 	warmup := p.warmup
 	ksoftirqd := env.ksoftirqdAll
 	// the load stays off the heartbeat's core, so a late beat is a stop of the
@@ -615,6 +634,12 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		row.Hops, row.Flows = intp(c.hops), intp(p.flows)
 		cfg.Flows, cfg.SendEvery, cfg.KeyMem = p.flows, p.send, keymem
 		warmup = 0
+		pol := secmem.CurrentPolicy()
+		if keymem != nil {
+			pol = *keymem
+		}
+		swept = sweepHere(p.sweep, pol)
+		defer swept()
 	case "chain":
 		row.Hops, row.Flows, row.Inflight = intp(c.hops), intp(c.flows), intp(p.inflight)
 		cfg.Flows, cfg.Window, cfg.FullPayload, cfg.KeyMem = c.flows, p.inflight, true, keymem
@@ -627,7 +652,7 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 		}
 		defer restore(p.allowed)
 		row.GOMAXPROCS = runtime.GOMAXPROCS(0)
-		ch, err := perf.Spawn(context.Background(), perf.ChildConfig{Suite: c.suite, KeyMem: c.keymem, LinkKEM: c.kem.String(), CPUs: nodeCPUs})
+		ch, err := perf.Spawn(context.Background(), perf.ChildConfig{Suite: c.suite, KeyMem: c.keymem, LinkKEM: c.kem.String(), CPUs: nodeCPUs, SweepEvery: p.sweep})
 		if err != nil {
 			return row, stageError{"spawn", err}
 		}
@@ -688,6 +713,9 @@ func runPerfCell(p perfPlan, env perfEnv, c perfCell, r int, hb *perf.Heartbeat)
 	}
 	if setups == nil && len(run.Latency) == 0 {
 		return row, stageError{"check", errors.New("no echo came back")}
+	}
+	if err := swept(); err != nil {
+		return row, stageError{"sweep", err}
 	}
 	if err := stall(&row, p, c, hb, res); err != nil {
 		return row, err

@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	jcrypto "github.com/jimichi-org/jimichi/crypto"
+	"github.com/jimichi-org/jimichi/crypto/suite"
 )
 
 func parsed(t *testing.T, args ...string) (*flag.FlagSet, config) {
@@ -51,6 +54,30 @@ func TestPeriodsAreValidated(t *testing.T) {
 	}
 	if _, cfg := parsed(t); checkValues(cfg) != nil || cfg.period != 0 || cfg.logEvery != time.Minute {
 		t.Error("the defaults do not pass the check")
+	}
+}
+
+// left out, -max-handshakes is the choice of the suite; named, it is what the
+// relay gets, the default of the other suite included
+func TestHandshakeLimitsReachTheRelay(t *testing.T) {
+	p, err := suite.New(jcrypto.SuiteGOST)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args              []string
+		shared, perSource int
+	}{
+		{nil, 0, 0},
+		{[]string{"-max-handshakes=32"}, 32, 0},
+		{[]string{"-max-handshakes=8", "-max-handshakes-per-source=2"}, 8, 2},
+		{[]string{"-max-handshakes=-1"}, -1, 0},
+	} {
+		_, cfg := parsed(t, tc.args...)
+		rc := relayConfig(p, nil, nil, cfg, &node{}, nil)
+		if rc.MaxHandshakes != tc.shared || rc.MaxHandshakesPerSource != tc.perSource {
+			t.Errorf("%v: %d and %d, want %d and %d", tc.args, rc.MaxHandshakes, rc.MaxHandshakesPerSource, tc.shared, tc.perSource)
+		}
 	}
 }
 

@@ -70,6 +70,8 @@ type perfPlan struct {
 	quiet time.Duration
 	// between two circuits of the setup part
 	setupGap time.Duration
+	// how often the measured nodes sweep, as -sweep-every of a relay
+	sweep    time.Duration
 	m        int
 	claims   int
 	repeats  int
@@ -275,6 +277,7 @@ func planPerf(f perfFlags, stderr io.Writer) (perfPlan, int) {
 	}
 	p.duration, p.send, p.flows = f.duration, f.send, f.flows
 	p.maxStall, p.maxStallLatency, p.quiet, p.setupGap = f.maxStall, f.maxStallLatency, f.quiet, f.setupGap
+	p.sweep = secmem.DefaultSweepEvery
 	// a call without a claim, the setup part alone, still has a level
 	p.m = max(1, perfClaims(p.parts, p.cores)+kemClaims(p.parts, p.cores, p.kems))
 	p.claims = p.m

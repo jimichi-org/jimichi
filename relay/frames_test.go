@@ -16,6 +16,7 @@ import (
 
 func frameLimitsOf(t *testing.T, cfg Config) limits {
 	t.Helper()
+	cfg.Provider = c25519.New()
 	l, err := resolveLimits(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -71,6 +72,7 @@ func TestFrameRateMustLeaveRoomForTheClock(t *testing.T) {
 		{Config{LinkFrameRate: math.Inf(1)}, false},
 		{Config{LinkFrameBurst: -1}, false},
 	} {
+		tc.cfg.Provider = c25519.New()
 		if _, err := resolveLimits(tc.cfg); (err == nil) != tc.ok {
 			t.Errorf("period %v, rate %v, burst %d: %v, want ok %v", tc.cfg.Period, tc.cfg.LinkFrameRate, tc.cfg.LinkFrameBurst, err, tc.ok)
 		}

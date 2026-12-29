@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"runtime"
+	"runtime/metrics"
 	"strings"
 	"sync"
 	"time"
@@ -99,16 +101,24 @@ func runChild(stdin io.Reader, stdout io.Writer) int {
 			return 2
 		}
 	}
-	node, err := lab.StartNode(p, 0, kem)
+	if cfg.Period < 0 || cfg.SweepEvery < 0 {
+		return 2
+	}
+	node, err := lab.StartNode(p, cfg.Period, kem)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "perf child: %v\n", err)
 		return 1
 	}
 	defer node.Stop()
+	swept := make(chan struct{})
+	defer close(swept)
+	go secmem.RunSweep(swept, cfg.SweepEvery)
 	snap := func() Snapshot {
 		cpu, _ := cputime.Process()
 		ok := len(cfg.CPUs) > 0 && MasksOK(cfg.CPUs)
-		return Snapshot{Counters: node.Counters(), CPUNs: int64(cpu), MonoNs: int64(time.Since(start)), AffinityOK: ok, GOMAXPROCS: runtime.GOMAXPROCS(0)}
+		pause := longestPause()
+		return Snapshot{Counters: node.Counters(), CPUNs: int64(cpu), MonoNs: int64(time.Since(start)), AffinityOK: ok, GOMAXPROCS: runtime.GOMAXPROCS(0),
+			Forced: ForcedCollections(), GCPauseMaxNs: int64(pause)}
 	}
 	addr := node.Client()
 	ready := Ready{Addr: addr.Addr, Pub: addr.StaticPub, Locked: node.KeyLocked(), LinkKEM: node.LinkKEM().String(), CPUs: cfg.CPUs, GOMAXPROCS: runtime.GOMAXPROCS(0), AffinityOK: affinity, Dumpable: dumpable}
@@ -132,6 +142,35 @@ func runChild(stdin io.Reader, stdout io.Writer) int {
 	node.Stop()
 	if writeLine(stdout, snap()) != nil {
 		return 2
+	}
+	return 0
+}
+
+// ForcedCollections counts the collections the code of this process asked for
+func ForcedCollections() uint64 {
+	s := []metrics.Sample{{Name: "/gc/cycles/forced:gc-cycles"}}
+	metrics.Read(s)
+	return s[0].Value.Uint64()
+}
+
+func longestPause() time.Duration {
+	s := []metrics.Sample{{Name: "/sched/pauses/total/gc:seconds"}}
+	metrics.Read(s)
+	return topOf(s[0].Value.Float64Histogram())
+}
+
+// the upper edge of the highest bucket that holds anything, or its lower edge
+// where the upper one is infinite; zero for an empty histogram
+func topOf(h *metrics.Float64Histogram) time.Duration {
+	for i := len(h.Counts) - 1; i >= 0; i-- {
+		if h.Counts[i] == 0 {
+			continue
+		}
+		edge := h.Buckets[i+1]
+		if math.IsInf(edge, 1) {
+			edge = h.Buckets[i]
+		}
+		return time.Duration(edge * float64(time.Second))
 	}
 	return 0
 }

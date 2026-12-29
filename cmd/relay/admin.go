@@ -69,6 +69,8 @@ type node struct {
 	ttl      time.Duration
 	now      func() time.Time
 	logger   *log.Logger
+	// called once an onion key is released, with mu free; nil with the sweep off
+	sweep func()
 	// whether the relay still accepts cells; nil counts as serving
 	serving func() bool
 	// one GET of another node's /descriptor, strictly parsed

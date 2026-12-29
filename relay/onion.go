@@ -166,7 +166,12 @@ func (g *OnionRing) Open(p jcrypto.CryptoProvider, identity []byte, cell *wire.C
 		if k == nil {
 			continue
 		}
-		layer, err := wire.OpenSetup(p, k.priv, k.pub, identity, cell)
+		var (
+			layer *wire.SetupLayer
+			err   error
+		)
+		// the opened layer names the next relay
+		secmem.Secret(func() { layer, err = wire.OpenSetup(p, k.priv, k.pub, identity, cell) })
 		switch {
 		case err != nil:
 			if refused == nil {
@@ -208,6 +213,9 @@ func checkKeyPair(p jcrypto.CryptoProvider, priv *secmem.Buffer, pub []byte, mis
 		return refusedKey(err, mismatch)
 	}
 	defer theirs.Release()
+	// its page goes back first: on gost an agreement takes one more than its
+	// output, for the random multiple of the group order
+	ephPriv.Release()
 	ours, err := p.Agree(priv, ephPub, ctx)
 	if err != nil {
 		return refusedKey(err, mismatch)

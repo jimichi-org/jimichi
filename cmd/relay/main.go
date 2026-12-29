@@ -50,7 +50,10 @@ type config struct {
 	// for the startup line only
 	keymem  string
 	lockAll bool
+	secret  bool
 	harden  bool
+	// how often the garbage that held key material is collected; zero never
+	sweepEvery time.Duration
 	// the KEM of its links, resolved against the suite
 	linkKEM link.KEM
 	// as typed, and parsed; the zero level is off, for the nodes the tests run
@@ -99,6 +102,9 @@ func main() {
 	if err := checkExit(cfg.exit, cfg.mailbox); err != nil {
 		logger.Fatal(err)
 	}
+	if err := checkSweep(cfg.sweepEvery); err != nil {
+		logger.Fatal(err)
+	}
 
 	level, err := sandbox.ParseLevel(cfg.sandboxFlag)
 	if err != nil {
@@ -120,11 +126,15 @@ func main() {
 	if err := secmem.LockProcess(policy); err != nil {
 		logger.Fatal(err)
 	}
+	if err := secmem.RequireSecret(policy); err != nil {
+		logger.Fatal(err)
+	}
 	if line := secmem.SwapNotice(policy); line != "" {
 		logger.Print(line)
 	}
 	cfg.lock = policy.Lock
 	cfg.lockAll = policy.LockAll
+	cfg.secret = policy.Secret
 	cfg.keymem = policy.String()
 
 	chosen, err := suite.Parse(*suiteName)
@@ -159,7 +169,8 @@ func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, linkKEM, peers *st
 	fs.StringVar(&cfg.sandboxFlag, "sandbox", sandbox.Strict.String(), "rights the running node gives up for good: strict refuses with Landlock to open, create or remove any file but for reading the resolver configuration, and with seccomp every system call outside a list, and does not start where either is missing; auto takes what the system has and warns about the rest; landlock or seccomp takes one layer; off is the baseline for measurements")
 	suiteName = fs.String("suite", suite.Default.String(), "primitive suite: gost or c25519")
 	linkKEM = fs.String("link-kem", link.KEMDefault.String(), "KEM of the link handshake: suite, mlkem1024 or none; suite is mlkem1024 on c25519 and none on gost, which has no KEM; it must be the same at every node and client, a side set otherwise is refused and nothing falls back; none leaves a recorded link of c25519 to X25519 alone")
-	fs.StringVar(&cfg.keymem, "keymem", "all,lockall", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero, lockall; all,lockall adds lockall to all: every page of the process stays out of swap, which needs an unlimited RLIMIT_MEMLOCK; secret is n/a")
+	fs.StringVar(&cfg.keymem, "keymem", "all,lockall", "key memory measures: all, none, or a list of offheap, lock, dontdump, zero, secret, lockall; all,lockall adds lockall to all: every page of the process stays out of swap, which needs an unlimited RLIMIT_MEMLOCK")
+	fs.DurationVar(&cfg.sweepEvery, "sweep-every", secmem.DefaultSweepEvery, "with the measures secret and zero: collect garbage this often, by the clock and not by the traffic, and right after an onion key is released, which erases what operations with keys left on the heap; 0 turns it off and leaves the moment to the runtime, up to two minutes on an idle node")
 	fs.StringVar(&cfg.exit, "exit", exitMailbox, "as an exit: mailbox keeps queues of end-to-end records and answers every request, none sends a cover reply")
 	cfg.mailbox = mailbox.DefaultLimits()
 	fs.DurationVar(&cfg.mailbox.TTL, "mailbox-ttl", cfg.mailbox.TTL, "with -exit mailbox: how long a record waits for its fetch, and how long a queue nobody fetches is held against eviction")
@@ -184,8 +195,8 @@ func registerFlags(fs *flag.FlagSet, cfg *config) (suiteName, linkKEM, peers *st
 	fs.DurationVar(&cfg.limits.WriteTimeout, "write-timeout", 0, "longest one frame may wait to be written before its circuit is torn down, so a peer that stops reading cannot hold a sender; 0 picks 4 periods and at least 1s, or 5s without -period; negative turns it off")
 	fs.DurationVar(&cfg.limits.IdleTimeout, "idle-timeout", relay.DefaultIdleTimeout, "tear down a circuit that carried no cell either way this long, so an abandoned paced circuit stops sending padding; the stand client sends every 200ms; negative turns it off")
 	fs.DurationVar(&cfg.limits.CircuitLifetime, "circuit-lifetime", relay.DefaultCircuitLifetime, "tear down any circuit this old, which bounds how long one set of circuit keys lives; the client builds a new one; negative turns it off")
-	fs.IntVar(&cfg.limits.MaxHandshakes, "max-handshakes", relay.DefaultMaxHandshakes, "link handshakes running at once; more would only queue for the CPU while each holds a socket; negative turns it off")
-	fs.IntVar(&cfg.limits.MaxHandshakesPerSource, "max-handshakes-per-source", 0, "link handshakes one address may run at once, so it cannot hold every slot of -max-handshakes; 0 picks an eighth of -max-handshakes and at least 1, also 4 when -max-handshakes is off; negative turns it off")
+	fs.IntVar(&cfg.limits.MaxHandshakes, "max-handshakes", 0, fmt.Sprintf("link handshakes running at once, each counted from its whole first message; more would only queue for the CPU; connections that have not sent one yet are held to the same number or to %[1]d, whichever is larger; 0 picks %[1]d on c25519 and %[2]d on gost, whose handshake is dearer; negative turns both off", relay.DefaultMaxHandshakes, relay.DefaultMaxHandshakesGOST))
+	fs.IntVar(&cfg.limits.MaxHandshakesPerSource, "max-handshakes-per-source", 0, "link handshakes one address may have open at once, counted from the connection, so it cannot hold every place; 0 picks an eighth of -max-handshakes and at least 1, on gost no less than 4 or half of -max-handshakes, whichever is smaller, and 4 when -max-handshakes is off; a preceding relay is one address, so every circuit it forwards here shares them; negative turns it off")
 	fs.IntVar(&cfg.limits.MaxLinks, "max-links", relay.DefaultMaxLinks, "open inbound links; keeps the sockets, goroutines and locked key pages of their circuits inside a 128 MiB pod; negative turns it off")
 	fs.IntVar(&cfg.limits.MaxLinksPerSource, "max-links-per-source", relay.DefaultMaxLinksPerSource, "open inbound links from one address, an IPv6 /64 counting as one, so one peer cannot take every slot; a preceding relay is one address, so every circuit it forwards here shares this allowance; negative turns it off")
 	fs.Float64Var(&cfg.limits.SourceLinkRate, "source-link-rate", relay.DefaultSourceLinkRate, "new links per second one address may open, checked before any key agreement; every connection costs one, refused or not; negative turns it off")
@@ -264,6 +275,13 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 	}
 	if cfg.counters == countersExact {
 		logger.Print("WARNING: -counters exact, with few circuits the counters of this node describe single users")
+	}
+	// the start line then says what the node does and not what it was asked
+	if !secmem.Sweeps(secmem.CurrentPolicy()) {
+		cfg.sweepEvery = 0
+	}
+	if cfg.sweepEvery > 0 {
+		n.sweep = secmem.Sweep
 	}
 	if cfg.consistency && !cfg.auth {
 		logger.Print("WARNING: -consistency needs -auth, the check is off")
@@ -377,6 +395,9 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 		go n.keepOnion(stopped)
 	}
 	go n.keepPeers(nil)
+	swept := make(chan struct{})
+	defer close(swept)
+	go secmem.RunSweep(swept, cfg.sweepEvery)
 	switch {
 	case cfg.counters == countersCoarse:
 		stopped := make(chan struct{})
@@ -386,9 +407,8 @@ func serveNode(provider jcrypto.CryptoProvider, cfg config, logger *log.Logger, 
 		go logCounters(r, n, cfg.logEvery, logger)
 	}
 
-	// no work of a relay runs under Secret, so the measure is not applicable
-	logger.Printf("relay listening on %s, info on %s, suite=%s, link_kem=%s, keymem=%s, lockall=%s, secret=n/a, locked=%v, harden=%v, sandbox=%v, %v, period=%v, delay=%v, auth=%v, onion_rotate=%v, consistency=%v, counters=%v, exit=%s",
-		cells.Addr(), infoLn.Addr(), provider.Suite(), cfg.linkKEM, cfg.keymem, onOff(cfg.lockAll), staticPriv.Locked(), cfg.harden, cfg.sandbox, box, cfg.period, cfg.delay, cfg.auth, cfg.onionRotate, n.check, cfg.counters, cfg.exit)
+	logger.Printf("relay listening on %s, info on %s, suite=%s, link_kem=%s, keymem=%s, lockall=%s, secret=%s, sweep_every=%v, locked=%v, harden=%v, sandbox=%v, %v, period=%v, delay=%v, auth=%v, onion_rotate=%v, consistency=%v, counters=%v, exit=%s",
+		cells.Addr(), infoLn.Addr(), provider.Suite(), cfg.linkKEM, cfg.keymem, onOff(cfg.lockAll), onOff(cfg.secret), cfg.sweepEvery, staticPriv.Locked(), cfg.harden, cfg.sandbox, box, cfg.period, cfg.delay, cfg.auth, cfg.onionRotate, n.check, cfg.counters, cfg.exit)
 	return untilStopped(stop, served, logger)
 }
 
@@ -468,6 +488,13 @@ const (
 func checkConsistencyFlags(every time.Duration) error {
 	if every < minCrossEvery || every > maxCrossEvery {
 		return fmt.Errorf("-consistency-every %v: want between %v and %v", every, minCrossEvery, maxCrossEvery)
+	}
+	return nil
+}
+
+func checkSweep(every time.Duration) error {
+	if every < 0 {
+		return fmt.Errorf("-sweep-every %v: must not be negative; 0 turns it off", every)
 	}
 	return nil
 }

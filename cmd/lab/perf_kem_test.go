@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/lab"
 	"github.com/jimichi-org/jimichi/lab/metrics"
 	"github.com/jimichi-org/jimichi/lab/perf"
@@ -79,6 +80,9 @@ func TestPerfKEMPlan(t *testing.T) {
 		got, code := planPerf(flags(c.parts, c.claims), &errOut)
 		if code != c.code || got.claims != c.m {
 			t.Errorf("%s with -claims %d: code %d, m %d, want %d and %d; %s", c.parts, c.claims, code, got.claims, c.code, c.m, errOut.String())
+		}
+		if code == 0 && got.sweep != secmem.DefaultSweepEvery {
+			t.Errorf("%s: a sweep every %v, a relay sweeps every %v", c.parts, got.sweep, secmem.DefaultSweepEvery)
 		}
 		if code == 0 && (got.flags["link_kem"] != "none,mlkem1024" || got.flags["setup_gap"] != "10ms") {
 			t.Errorf("%s: flags %v", c.parts, got.flags)
@@ -362,6 +366,48 @@ func TestPerfCellRunsOverItsLink(t *testing.T) {
 		if _, err := runPerfCell(p, perfEnv{}, c, 0, nil); err == nil || !strings.Contains(err.Error(), "over none") {
 			t.Errorf("%s over the classical link: %v", part, err)
 		}
+	}
+}
+
+// the process of the latency part sweeps by the period of the plan on a build
+// that can erase, and a run that should have seen a sweep and did not gives no
+// row
+func TestSecretLatencyRunSweeps(t *testing.T) {
+	exec := execute
+	t.Cleanup(func() { execute = exec })
+	execute = func(cfg lab.Config) (*lab.Run, error) {
+		cfg.OnWindow(true)
+		time.Sleep(cfg.Duration)
+		cfg.OnWindow(false)
+		return &lab.Run{Config: cfg, Sent: 1, Latency: []time.Duration{time.Millisecond}}, nil
+	}
+	p := kemPlan([]string{"latency"}, 1)
+	p.duration, p.quiet, p.flows = 200*time.Millisecond, time.Millisecond, 1
+	c := perfCell{part: "latency", suite: perfSuites[0], kem: link.KEMMLKEM1024, keymem: "nolock", hops: 1}
+	for _, p.sweep = range []time.Duration{10 * time.Millisecond, 0} {
+		before := perf.ForcedCollections()
+		if _, err := runPerfCell(p, perfEnv{}, c, 0, nil); err != nil {
+			t.Fatalf("sweep every %v: %v", p.sweep, err)
+		}
+		got, want := perf.ForcedCollections()-before, p.sweep > 0 && secmem.SecretAvailable()
+		if (got > 1) != want {
+			t.Errorf("sweep every %v: %d collections, want sweeps: %v", p.sweep, got, want)
+		}
+	}
+	if !secmem.SecretAvailable() {
+		return
+	}
+
+	// the process sweeps under the policy in force, so a baseline there stops it
+	// while the cell asks for the measure
+	was := secmem.CurrentPolicy()
+	defer func() { _ = secmem.SetPolicy(was) }()
+	if err := secmem.SetPolicy(secmem.Baseline); err != nil {
+		t.Fatal(err)
+	}
+	p.sweep = 10 * time.Millisecond
+	if _, err := runPerfCell(p, perfEnv{}, c, 0, nil); err == nil || !strings.Contains(err.Error(), "no sweep in") {
+		t.Fatalf("a run without a sweep gave %v", err)
 	}
 }
 

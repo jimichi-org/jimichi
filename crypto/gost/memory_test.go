@@ -2,8 +2,10 @@ package gost
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/hex"
 	"go/ast"
+	"io"
 	"testing"
 
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
@@ -259,9 +261,104 @@ func TestKeyMaterialFlow(t *testing.T) {
 			}
 		}
 	}
-	// generate, DerivePair, vko and Sign
-	if keys < 4 {
-		t.Fatalf("%d calls of gost3410.NewPrivateKey found, want 4 or more", keys)
+	// publicOf, vko and sign
+	if keys < 3 {
+		t.Fatalf("%d calls of gost3410.NewPrivateKey found, want 3 or more", keys)
+	}
+}
+
+// every method that reads or makes a key buffer reads it and calls its
+// libraries inside secmem.Secret alone, and so does generate, the body of both
+// key generations. PasswordKey has a Secret of its own with the freed memory
+// returned after it, checked above; NoiseKDF2 is noisekdf.Pair, checked there
+func TestKeyWorkRunsUnderSecret(t *testing.T) {
+	files := srccheck.Files(t, ".")
+	names := make(map[string]bool)
+	for _, fn := range append(srccheck.KeyMethods(files), srccheck.Func(t, files, "generate")) {
+		names[fn.Name.Name] = true
+		if fn.Name.Name == "PasswordKey" {
+			continue
+		}
+		if why := srccheck.OutsideSecret(fn, "noisekdf.Pair", "generate"); why != "" {
+			t.Error(why)
+		}
+	}
+	for _, name := range []string{"GenerateEphemeral", "NoiseDH", "NoiseKDF2", "Agree", "MixKey", "DeriveKey", "DerivePair",
+		"GenerateSigning", "Sign", "NewAEAD", "PasswordKey", "generate"} {
+		if !names[name] {
+			t.Errorf("%s was not checked", name)
+		}
+	}
+}
+
+type secretReader struct {
+	r    io.Reader
+	seen []bool
+}
+
+func (s *secretReader) Read(b []byte) (int, error) {
+	s.seen = append(s.seen, secmem.SecretActive())
+	return s.r.Read(b)
+}
+
+// where a test can stand in for a library call: the randomness of a private
+// key, of a signature and of the number VKO multiplies by, and the KDF of
+// DerivePair see Secret on when the policy has it and the build can erase, and
+// off when it has not
+func TestLibraryCallsSeeSecret(t *testing.T) {
+	origRand, origKDF := rand.Reader, pairKDF
+	t.Cleanup(func() { rand.Reader, pairKDF = origRand, origKDF })
+	for _, on := range []bool{true, false} {
+		pol := secmem.Protected
+		pol.Secret = on
+		withPolicy(t, pol)
+		r := &secretReader{r: origRand}
+		rand.Reader = r
+		derived := 0
+		pairKDF = func(key []byte) deriver {
+			derived++
+			r.seen = append(r.seen, secmem.SecretActive())
+			return origKDF(key)
+		}
+		p := New()
+		priv, pub, err := p.GenerateSigning()
+		if err != nil {
+			t.Fatal(err)
+		}
+		drawn := len(r.seen)
+		if _, err := p.Sign(priv, []byte("message")); err != nil {
+			t.Fatal(err)
+		}
+		signed := len(r.seen) - drawn
+		pair, _, err := p.DerivePair(priv, pairContext(t, seqBytes(0x00, 32), 0x00))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair.Release()
+		before := len(r.seen)
+		ctx := pairContext(t, seqBytes(0x00, 32), 0x00)
+		for _, agree := range []func() (*secmem.Buffer, error){
+			func() (*secmem.Buffer, error) { return p.NoiseDH(priv, pub) },
+			func() (*secmem.Buffer, error) { return p.Agree(priv, pub, ctx) },
+		} {
+			out, err := agree()
+			if err != nil {
+				t.Fatal(err)
+			}
+			out.Release()
+		}
+		if n := len(r.seen) - before; n != 2 {
+			t.Fatalf("%d draws in two agreements, want 2", n)
+		}
+		priv.Release()
+		if drawn < 1 || signed < 1 || derived != 1 {
+			t.Fatalf("%d draws of a key, %d of a signature, %d KDFs; want some, some and 1", drawn, signed, derived)
+		}
+		for i, active := range r.seen {
+			if active != (on && secmem.SecretAvailable()) {
+				t.Fatalf("with secret %v call %d ran under Secret: %v", on, i, active)
+			}
+		}
 	}
 }
 

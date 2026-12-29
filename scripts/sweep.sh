@@ -177,7 +177,7 @@ if [ "${HOSTLOAD:-on}" != off ]; then
 	esac
 fi
 
-docker build -q --build-arg TARGET=lab -t jimichi/lab:dev . >/dev/null
+docker build -q --build-arg TARGET=lab --build-arg GOEXPERIMENT= -t jimichi/lab:dev . >/dev/null
 rev="$(git rev-parse --short HEAD)"
 if [ -n "$(git status --porcelain --untracked-files=normal -- . ':(exclude)artifacts' ':(exclude)docs')" ] ||
 	[ -n "$(git ls-files --others --ignored --exclude-standard -- "${image_sources[@]}")" ]; then

@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"os"
 	"time"
+
+	jcrypto "github.com/jimichi-org/jimichi/crypto"
 )
 
 const (
@@ -16,6 +18,7 @@ const (
 	DefaultIdleTimeout       = 5 * time.Minute
 	DefaultCircuitLifetime   = 24 * time.Hour
 	DefaultMaxHandshakes     = 32
+	DefaultMaxHandshakesGOST = 8
 	DefaultMaxLinks          = 512
 	DefaultMaxLinksPerSource = 32
 	DefaultSourceLinkRate    = 10.0
@@ -26,6 +29,9 @@ const (
 
 	// the share of the handshake slots one address may hold
 	sourceHandshakeShare = 8
+	// a preceding node is one address for every circuit it forwards, and an
+	// eighth of the GOST default would refuse the second of two at once
+	gostSourceHandshakes = 4
 
 	// without pacing a write blocks only while the peer's window is shut
 	unpacedWriteTimeout = 5 * time.Second
@@ -40,12 +46,14 @@ const (
 // the effective values: zero here means the limit is off
 type limits struct {
 	handshake, setup, write, idle, lifetime time.Duration
-	handshakes, sourceHandshakes            int
-	links, perSource                        int
-	linkRate, setupRate                     float64
-	linkBurst, setupBurst                   float64
-	setupFrames                             int
-	frameRate, frameBurst                   float64
+	// connections before the end of their handshake, silent ones among them,
+	// and those of them whose first message is here and costs an agreement
+	arriving, handshakes, sourceHandshakes int
+	links, perSource                       int
+	linkRate, setupRate                    float64
+	linkBurst, setupBurst                  float64
+	setupFrames                            int
+	frameRate, frameBurst                  float64
 }
 
 func pick[T ~int | ~int64 | ~float64](v, def T) T {
@@ -56,6 +64,25 @@ func pick[T ~int | ~int64 | ~float64](v, def T) T {
 		return 0
 	}
 	return v
+}
+
+// how many handshakes run at once unless the operator says, and how many of a
+// limit one address then gets
+func handshakeDefaults(s jcrypto.Suite, limit int) (shared, perSource int) {
+	shared = DefaultMaxHandshakes
+	if s == jcrypto.SuiteGOST {
+		shared = DefaultMaxHandshakesGOST
+	}
+	shared = pick(limit, shared)
+	of := shared
+	if of == 0 {
+		of = DefaultMaxHandshakes
+	}
+	perSource = max(1, of/sourceHandshakeShare)
+	if s == jcrypto.SuiteGOST {
+		perSource = max(perSource, min(gostSourceHandshakes, of/2))
+	}
+	return shared, perSource
 }
 
 func resolveLimits(cfg Config) (limits, error) {
@@ -75,7 +102,6 @@ func resolveLimits(cfg Config) (limits, error) {
 		setup:       pick(cfg.SetupTimeout, DefaultSetupTimeout),
 		idle:        pick(cfg.IdleTimeout, DefaultIdleTimeout),
 		lifetime:    pick(cfg.CircuitLifetime, DefaultCircuitLifetime),
-		handshakes:  pick(cfg.MaxHandshakes, DefaultMaxHandshakes),
 		links:       pick(cfg.MaxLinks, DefaultMaxLinks),
 		perSource:   pick(cfg.MaxLinksPerSource, DefaultMaxLinksPerSource),
 		linkRate:    pick(cfg.SourceLinkRate, DefaultSourceLinkRate),
@@ -85,11 +111,13 @@ func resolveLimits(cfg Config) (limits, error) {
 		setupFrames: pick(cfg.MaxSetupFrames, DefaultMaxSetupFrames),
 	}
 	l.frameRate, l.frameBurst = frameLimits(cfg)
-	shared := l.handshakes
-	if shared == 0 {
-		shared = DefaultMaxHandshakes
+	shared, perSource := handshakeDefaults(cfg.Provider.Suite(), cfg.MaxHandshakes)
+	l.handshakes, l.sourceHandshakes = shared, pick(cfg.MaxHandshakesPerSource, perSource)
+	// waiting for a first message takes no processor time, so a small number of
+	// handshakes does not make silent connections cheaper to fill a node with
+	if shared > 0 {
+		l.arriving = max(shared, DefaultMaxHandshakes)
 	}
-	l.sourceHandshakes = pick(cfg.MaxHandshakesPerSource, max(1, shared/sourceHandshakeShare))
 	switch {
 	case cfg.WriteTimeout != 0:
 		l.write = pick(cfg.WriteTimeout, 0)
@@ -233,7 +261,7 @@ func (r *Relay) admit(conn net.Conn, src netip.Addr) error {
 		r.settle(src, s, now)
 		return errRefused
 	}
-	if r.lim.handshakes > 0 && r.handshaking >= r.lim.handshakes {
+	if r.lim.arriving > 0 && r.arriving >= r.lim.arriving {
 		r.stats.add(&r.stats.RefusedBusy)
 		r.settle(src, s, now)
 		return errRefused
@@ -243,7 +271,7 @@ func (r *Relay) admit(conn net.Conn, src netip.Addr) error {
 		s.handshaking++
 	}
 	r.inbound++
-	r.handshaking++
+	r.arriving++
 	r.conns[conn] = struct{}{}
 	r.handlers.Add(1)
 	return nil
@@ -264,10 +292,25 @@ func (r *Relay) source(src netip.Addr, now time.Time) *source {
 	return s
 }
 
-func (r *Relay) handshakeDone(src netip.Addr) {
+// a first message is here: the agreement on it takes one of the handshakes
+func (r *Relay) beginHandshake() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.handshaking--
+	if r.lim.handshakes > 0 && r.handshaking >= r.lim.handshakes {
+		r.stats.add(&r.stats.RefusedBusy)
+		return false
+	}
+	r.handshaking++
+	return true
+}
+
+func (r *Relay) handshakeDone(src netip.Addr, begun bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.arriving--
+	if begun {
+		r.handshaking--
+	}
 	if s := r.sources[src]; s != nil {
 		s.handshaking--
 	}

@@ -45,7 +45,7 @@ jobs:
           go-version-file: go.mod
       # linux is the target platform: this is where mlock and dump prevention
       # actually run, so the race detector and the real secmem path go together
-      # the client's build has runtime/secret; the fallback without it is
+      # the builds of the binaries have runtime/secret; the fallback without it is
       # checked apart, and so are the longest packages, in a job of their own
       - name: unit and integration tests
         env:
@@ -68,16 +68,16 @@ jobs:
           GOEXPERIMENT: runtimesecret
         run: |
           log="$RUNNER_TEMP/secret.log"
-          go test -count=1 -v -run '^(TestSecretErasesFreedHeap|TestSecretErasesStack|TestSecretActivates)$' ./crypto/secmem > "$log" || { cat "$log"; exit 1; }
+          go test -count=1 -v -run '^(TestSecretErasesFreedHeap|TestSecretErasesStack|TestOuterSecretErasesTheInner|TestSweepErasesFreedHeap|TestSweepOnlyWhereItErases|TestRunSweepFollowsTheClock|TestSecretActivates|TestSecretLatencyRunSweeps)$' ./crypto/secmem ./cmd/lab > "$log" || { cat "$log"; exit 1; }
           cat "$log"
-          test "$(grep -c -- '--- PASS' "$log")" -eq 3
+          test "$(grep -c -- '--- PASS' "$log")" -eq 8
       # the scan reads the whole memory of the process, shadow memory included
       - name: no copy of a hashed secret left in memory
         run: |
           log="$RUNNER_TEMP/residue.log"
-          go test -count=1 -v -run '^(TestCountOfKnownCopies|TestCountRefusesUnreadableMemory|TestCountSkipsGuardPages|TestSpreadKeepsDeadFrames|TestLibraryHashLeavesInput|TestProviderConformance|TestQueueIDKeepsNoCapability|TestDeliverKeepsNoCapability)$/^(HashKeepsNoInput)?$' ./internal/memscan ./crypto/c25519 ./crypto/gost ./mailbox > "$log" || { cat "$log"; exit 1; }
+          go test -count=1 -v -run '^(TestCountOfKnownCopies|TestCountRefusesUnreadableMemory|TestCountSkipsGuardPages|TestCountDumpedLeavesOutSecmemPages|TestSpreadKeepsDeadFrames|TestLibraryHashLeavesInput|TestProviderConformance|TestQueueIDKeepsNoCapability|TestDeliverKeepsNoCapability)$/^(HashKeepsNoInput)?$' ./internal/memscan ./crypto/c25519 ./crypto/gost ./mailbox > "$log" || { cat "$log"; exit 1; }
           cat "$log"
-          test "$(grep -cE -- '--- PASS: (TestCountOfKnownCopies|TestCountRefusesUnreadableMemory|TestCountSkipsGuardPages|TestSpreadKeepsDeadFrames|TestLibraryHashLeavesInput|TestProviderConformance/HashKeepsNoInput|TestQueueIDKeepsNoCapability|TestDeliverKeepsNoCapability) ' "$log")" -eq 10
+          test "$(grep -cE -- '--- PASS: (TestCountOfKnownCopies|TestCountRefusesUnreadableMemory|TestCountSkipsGuardPages|TestCountDumpedLeavesOutSecmemPages|TestSpreadKeepsDeadFrames|TestLibraryHashLeavesInput|TestProviderConformance/HashKeepsNoInput|TestQueueIDKeepsNoCapability|TestDeliverKeepsNoCapability) ' "$log")" -eq 11
           # the code paths of SHA-256 the processor of the runner does not take
           for off in cpu.sha=off cpu.sha=off,cpu.avx2=off; do
             GODEBUG="$off" go test -count=1 -v -run '^(TestLibraryHashLeavesInput|TestProviderConformance)$/^(HashKeepsNoInput)?$' ./crypto/c25519 > "$log" 2>&1 || { cat "$log"; exit 1; }
@@ -96,6 +96,17 @@ jobs:
             cat "$log"
             test "$(grep -c -- '--- PASS: TestProviderConformance/RekeyKeepsNoOldKey ' "$log")" -eq 2
           done
+      # 16 operations of c25519, 14 of gost and, on both suites, the opened setup
+      # layer and the opened envelope of a link, each with its control
+      - name: no copy of a key left by an operation of a provider
+        env:
+          GOEXPERIMENT: runtimesecret
+        run: |
+          log="$RUNNER_TEMP/copies.log"
+          go test -count=1 -v -run '^(TestOperationsLeaveNoCopy|TestOpenedLayerLeavesNoAddress|TestOpenedEnvelopeLeavesNoKey)$' ./crypto/c25519 ./crypto/gost ./relay ./link > "$log" || { cat "$log"; exit 1; }
+          cat "$log"
+          if grep -Fq -- '--- SKIP' "$log"; then exit 1; fi
+          test "$(grep -c -- '--- PASS' "$log")" -eq 42
       - name: optimized six-flow GOST timing-mark integration
         run: |
           log="$RUNNER_TEMP/mark-gost-optimized.log"
@@ -499,7 +510,7 @@ jobs:
           go-version-file: go.mod
       - name: build images
         run: |
-          docker build --build-arg TARGET=relay -t jimichi/relay:dev .
+          docker build --build-arg TARGET=relay --build-arg GOEXPERIMENT=runtimesecret -t jimichi/relay:dev .
           docker build --build-arg TARGET=client --build-arg GOEXPERIMENT=runtimesecret -t jimichi/client:dev .
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -534,7 +545,7 @@ jobs:
         run: |
           sudo modprobe sch_netem || true
           docker build -q --target netem -t jimichi/netem:dev .
-          docker build -q --build-arg TARGET=lab -t jimichi/lab:dev .
+          docker build -q --build-arg TARGET=lab --build-arg GOEXPERIMENT= -t jimichi/lab:dev .
       - name: probe sch_netem
         id: probe
         run: |
@@ -580,7 +591,7 @@ jobs:
         run: |
           sudo modprobe sch_netem || true
           docker build -q --target netem -t jimichi/netem:dev .
-          docker build --build-arg TARGET=relay -t jimichi/relay:dev .
+          docker build --build-arg TARGET=relay --build-arg GOEXPERIMENT=runtimesecret -t jimichi/relay:dev .
           docker build --build-arg TARGET=client --build-arg GOEXPERIMENT=runtimesecret -t jimichi/client:dev .
       # the nodes of kind share the runner's kernel, so a netns of its own
       # answers for them without touching their lo

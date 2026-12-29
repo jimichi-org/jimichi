@@ -316,7 +316,7 @@ func keyMemoryFlags(fs *flag.FlagSet) (keymem *string, harden *bool) {
 }
 
 func protectVaultMemory(keymem string, harden bool, stderr io.Writer) error {
-	missing, err := keyMemory(keymem, harden, true, "refusing to take a password")
+	missing, err := keyMemory(keymem, harden, "refusing to take a password")
 	if err != nil {
 		return err
 	}
