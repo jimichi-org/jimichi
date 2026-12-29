@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"os"
 	"time"
+
+	jcrypto "github.com/jimichi-org/jimichi/crypto"
 )
 
 const (
@@ -16,6 +18,7 @@ const (
 	DefaultIdleTimeout       = 5 * time.Minute
 	DefaultCircuitLifetime   = 24 * time.Hour
 	DefaultMaxHandshakes     = 32
+	DefaultMaxHandshakesGOST = 8
 	DefaultMaxLinks          = 512
 	DefaultMaxLinksPerSource = 32
 	DefaultSourceLinkRate    = 10.0
@@ -26,6 +29,9 @@ const (
 
 	// the share of the handshake slots one address may hold
 	sourceHandshakeShare = 8
+	// a preceding node is one address for every circuit it forwards, and an
+	// eighth of the GOST default would refuse the second of two at once
+	gostSourceHandshakes = 4
 
 	// without pacing a write blocks only while the peer's window is shut
 	unpacedWriteTimeout = 5 * time.Second
@@ -58,6 +64,25 @@ func pick[T ~int | ~int64 | ~float64](v, def T) T {
 	return v
 }
 
+// how many handshakes run at once unless the operator says, and how many of a
+// limit one address then gets
+func handshakeDefaults(s jcrypto.Suite, limit int) (shared, perSource int) {
+	shared = DefaultMaxHandshakes
+	if s == jcrypto.SuiteGOST {
+		shared = DefaultMaxHandshakesGOST
+	}
+	shared = pick(limit, shared)
+	of := shared
+	if of == 0 {
+		of = DefaultMaxHandshakes
+	}
+	perSource = max(1, of/sourceHandshakeShare)
+	if s == jcrypto.SuiteGOST {
+		perSource = max(perSource, min(gostSourceHandshakes, of/2))
+	}
+	return shared, perSource
+}
+
 func resolveLimits(cfg Config) (limits, error) {
 	for _, rate := range []float64{cfg.SourceLinkRate, cfg.SourceSetupRate} {
 		if math.IsNaN(rate) || math.IsInf(rate, 0) {
@@ -75,7 +100,6 @@ func resolveLimits(cfg Config) (limits, error) {
 		setup:       pick(cfg.SetupTimeout, DefaultSetupTimeout),
 		idle:        pick(cfg.IdleTimeout, DefaultIdleTimeout),
 		lifetime:    pick(cfg.CircuitLifetime, DefaultCircuitLifetime),
-		handshakes:  pick(cfg.MaxHandshakes, DefaultMaxHandshakes),
 		links:       pick(cfg.MaxLinks, DefaultMaxLinks),
 		perSource:   pick(cfg.MaxLinksPerSource, DefaultMaxLinksPerSource),
 		linkRate:    pick(cfg.SourceLinkRate, DefaultSourceLinkRate),
@@ -85,11 +109,8 @@ func resolveLimits(cfg Config) (limits, error) {
 		setupFrames: pick(cfg.MaxSetupFrames, DefaultMaxSetupFrames),
 	}
 	l.frameRate, l.frameBurst = frameLimits(cfg)
-	shared := l.handshakes
-	if shared == 0 {
-		shared = DefaultMaxHandshakes
-	}
-	l.sourceHandshakes = pick(cfg.MaxHandshakesPerSource, max(1, shared/sourceHandshakeShare))
+	shared, perSource := handshakeDefaults(cfg.Provider.Suite(), cfg.MaxHandshakes)
+	l.handshakes, l.sourceHandshakes = shared, pick(cfg.MaxHandshakesPerSource, perSource)
 	switch {
 	case cfg.WriteTimeout != 0:
 		l.write = pick(cfg.WriteTimeout, 0)

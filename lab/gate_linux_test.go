@@ -77,7 +77,7 @@ func TestGateSetupBurst(t *testing.T) {
 	if quota, err := os.ReadFile(filepath.Join(cgroup, "cpu.max")); err != nil || strings.TrimSpace(string(quota)) != gateQuota {
 		t.Fatalf("cpu.max of the cgroup %q is %q (%v), want %s", cgroup, quota, err, gateQuota)
 	}
-	circuits := relay.DefaultMaxHandshakes
+	circuits := maxHandshakes
 	if s := os.Getenv("JIMICHI_GATE_CIRCUITS"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 1 || n > gateSources && n%gateSources != 0 {

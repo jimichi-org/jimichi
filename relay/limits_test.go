@@ -15,6 +15,7 @@ import (
 	"github.com/jimichi-org/jimichi/client"
 	jcrypto "github.com/jimichi-org/jimichi/crypto"
 	"github.com/jimichi-org/jimichi/crypto/c25519"
+	"github.com/jimichi-org/jimichi/crypto/gost"
 	"github.com/jimichi-org/jimichi/crypto/secmem"
 	"github.com/jimichi-org/jimichi/link"
 	"github.com/jimichi-org/jimichi/wire"
@@ -765,6 +766,117 @@ func TestOneSourceCannotHoldEveryHandshake(t *testing.T) {
 			st.RefusedSource, st.RefusedRate, st.RefusedBusy)
 	}
 	roundTrip(t, dialExit(t, s, client.Config{}))
+}
+
+// per address: c25519 max(1, n/8); GOST max(1, n/8, min(4, n/2)), so
+// 8: max(1, 1, 4) = 4, 32: max(1, 4, 4) = 4, 64: max(1, 8, 4) = 8,
+// 6: max(1, 0, 3) = 3, 1: max(1, 0, 0) = 1; a limit turned off counts as 32
+func TestHandshakeDefaultsFollowTheSuite(t *testing.T) {
+	for _, tc := range []struct {
+		p                   jcrypto.CryptoProvider
+		limit, source       int
+		shared, fromAddress int
+	}{
+		{c25519.New(), 0, 0, 32, 4},
+		{c25519.New(), 8, 0, 8, 1},
+		{c25519.New(), 64, 0, 64, 8},
+		{c25519.New(), -1, 0, 0, 4},
+		{gost.New(), 0, 0, 8, 4},
+		{gost.New(), 8, 0, 8, 4},
+		{gost.New(), 32, 0, 32, 4},
+		{gost.New(), 64, 0, 64, 8},
+		{gost.New(), 6, 0, 6, 3},
+		{gost.New(), 1, 0, 1, 1},
+		{gost.New(), -1, 0, 0, 4},
+		{gost.New(), 0, 1, 8, 1},
+		{gost.New(), 0, 8, 8, 8},
+		{gost.New(), 0, -1, 8, 0},
+	} {
+		l, err := resolveLimits(Config{Provider: tc.p, MaxHandshakes: tc.limit, MaxHandshakesPerSource: tc.source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l.handshakes != tc.shared || l.sourceHandshakes != tc.fromAddress {
+			t.Errorf("%v, limits %d and %d: %d handshakes, %d of one address, want %d and %d",
+				tc.p.Suite(), tc.limit, tc.source, l.handshakes, l.sourceHandshakes, tc.shared, tc.fromAddress)
+		}
+	}
+}
+
+// the defaults of a GOST node: one address stops at its four, and the rest of
+// the eight stay for another
+func TestOneSourceLeavesHandshakesOnGOST(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := serveOn(t, gost.New(), Config{HandshakeTimeout: -1}, ln)
+	for i, src := range []string{"127.0.0.2", "127.0.0.3"} {
+		for range 4 {
+			dialFrom(t, s, src)
+		}
+		waitUntil(t, "four handshakes of "+src, 2*time.Second, func() bool { return s.r.inboundLinks() == 4*(i+1) })
+		if !closedByPeer(t, dialFrom(t, s, src), 2*time.Second) {
+			t.Fatalf("a fifth handshake of %s was admitted", src)
+		}
+	}
+	if !closedByPeer(t, dialFrom(t, s, "127.0.0.4"), 2*time.Second) {
+		t.Fatal("a ninth handshake was admitted")
+	}
+	if st := s.r.Stats().Snapshot(); st.RefusedSource != 2 || st.RefusedBusy != 1 {
+		t.Fatalf("refused %d at the share of an address and %d at the shared cap, want 2 and 1", st.RefusedSource, st.RefusedBusy)
+	}
+}
+
+// every circuit of a node comes to the next one from one address: four that
+// reach it before any handshake there has begun are all built on the defaults
+func TestOnePrecedingNodeBuildsFourCircuitsAtOnceOnGOST(t *testing.T) {
+	const circuits = 4
+	p := gost.New()
+	listen := func() net.Listener {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ln
+	}
+	// the race detector makes a GOST handshake outlast the deadlines
+	exit := serveOn(t, p, Config{Deliver: echo, HandshakeTimeout: -1}, listen())
+	var arrived atomic.Int32
+	together := make(chan struct{})
+	entry := serveOn(t, p, Config{MaxHandshakesPerSource: -1, HandshakeTimeout: -1, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var d net.Dialer
+		conn, err := d.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		if arrived.Add(1) == circuits {
+			close(together)
+		}
+		select {
+		case <-together:
+			return conn, nil
+		case <-ctx.Done():
+			_ = conn.Close()
+			return nil, ctx.Err()
+		}
+	}}, listen(), func(r *Relay) { r.onward = time.Minute })
+
+	var clients []*client.Client
+	for range circuits {
+		cl, err := client.Dial(client.Config{Provider: p, Chain: []client.Node{{Addr: entry.addr, StaticPub: entry.pub}, {Addr: exit.addr, StaticPub: exit.pub}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cl.Close() })
+		clients = append(clients, cl)
+	}
+	for _, cl := range clients {
+		roundTrip(t, cl)
+	}
+	if st := exit.r.Stats().Snapshot(); st.RefusedSource != 0 || st.RefusedBusy != 0 {
+		t.Fatalf("refused %d at the share of an address and %d at the shared cap, want none", st.RefusedSource, st.RefusedBusy)
+	}
 }
 
 // retrying against a full node spends the retrying source's own tokens, so it

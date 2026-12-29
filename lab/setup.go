@@ -224,7 +224,7 @@ func startRosterWith(p jcrypto.CryptoProvider, hops int, o rosterOptions) ([]*no
 			roster[ln.Addr().String()] = relay.Peer{LinkPub: pub, Identity: identity}
 		}
 		s.cfg = relay.Config{Provider: p, Addr: at[0], StaticPriv: priv, StaticPub: pub, Identity: identity, Deliver: echo, LinkKEM: linkKEM(o.kem),
-			Period: o.period, CircuitLifetime: o.lifetime,
+			Period: o.period, CircuitLifetime: o.lifetime, MaxHandshakes: maxHandshakes,
 			Peers: func(addr string) (relay.Peer, bool) { peer, ok := roster[addr]; return peer, ok }}
 		withoutSourceLimits(&s.cfg)
 		addrs = append(addrs, at)

@@ -66,8 +66,10 @@ type Config struct {
 	// does not count
 	IdleTimeout     time.Duration
 	CircuitLifetime time.Duration
-	MaxHandshakes   int
-	// zero picks an eighth of MaxHandshakes, at least one
+	// zero picks the default of the suite
+	MaxHandshakes int
+	// zero picks an eighth of MaxHandshakes, at least one, and on GOST at least
+	// four where that is no more than half of it
 	MaxHandshakesPerSource int
 	MaxLinks               int
 	MaxLinksPerSource      int

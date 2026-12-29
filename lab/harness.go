@@ -1078,6 +1078,10 @@ const E2EKEM = e2e.KEMNone
 // reason: none renews its keys
 const E2ERenew time.Duration = 0
 
+// of every node of the harness on either suite, not the default of the suite, so
+// that flows arriving together meet the limit they met in the recorded series
+const maxHandshakes = relay.DefaultMaxHandshakes
+
 // the relay's own clock, delay and link KEM; a zero kem is the classical link
 type nodeTiming struct {
 	period, delay time.Duration
@@ -1098,6 +1102,7 @@ func startRelayWith(host string, provider jcrypto.CryptoProvider, timing nodeTim
 		Deliver:        deliver,
 		Period:         timing.period,
 		Delay:          timing.delay,
+		MaxHandshakes:  maxHandshakes,
 	}
 	withoutSourceLimits(&cfg)
 	if observed {
