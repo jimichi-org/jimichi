@@ -30,7 +30,7 @@ import (
 const (
 	asGateNode = "JIMICHI_GATE_NODE"
 	gateLine   = "gate: "
-	// addresses the circuits come from, so that none reaches the share of the
+	// addresses the circuits come from, so that none goes over the share of the
 	// handshakes one address has
 	gateSources = 8
 	// half a processor, the limit of a relay in deploy/base
