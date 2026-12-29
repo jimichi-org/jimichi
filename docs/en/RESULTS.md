@@ -319,7 +319,8 @@ The Wilson interval at level 0.95 for one cell: 0 of 30 [0, 0.114], 16 [0.361, 0
 
 What H1 and H3 call possible cannot be refuted, so it does not count as a confirmation. Trial runs of
 16 to 60 processes per suite came before the series, on 2026-12-23 and 2026-12-28. The earliest had no
-`closed-gc` endpoint, and in those kept none of the three features shows under Z or `all`. The wording
+`closed-gc` endpoint. In every trial run whose report is kept, none of the three features shows under Z or
+`all`. The wording
 changed before the series, but after the earliest trial runs:
 - on 2026-12-23 `closed-gc` was added with its part of H1-H4, and `fetch` under Z and `all` went from possible
   (under `all` only on GOST) to zero, since the QueueID hash no longer keeps a copy of its input;
