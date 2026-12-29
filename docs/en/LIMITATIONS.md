@@ -1397,7 +1397,8 @@ English | [Русский](../ru/LIMITATIONS.md)
   (-handshake-timeout, -setup-timeout), and those circuits are not built, with Secret or without it; a
   burst of setups from several addresses does that to honest circuits too. The default -max-handshakes is
   therefore 8 on GOST and stays 32 on c25519; a number set by the flag wins on both. The 8 was chosen by
-  trial, 10 runs for each number, on revision 4e25e74:
+  trial, 10 runs for each number, on revision 4e25e74, a state before the merge
+  that is not in the history of main:
   - a GOST middle node with Secret on half a processor and a burst of circuits from 8 addresses, as many
     circuits as its -max-handshakes. At 8, one circuit from each address, all were built; at every larger
     number tried some were lost, and at the largest a node without Secret lost some too;
@@ -1423,8 +1424,8 @@ English | [Русский](../ru/LIMITATIONS.md)
     without lockall and the sandbox, and no setup inside the measured window. The measurement says nothing
     about a node with a small share of a processor, with more circuits or with setups under way.
   - It bounds the p99 and nothing else: a collection touches a small share of the frames, and the p99 does
-    not show a short stop. An observer of the wire may be able to see it by the rare gaps. On GOST the
-    largest gaps were somewhat longer with the collection; the rule set beforehand does not judge them, and
+    not show a short stop. An observer of the wire may be able to see it by the rare gaps. On GOST gaps
+    above 2 ms were somewhat more frequent with the collection; the rule set beforehand does not judge them, and
     no conclusion is drawn.
   - `-sweep-every 0` turns it off, and the copies then live up to two minutes on an idle node.
 - The route is not a key, and secret covers only a part of it. In a node the address of the next node
