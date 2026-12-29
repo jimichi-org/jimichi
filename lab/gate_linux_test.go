@@ -30,8 +30,8 @@ import (
 const (
 	asGateNode = "JIMICHI_GATE_NODE"
 	gateLine   = "gate: "
-	// addresses the circuits come from: a node takes an eighth of its handshake
-	// slots from one
+	// addresses the circuits come from, so that none reaches the share of the
+	// handshakes one address has
 	gateSources = 8
 	// half a processor, the limit of a relay in deploy/base
 	gateQuota = "50000 100000"
@@ -58,7 +58,7 @@ type gateNode struct {
 // every circuit echoes and the node counts no timeout and no failed extend.
 // It needs a quiet host and a cgroup, so it runs only under JIMICHI_GATE=setup
 // with JIMICHI_GATE_CGROUP naming a cgroup whose cpu.max is 50000 100000;
-// JIMICHI_GATE_CIRCUITS, 32 without it, is also the -max-handshakes of the node,
+// JIMICHI_GATE_CIRCUITS, 8 without it, is also the -max-handshakes of the node,
 // and JIMICHI_GATE_KEYMEM, all without it, its -keymem, for a node to compare with.
 // A relay runs under all,lockall by default and in its sandbox; the measured
 // node takes lockall only when named, and is neither hardened nor sandboxed
@@ -77,7 +77,7 @@ func TestGateSetupBurst(t *testing.T) {
 	if quota, err := os.ReadFile(filepath.Join(cgroup, "cpu.max")); err != nil || strings.TrimSpace(string(quota)) != gateQuota {
 		t.Fatalf("cpu.max of the cgroup %q is %q (%v), want %s", cgroup, quota, err, gateQuota)
 	}
-	circuits := maxHandshakes
+	circuits := relay.DefaultMaxHandshakesGOST
 	if s := os.Getenv("JIMICHI_GATE_CIRCUITS"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 1 || n > gateSources && n%gateSources != 0 {
