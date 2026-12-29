@@ -1824,8 +1824,9 @@ set to -1 itself.
 | write deadline, -write-timeout | 4 periods and at least 1 s; 5 s without own-clock sending | a peer that stops reading does not stall the sender |
 | idle circuit, -idle-timeout | 5 min | an abandoned circuit stops sending padding; the testbed client sends every 200 ms |
 | circuit lifetime, -circuit-lifetime | 24 h | bounds how long one set of circuit keys lives |
-| concurrent handshakes, -max-handshakes | 32 on c25519, 8 on GOST | more would only queue for the CPU, and on GOST a handshake is dearer. 8 is the largest of the four numbers tried at which a GOST middle node on half a processor built every circuit that came at once from 8 addresses, not an exact limit ([LIMITATIONS](LIMITATIONS.md)) |
-| concurrent handshakes from one address, -max-handshakes-per-source | 4 on both suites, also 4 when -max-handshakes is off. On c25519 it is an eighth of -max-handshakes and at least 1; on GOST the same, but no less than 4 or half of -max-handshakes, whichever is smaller | one address cannot hold every handshake slot, and a preceding relay, which is one address for every circuit it forwards, does not get the single slot on GOST that an eighth would give |
+| concurrent handshakes, -max-handshakes | 32 on c25519, 8 on GOST | counted from the whole first message; more would only queue for the CPU, and on GOST a handshake is dearer. 8 was chosen by trial on half a processor and is not an exact limit ([LIMITATIONS](LIMITATIONS.md)) |
+| connections before the end of their handshake | 32, or -max-handshakes when that is larger; off together with it | one that has not sent its first message costs a socket and no processor time, so silent connections do not take the smaller number of GOST |
+| the same from one address, -max-handshakes-per-source | 4 on both suites, also 4 when -max-handshakes is off. On c25519 it is an eighth of -max-handshakes and at least 1; on GOST the same, but no less than 4 or half of -max-handshakes, whichever is smaller | one address cannot hold every place, and a preceding relay, which is one address for every circuit it forwards, does not get the single place on GOST that an eighth would give |
 | open inbound links, -max-links | 512 | the memory of their circuits stays inside a 128 MiB pod |
 | links from one address, -max-links-per-source | 32 | one peer cannot take every slot; a preceding relay is one address for every circuit it forwards. The client holds one circuit, one per contact is planned ([#96](https://github.com/jimichi-org/jimichi/issues/96)) |
 | new links from one address, -source-link-rate, -source-link-burst | 10 per second, bursts of up to 50 | every link costs a key pair and an agreement |
@@ -1839,9 +1840,9 @@ set to -1 itself.
 
 - The message limit of a key ([CRYPTO](CRYPTO.md)) is not a parameter of a node: the suite sets it, and
   it cannot be turned off, not even together with -circuit-lifetime.
-- A connection is admitted or refused when it is accepted, before any key agreement. A control
-  cell is checked after the link handshake and before the agreement with the onion keys. A
-  refused connection is closed without an answer.
+- A connection is admitted or refused when it is accepted, and by -max-handshakes once its first
+  message is whole, both before any key agreement. A control cell is checked after the link
+  handshake and before the agreement with the onion keys. A refused connection is closed without an answer.
 - A full tag cache (-setup-cache) refuses setups only under the onion key it belongs to. With
   rotation the refusal ends when the next key is published, at most the time between rotations
   later (-onion-rotate, or the grace period when that is longer), provided the rotation succeeds;
@@ -3124,17 +3125,17 @@ is indistinguishable from it.
   drop-in, Docker needs `--ulimit memlock=-1`. The start line of a relay says
   `lockall=on, secret=on`, and e2e checks it. scripts/swapcheck.sh checks the measure on one node in a cgroup short of memory, with a
   control without lockall.
-- The relay and client images are built with GOEXPERIMENT=runtimesecret (`--build-arg
-  GOEXPERIMENT=runtimesecret`, make images, scripts/redeploy.sh, CI): operations with keys run under
-  secmem.Secret, and a build without the experiment refuses `-keymem all` with code 1.
-  runtime.Version() of both is `go1.27.5-X:runtimesecret`; the version gates of the lab take both
-  forms. The scripts build jimichi with the experiment too, for the same reason.
+- The relay and client images are built with GOEXPERIMENT=runtimesecret, the default of the
+  Dockerfile, which make images, scripts/redeploy.sh and CI also name; the lab image is built with an
+  empty value. Operations with keys run under secmem.Secret, and a build without the experiment
+  refuses `-keymem all` with code 1. runtime.Version() of both is `go1.27.5-X:runtimesecret`; the
+  version gates of the lab take both forms. The scripts build jimichi with the experiment too, for the same reason.
 - Once every -sweep-every, 10 s by default, and right after an onion key is released a node collects
   garbage, which erases what operations with keys left on the heap (CRYPTO, "Memory"). The period
   follows the clock of the node and does not depend on the traffic, and 0 turns it off. The start line
-  gives it as `sweep_every`. As measured, the upper bound of what a collection every 10 s moves the p99 of
-  the lag of a frame by is 0.011 ms on c25519 and 0.007 ms on GOST. It bounds the p99 alone, and it does
-  not follow that a collection cannot be seen ([LIMITATIONS](LIMITATIONS.md)).
+  gives it as `sweep_every`. The length of a collection on GOST grows with the setups and handshakes since
+  the last one. Its effect on the lag of frames is bounded for the p99 alone and without a CPU limit, and
+  it does not follow that a collection cannot be seen ([LIMITATIONS](LIMITATIONS.md)).
 - The clients use the Recreate strategy and the selector `{app: client, client: a|b}`; in
   deploy/base every pod is a new identity. A full deployment, protocol rollout, suite switch or
   rollback requires a complete stop barrier; per-Deployment Recreate does not replace it. make

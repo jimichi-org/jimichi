@@ -1790,7 +1790,8 @@ The measure secret (secmem.Secret over runtime/secret):
   policy taken earlier; no node uses it yet.
 - A node collects garbage itself, once every -sweep-every (secmem.RunSweep, 10 s by default) and right
   after a replaced onion key is released and the ring closes. The collection follows the clock, not
-  the traffic: otherwise the send times would show it. It erases what Secret allocated and nothing
+  the traffic: otherwise the send times would show it. Its length on GOST still grows with the setups and
+  handshakes since the last one. It erases what Secret allocated and nothing
   holds, gives no pages back to the kernel and does nothing without secret or zero. `-sweep-every 0`
   turns it off, and the runtime of an idle node then collects by itself every two minutes. What is
   known of its effect on the send times is in LIMITATIONS. The client and jimichi have no such timer.

@@ -1102,15 +1102,16 @@ English | [Русский](../ru/LIMITATIONS.md)
   each half of -descriptor-ttl, and the signing at every rotation of the onion key (CRYPTO, known
   gaps). When issuance runs on a Windows host, the CA key stays in unlocked memory of a process
   without dump prevention while it issues.
-- The node limits (ARCHITECTURE) give one address at most 32 of the 512 links, 4 of the 32
-  concurrent handshakes on c25519 and 4 of the 8 on GOST, 10 new links per second after a burst of 50 and
-  0.2 setups per second after a burst of 10; an IPv6 /64 counts as one address. The shared caps equal 16
-  per-address shares of links, and of handshakes 8 on c25519 and 2 on GOST: there two addresses are enough
-  to hold every handshake slot. The share there is not below four because a preceding node is one address
-  for every circuit it forwards; a -max-handshakes-per-source below 4 leaves more slots to the others and
-  fewer to it. Once a shared cap is used up the node refuses new
-  connections. This is a denial of service; each slot is held at most until its deadline (2 s
-  for a handshake), the idle timeout or the circuit lifetime runs out. The info port gives one
+- The node limits (ARCHITECTURE) give one address at most 32 of the 512 links, 4 connections before the
+  end of their handshake, 10 new links per second after a burst of 50 and 0.2 setups per second after a
+  burst of 10; an IPv6 /64 counts as one address. The shared caps equal 16 per-address shares of links and
+  8 of the 32 connections before the end of their handshake, on both suites. Of these a GOST node works on
+  8 at once, counted from the whole first message, and that is two shares: first messages from two
+  addresses may take them all, though each only for as long as the node works on it, and a silent
+  connection takes none. The share is not below four because a preceding node is one address for every
+  circuit it forwards; a -max-handshakes-per-source below 4 leaves more places to the others and fewer to
+  it. Once a shared cap is used up the node refuses new connections. This is a denial of service; each
+  slot is held at most until its deadline (2 s for a handshake), the idle timeout or the circuit lifetime runs out. The info port gives one
   address 16 of 256 connections, again 16 shares: with all of them in use clients get no mirror,
   peers no descriptor and the readiness probe no answer until a connection ends, and callers
   behind one translated address share its 16. A pod whose probe keeps failing leaves its Service,
@@ -1389,29 +1390,38 @@ English | [Русский](../ru/LIMITATIONS.md)
 - A setup and a link handshake on GOST are dear. VKO multiplies a point by a longer number than q alone,
   because of the random multiple of q, and the envelope of the first link message takes one agreement more:
   a node pays for both without Secret as well. Under Secret it also pays for every allocation of math/big,
-  and one multiplication of a point makes many, so a setup and a handshake cost several times what they do
-  without the measure. When many circuits come at once to a node with a small share of a processor, some
-  handshakes may not fit into -handshake-timeout, and those circuits are not built, with Secret or without
-  it; a burst of setups from several addresses does that to honest circuits too. The default
-  -max-handshakes is therefore 8 on GOST and stays 32 on c25519; a number set by the flag wins on both. The
-  measurement behind the 8:
-  - a GOST middle node with Secret on half a processor, circuits coming at once from 8 addresses, 10 runs
-    for each number. At 8 every run built every circuit, at 16, 24 and 32 every run lost some; at 32 a node
-    without Secret lost some in every run too;
-  - 8 is the largest passing number of these four and not an exact limit: nothing between 8 and 16 was
+  and one multiplication of a point makes many, so a setup and a handshake are noticeably dearer than
+  without the measure; that cost is not measured in a series yet. When many circuits come at once to a node
+  with a small share of a processor, some handshakes may not fit into the time limits of the node
+  (-handshake-timeout, -setup-timeout), and those circuits are not built, with Secret or without it; a
+  burst of setups from several addresses does that to honest circuits too. The default -max-handshakes is
+  therefore 8 on GOST and stays 32 on c25519; a number set by the flag wins on both. The 8 was chosen by
+  trial:
+  - a GOST middle node with Secret on half a processor and a burst of circuits from 8 addresses, as many
+    circuits as its -max-handshakes. At 8, one circuit from each address, all were built; at every larger
+    number tried some were lost, and at the largest a node without Secret lost some too;
+  - 8 is the largest passing number of those tried and not an exact limit: nothing between 8 and 16 was
     tried;
-  - the node ran without lockall and without the sandbox. The measurement says nothing about a smaller share
+  - the node ran without lockall and without the sandbox. The trial says nothing about a smaller share
     of a processor, another processor, or many circuits from one address;
-  - over the limit a node refuses the connection at once, and its circuit is not built either. With more
-    processor -max-handshakes can be raised.
+  - over the limit a node closes a connection as soon as its first message is whole, and its circuit is
+    not built either. With more processor -max-handshakes can be raised.
 - The collection of -sweep-every, on by default in a node, stops every link of the node for a moment at
-  the same time. Its period does not depend on the traffic. Its effect is bounded only for the p99 of the lag
-  of a frame, that is of how far the gap between frames departs from the period: 10 pairs of runs of a minute,
-  with a collection every 10 s and without. The upper bound of the interval of the median difference is
-  0.011 ms on c25519 and 0.007 ms on GOST, against a threshold of 1 ms set before the measurement. It bounds
-  the p99 and nothing else: a collection touches a small share of the frames, and the p99 does not show a
-  short stop. An observer of the wire may be able to see it by the rare gaps. `-sweep-every 0` turns it off,
-  and the copies then live up to two minutes on an idle node.
+  the same time. Its period does not depend on the traffic. Its length on GOST does: it grows with the
+  setups and handshakes since the last collection. The stop may therefore tell an observer of one link how
+  busy the node is with setups on the others, which is its load and not a link between flows.
+  - The effect is bounded only for the p99 of the lag of a frame, that is of how far the gap between frames
+    departs from the period. Over pairs of runs with the collection and without it, the upper bound of the
+    interval of the median difference, at level 0.95 by order statistics, stayed below the threshold of
+    1 ms set before the measurement, on both suites.
+  - The conditions: 64 circuits, a period of 190 ms, a collection every 10 s, one host, no CPU limit,
+    without lockall and the sandbox, and no setup inside the measured window. The measurement says nothing
+    about a node with a small share of a processor, with more circuits or with setups under way.
+  - It bounds the p99 and nothing else: a collection touches a small share of the frames, and the p99 does
+    not show a short stop. An observer of the wire may be able to see it by the rare gaps. On GOST the
+    largest gaps were somewhat longer with the collection; the rule set beforehand does not judge them, and
+    no conclusion is drawn.
+  - `-sweep-every 0` turns it off, and the copies then live up to two minutes on an idle node.
 - The route is not a key, and secret covers only a part of it. In a node the address of the next node
   passes from the opened setup layer to the roster lookup and the dial, which run outside Secret, and
   the network packages keep copies of it on the heap. In a client the whole route lies as strings in

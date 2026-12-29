@@ -2833,8 +2833,8 @@ Changed after this series ([#139](https://github.com/jimichi-org/jimichi/issues/
   CRYPTO, "Libraries"), a number about twice as long as the key. The GOST rows of setup at a node, the
   model s̄ and the GOST/c25519 ratio of a setup describe the multiplication by the key itself.
 - The operations with keys of both providers and the opening of a setup layer run under Secret. The rows
-  of setup at a node are from before that and leave its cost out, which on GOST makes a setup several
-  times dearer (LIMITATIONS); no series of that cost is recorded yet.
+  of setup at a node are from before that and leave its cost out, which on GOST makes a setup
+  noticeably dearer (LIMITATIONS); no series of that cost is recorded yet.
 - New benchmarks: BenchmarkVKO (crypto/gost), BenchmarkDeliver (mailbox), BenchmarkRecordSeal,
   BenchmarkPrepare and BenchmarkRecordOpen (e2e),
   BenchmarkTick (conversation, a fake circuit), BenchmarkSecretDo (secmem), BenchmarkVaultOpen
